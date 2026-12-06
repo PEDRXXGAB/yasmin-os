@@ -311,6 +311,7 @@ impl Screen {
         cpu_brand: &str,
         mem: Option<MemoryStats>,
         lines: &[String],
+        prompt_prefix: &str,
         input: &str,
     ) {
         self.hide_cursor();
@@ -319,7 +320,7 @@ impl Screen {
 
         if self.win_visible {
             self.draw_window_body(cpu_brand, mem);
-            self.draw_terminal_inner(lines, input);
+            self.draw_terminal_inner(lines, prompt_prefix, input);
         }
         if self.menu_open {
             self.draw_start_menu_inner();
@@ -350,7 +351,7 @@ impl Screen {
                 }
             }
         }
-        self.draw_text(58, self.bar_y + 16, "YASMIN OS V0.3A", 2, (235, 248, 255));
+        self.draw_text(58, self.bar_y + 16, "YASMIN OS V0.3B", 2, (235, 248, 255));
     }
 
     fn draw_window_body(&mut self, cpu_brand: &str, mem: Option<MemoryStats>) {
@@ -440,7 +441,7 @@ impl Screen {
         self.draw_text(body_x + 12, body_y + 32, line2.as_str(), 2, (20, 118, 72));
     }
 
-    fn draw_terminal_inner(&mut self, lines: &[String], input: &str) {
+    fn draw_terminal_inner(&mut self, lines: &[String], prompt_prefix: &str, input: &str) {
         let (tx, ty, tw, th) = self.term_rect();
         for y in ty..(ty + th).min(self.bar_y) {
             for x in tx..(tx + tw).min(self.width) {
@@ -458,7 +459,7 @@ impl Screen {
 
         for line in lines {
             let slice = if line.len() > max_chars { &line[..max_chars] } else { line.as_str() };
-            let color = if slice.starts_with("C:\\>") {
+            let color = if slice.starts_with("C:\\") {
                 (120, 235, 255)
             } else if slice.starts_with("COMANDO DESCONHECIDO") {
                 (255, 130, 120)
@@ -473,7 +474,7 @@ impl Screen {
         }
 
         let mut prompt = StackStr::<64>::new();
-        let _ = write!(prompt, "C:\\> {}_", input);
+        let _ = write!(prompt, "{}{}_", prompt_prefix, input);
         let pstr = prompt.as_str();
         let pslice = if pstr.len() > max_chars { &pstr[..max_chars] } else { pstr };
         self.draw_text(tx + 12, cy, pslice, 2, (110, 255, 165));
@@ -535,12 +536,12 @@ impl Screen {
         }
     }
 
-    pub fn draw_terminal(&mut self, lines: &[String], input: &str) {
+    pub fn draw_terminal(&mut self, lines: &[String], prompt_prefix: &str, input: &str) {
         if !self.win_visible {
             return;
         }
         self.hide_cursor();
-        self.draw_terminal_inner(lines, input);
+        self.draw_terminal_inner(lines, prompt_prefix, input);
         if self.menu_open {
             self.draw_start_menu_inner();
         }
@@ -573,6 +574,7 @@ impl Screen {
         cpu_brand: &str,
         mem: Option<MemoryStats>,
         lines: &[String],
+        prompt_prefix: &str,
         input: &str,
     ) {
         let clamped_x = new_x.min(self.width.saturating_sub(self.win_w));
@@ -590,7 +592,7 @@ impl Screen {
         self.restore_wallpaper_rect(old_x, old_y, self.win_w + 12, self.win_h + 12);
         if self.win_visible {
             self.draw_window_body(cpu_brand, mem);
-            self.draw_terminal_inner(lines, input);
+            self.draw_terminal_inner(lines, prompt_prefix, input);
         }
         if self.menu_open {
             self.draw_start_menu_inner();
@@ -604,6 +606,7 @@ impl Screen {
         cpu_brand: &str,
         mem: Option<MemoryStats>,
         lines: &[String],
+        prompt_prefix: &str,
         input: &str,
     ) {
         if self.win_visible == visible {
@@ -613,7 +616,7 @@ impl Screen {
         self.hide_cursor();
         if visible {
             self.draw_window_body(cpu_brand, mem);
-            self.draw_terminal_inner(lines, input);
+            self.draw_terminal_inner(lines, prompt_prefix, input);
         } else {
             self.restore_wallpaper_rect(self.win_x, self.win_y, self.win_w + 12, self.win_h + 12);
         }
@@ -630,6 +633,7 @@ impl Screen {
         cpu_brand: &str,
         mem: Option<MemoryStats>,
         lines: &[String],
+        prompt_prefix: &str,
         input: &str,
     ) {
         if self.menu_open == open && self.menu_hover == hover {
@@ -646,7 +650,7 @@ impl Screen {
             self.restore_wallpaper_rect(self.menu_x, self.menu_y, self.menu_w, self.menu_h);
             if self.win_visible {
                 self.draw_window_body(cpu_brand, mem);
-                self.draw_terminal_inner(lines, input);
+                self.draw_terminal_inner(lines, prompt_prefix, input);
             }
         }
         self.show_cursor();

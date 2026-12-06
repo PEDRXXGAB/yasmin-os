@@ -131,3 +131,23 @@ pub fn devices_snapshot() -> Vec<PciDevice> {
 pub fn find_ahci() -> Option<PciDevice> {
     PCI_DEVICES.lock().iter().copied().find(|d| d.is_ahci())
 }
+
+pub fn write_u32(bus: u8, dev: u8, func: u8, offset: u8, value: u32) {
+    let addr: u32 = 0x8000_0000
+        | ((bus as u32) << 16)
+        | ((dev as u32) << 11)
+        | ((func as u32) << 8)
+        | ((offset as u32) & 0xFC);
+    unsafe {
+        let mut cfg_addr: Port<u32> = Port::new(PCI_CONFIG_ADDR);
+        let mut cfg_data: Port<u32> = Port::new(PCI_CONFIG_DATA);
+        cfg_addr.write(addr);
+        cfg_data.write(value);
+    }
+}
+
+/// Habilita Memory Space (bit 1) e Bus Master DMA (bit 2) para controladoras como AHCI
+pub fn enable_bus_master(d: &PciDevice) {
+    let cmd = read_u32(d.bus, d.dev, d.func, 0x04);
+    write_u32(d.bus, d.dev, d.func, 0x04, cmd | 0x06);
+}

@@ -8,7 +8,6 @@ use x86_64::{PhysAddr, VirtAddr};
 
 use crate::memory::pmm::PMM;
 
-/// Janela virtual dedicada para hardware MMIO (LAPIC, IOAPIC, AHCI...)
 const MMIO_VIRT_BASE: u64 = 0xFFFF_FF00_0000_0000;
 static NEXT_MMIO_VIRT: AtomicU64 = AtomicU64::new(MMIO_VIRT_BASE);
 static HHDM_OFFSET: AtomicU64 = AtomicU64::new(0);
@@ -18,14 +17,20 @@ pub fn init(hhdm_offset: u64) {
     HHDM_OFFSET.store(hhdm_offset, Ordering::SeqCst);
 }
 
-/// Mapeia uma pagina fisica de 4 KiB de registradores MMIO (NO_CACHE) e retorna o endereco virtual.
 pub fn map_mmio_page(phys_addr: u64) -> Option<u64> {
+    map_mmio_region(phys_addr, 4096)
+}
+
+/// Mapeia uma regiao contigua de hardware MMIO (ex: 8 KB do AHCI) como NO_CACHE.
+pub fn map_mmio_region(phys_addr: u64, size: usize) -> Option<u64> {
     let _guard = VMM_LOCK.lock();
     let hhdm = HHDM_OFFSET.load(Ordering::SeqCst);
     let page_offset = phys_addr & 0xFFF;
     let phys_aligned = phys_addr & !0xFFF;
+    let total_size = (page_offset as usize) + size.max(1);
+    let pages = total_size.div_ceil(4096);
 
-    let virt_aligned = NEXT_MMIO_VIRT.fetch_add(4096, Ordering::SeqCst);
+    let virt_base = NEXT_MMIO_VIRT.fetch_add((pages as u64) * 4096, Ordering::SeqCst);
 
     let (l4_frame, _) = Cr3::read();
     let l4_virt = VirtAddr::new(l4_frame.start_address().as_u64() + hhdm);
@@ -35,13 +40,16 @@ pub fn map_mmio_page(phys_addr: u64) -> Option<u64> {
     let mut pmm_guard = PMM.lock();
     let pmm = pmm_guard.as_mut()?;
 
-    let page = Page::<Size4KiB>::containing_address(VirtAddr::new(virt_aligned));
-    let frame = PhysFrame::<Size4KiB>::containing_address(PhysAddr::new(phys_aligned));
     let flags = PageTableFlags::PRESENT | PageTableFlags::WRITABLE | PageTableFlags::NO_CACHE;
 
-    unsafe {
-        mapper.map_to(page, frame, flags, pmm).ok()?.flush();
+    for i in 0..pages {
+        let off = (i as u64) * 4096;
+        let page = Page::<Size4KiB>::containing_address(VirtAddr::new(virt_base + off));
+        let frame = PhysFrame::<Size4KiB>::containing_address(PhysAddr::new(phys_aligned + off));
+        unsafe {
+            mapper.map_to(page, frame, flags, pmm).ok()?.flush();
+        }
     }
 
-    Some(virt_aligned + page_offset)
+    Some(virt_base + page_offset)
 }
