@@ -42,7 +42,7 @@ static _END_MARKER: RequestsEndMarker = RequestsEndMarker::new();
 
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn kmain() -> ! {
-    serial_println!("\n=== Yasmin OS v0.2 Final (AMD64) ===");
+    serial_println!("\n=== Yasmin OS v0.2 (AMD64 APIC + IOAPIC) ===");
 
     let rev_ok = BASE_REVISION.is_supported()
         || BASE_REVISION.actual_revision().is_some_and(|r| r >= 4);
@@ -51,20 +51,21 @@ pub unsafe extern "C" fn kmain() -> ! {
         hcf();
     }
 
-    // 1. CPU: GDT, TSS, IDT, PIC 8259 e Timer PIT 100 Hz
-    arch::init();
+    // 1. Tabelas da CPU (GDT, TSS, IDT)
+    arch::init_cpu_tables();
     interrupts::int3();
-    serial_println!("[OK] GDT, TSS, IDT, PIC e PIT configurados!");
+    serial_println!("[OK] GDT, TSS e IDT carregadas!");
 
     // 2. CPUID real
     let cpu = arch::cpuid::CpuBrand::detect();
     serial_println!("[CPU] {}", cpu.as_str());
 
-    // 3. PMM + Alocador de Heap (512 KB)
+    // 3. PMM + VMM (MMIO) + Heap (512 KB)
     if let (Some(mm), Some(hhdm)) = (MEMMAP_REQUEST.response(), HHDM_REQUEST.response()) {
         if memory::pmm::init(mm, hhdm.offset).is_some() {
+            memory::vmm::init(hhdm.offset);
             if memory::heap::init() {
-                serial_println!("[OK] PMM + Heap (512 KB) inicializados!");
+                serial_println!("[OK] PMM + VMM + Heap (512 KB) prontos!");
             } else {
                 serial_println!("[ERRO] Falha ao inicializar Heap.");
                 hcf();
@@ -75,9 +76,13 @@ pub unsafe extern "C" fn kmain() -> ! {
         hcf();
     }
 
+    // 4. Desliga PIC legado, inicializa PS/2 e sobe Local APIC + I/O APIC modernos!
+    arch::pic::disable_legacy_pic_and_init_ps2();
+    arch::apic::init();
+
     let mem_stats = memory::pmm::current_stats();
 
-    // 4. AeroLite + Shell Interativo
+    // 5. Interface AeroLite + Console C:\>
     let Some(fb_resp) = FRAMEBUFFER_REQUEST.response() else { hcf(); };
     let Some(fb) = fb_resp.framebuffers().first() else { hcf(); };
     let Some(mut screen) = aero::Screen::from_limine(fb) else { hcf(); };
@@ -91,8 +96,8 @@ pub unsafe extern "C" fn kmain() -> ! {
     let used_kb = mem_stats.map_or(0, |m| m.allocated_by_kernel_bytes / 1024);
     screen.draw_taskbar_tray(0, used_kb);
 
-    // 5. Liga as interrupcoes de hardware (Timer + Teclado!)
-    serial_println!("[OK] Interrupcoes ativas! Entrando no loop interativo de baixo consumo.");
+    // 6. Liga interrupcoes!
+    serial_println!("[OK] Interrupcoes APIC/IOAPIC ativas!");
     interrupts::enable();
 
     let mut last_sec = 0u64;
@@ -115,7 +120,6 @@ pub unsafe extern "C" fn kmain() -> ! {
             screen.draw_taskbar_tray(now_sec, kb);
         }
 
-        // Dorme com ~0% de CPU ate a proxima tecla ou tick do timer (sem perder eventos!)
         interrupts::disable();
         if drivers::keyboard::has_event() || arch::idt::uptime_seconds() != last_sec {
             interrupts::enable();

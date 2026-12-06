@@ -1,6 +1,8 @@
 use limine::memmap;
 use limine::request::MemmapResponse;
 use spin::Mutex;
+use x86_64::PhysAddr;
+use x86_64::structures::paging::{FrameAllocator, PhysFrame, Size4KiB};
 
 pub const PAGE_SIZE: u64 = 4096;
 
@@ -8,6 +10,7 @@ pub const PAGE_SIZE: u64 = 4096;
 pub struct MemoryStats {
     pub total_usable_bytes: u64,
     pub free_bytes: u64,
+    #[allow(dead_code)]
     pub pmm_bitmap_bytes: u64,
     pub allocated_by_kernel_bytes: u64,
 }
@@ -157,6 +160,7 @@ impl PhysicalMemoryManager {
         None
     }
 
+    #[allow(dead_code)]
     pub fn free_frame(&mut self, phys_addr: u64) {
         let idx = (phys_addr / PAGE_SIZE) as usize;
         if idx > 0 && idx < self.total_span_frames && self.is_used(idx) {
@@ -180,6 +184,17 @@ impl PhysicalMemoryManager {
             pmm_bitmap_bytes: (self.bitmap_frames as u64) * PAGE_SIZE,
             allocated_by_kernel_bytes: (used_frames as u64) * PAGE_SIZE,
         }
+    }
+}
+
+unsafe impl FrameAllocator<Size4KiB> for PhysicalMemoryManager {
+    fn allocate_frame(&mut self) -> Option<PhysFrame<Size4KiB>> {
+        let phys = self.alloc_frame()?;
+        let virt = self.phys_to_virt(phys) as *mut u8;
+        unsafe {
+            core::ptr::write_bytes(virt, 0, PAGE_SIZE as usize);
+        }
+        Some(PhysFrame::containing_address(PhysAddr::new(phys)))
     }
 }
 
