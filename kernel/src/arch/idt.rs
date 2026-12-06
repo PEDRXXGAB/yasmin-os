@@ -1,16 +1,13 @@
 use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use spin::Lazy;
-use x86_64::instructions::port::Port;
 use x86_64::structures::idt::{InterruptDescriptorTable, InterruptStackFrame, PageFaultErrorCode};
 
-use crate::arch::apic;
+use crate::arch::{apic, pic};
 use crate::arch::gdt::DOUBLE_FAULT_IST_INDEX;
-use crate::drivers::keyboard;
 use crate::serial_println;
 
 pub static TICKS: AtomicU64 = AtomicU64::new(0);
-static LOGGED_TIMER: AtomicBool = AtomicBool::new(false);
-static LOGGED_KEY: AtomicBool = AtomicBool::new(false);
+static LOGGED_PS2: AtomicBool = AtomicBool::new(false);
 
 static IDT: Lazy<InterruptDescriptorTable> = Lazy::new(|| {
     let mut idt = InterruptDescriptorTable::new();
@@ -24,7 +21,8 @@ static IDT: Lazy<InterruptDescriptorTable> = Lazy::new(|| {
     }
 
     idt[apic::VECTOR_TIMER].set_handler_fn(timer_interrupt_handler);
-    idt[apic::VECTOR_KEYBOARD].set_handler_fn(keyboard_interrupt_handler);
+    idt[apic::VECTOR_KEYBOARD].set_handler_fn(ps2_interrupt_handler);
+    idt[apic::VECTOR_MOUSE].set_handler_fn(ps2_interrupt_handler);
     idt[apic::VECTOR_SPURIOUS].set_handler_fn(spurious_handler);
     idt
 });
@@ -43,26 +41,21 @@ pub fn uptime_seconds() -> u64 {
 
 extern "x86-interrupt" fn timer_interrupt_handler(_stack_frame: InterruptStackFrame) {
     TICKS.fetch_add(1, Ordering::Relaxed);
-    if !LOGGED_TIMER.swap(true, Ordering::Relaxed) {
-        serial_println!("[APIC] Timer 100Hz ATIVO!");
-    }
     apic::end_of_interrupt();
 }
 
-extern "x86-interrupt" fn keyboard_interrupt_handler(_stack_frame: InterruptStackFrame) {
-    let mut port: Port<u8> = Port::new(0x60);
-    let scancode = unsafe { port.read() };
-    if !LOGGED_KEY.swap(true, Ordering::Relaxed) {
-        serial_println!("[APIC] Teclado PS/2 ATIVO! (scancode={:#x})", scancode);
+extern "x86-interrupt" fn ps2_interrupt_handler(_stack_frame: InterruptStackFrame) {
+    if !LOGGED_PS2.swap(true, Ordering::Relaxed) {
+        serial_println!("[APIC] Interrupcao PS/2 recebida!");
     }
-    keyboard::handle_scancode(scancode);
+    pic::drain_pending_to_drivers();
     apic::end_of_interrupt();
 }
 
 extern "x86-interrupt" fn spurious_handler(_stack_frame: InterruptStackFrame) {}
 
 extern "x86-interrupt" fn breakpoint_handler(stack_frame: InterruptStackFrame) {
-    serial_println!("[IDT] Breakpoint (int3) OK em RIP={:#x}", stack_frame.instruction_pointer.as_u64());
+    serial_println!("[IDT] Breakpoint OK em RIP={:#x}", stack_frame.instruction_pointer.as_u64());
 }
 
 extern "x86-interrupt" fn page_fault_handler(
@@ -72,9 +65,7 @@ extern "x86-interrupt" fn page_fault_handler(
     use x86_64::registers::control::Cr2;
     serial_println!(
         "[IDT] PAGE FAULT em {:?} | erro={:?} | RIP={:#x}",
-        Cr2::read(),
-        error_code,
-        stack_frame.instruction_pointer.as_u64()
+        Cr2::read(), error_code, stack_frame.instruction_pointer.as_u64()
     );
     loop { x86_64::instructions::hlt(); }
 }
@@ -82,8 +73,7 @@ extern "x86-interrupt" fn page_fault_handler(
 extern "x86-interrupt" fn gpf_handler(stack_frame: InterruptStackFrame, error_code: u64) {
     serial_println!(
         "[IDT] GPF | codigo={:#x} | RIP={:#x}",
-        error_code,
-        stack_frame.instruction_pointer.as_u64()
+        error_code, stack_frame.instruction_pointer.as_u64()
     );
     loop { x86_64::instructions::hlt(); }
 }

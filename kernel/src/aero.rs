@@ -5,6 +5,36 @@ use limine::framebuffer::Framebuffer;
 use crate::memory::pmm::MemoryStats;
 use crate::serial::StackStr;
 
+const CURSOR_W: usize = 12;
+const CURSOR_H: usize = 18;
+const CURSOR_SHAPE: [&[u8; CURSOR_W]; CURSOR_H] = [
+    b"#...........",
+    b"##..........",
+    b"#@#.........",
+    b"#@@#........",
+    b"#@@@#.......",
+    b"#@@@@#......",
+    b"#@@@@@#.....",
+    b"#@@@@@@#....",
+    b"#@@@@@@@#...",
+    b"#@@@@@@@@#..",
+    b"#@@@@@@@@@#.",
+    b"#@@@@@#####.",
+    b"#@@#@@#.....",
+    b"#@#.#@@#....",
+    b"##..#@@#....",
+    b".....#@@#...",
+    b".....#@@#...",
+    b"......##....",
+];
+
+const MENU_ITEMS: [&str; 4] = [
+    "CONSOLE C:\\",
+    "DISPOSITIVOS PCI",
+    "USO DE MEMORIA",
+    "REINICIAR PC",
+];
+
 pub struct Screen {
     addr: *mut u8,
     pub width: usize,
@@ -13,13 +43,31 @@ pub struct Screen {
     r_shift: u8,
     g_shift: u8,
     b_shift: u8,
-    // Geometria em cache para Dirty Rectangles (otimizacao AeroLite!)
-    bar_h: usize,
-    bar_y: usize,
-    term_x: usize,
-    term_y: usize,
-    term_w: usize,
-    term_h: usize,
+
+    // Barra de tarefas
+    pub bar_h: usize,
+    pub bar_y: usize,
+
+    // Janela principal movivel
+    pub win_visible: bool,
+    pub win_x: usize,
+    pub win_y: usize,
+    pub win_w: usize,
+    pub win_h: usize,
+
+    // Menu Iniciar Vista
+    pub menu_open: bool,
+    pub menu_hover: Option<usize>,
+    menu_x: usize,
+    menu_y: usize,
+    menu_w: usize,
+    menu_h: usize,
+
+    // Cursor de 864 bytes (Zero-Flicker Dirty Patch)
+    cursor_visible: bool,
+    cursor_x: usize,
+    cursor_y: usize,
+    cursor_saved: [u32; CURSOR_W * CURSOR_H],
 }
 
 impl Screen {
@@ -37,14 +85,10 @@ impl Screen {
         let win_x = (w - win_w) / 2;
         let win_y = (h.saturating_sub(bar_h) - win_h) / 2;
 
-        let border = 8usize;
-        let title_h = 34usize;
-        let header_h = 56usize;
-
-        let term_x = win_x + border + 10;
-        let term_y = win_y + title_h + header_h;
-        let term_w = win_w.saturating_sub(border * 2 + 20);
-        let term_h = win_h.saturating_sub(title_h + header_h + border + 10);
+        let menu_w = 276usize;
+        let menu_h = 232usize;
+        let menu_x = 6usize;
+        let menu_y = bar_y.saturating_sub(menu_h + 4);
 
         Some(Self {
             addr: fb.address() as *mut u8,
@@ -56,31 +100,69 @@ impl Screen {
             b_shift: fb.blue_mask_shift,
             bar_h,
             bar_y,
-            term_x,
-            term_y,
-            term_w,
-            term_h,
+            win_visible: true,
+            win_x,
+            win_y,
+            win_w,
+            win_h,
+            menu_open: false,
+            menu_hover: None,
+            menu_x,
+            menu_y,
+            menu_w,
+            menu_h,
+            cursor_visible: false,
+            cursor_x: w / 2,
+            cursor_y: h / 2,
+            cursor_saved: [0; CURSOR_W * CURSOR_H],
         })
     }
 
+    fn term_rect(&self) -> (usize, usize, usize, usize) {
+        let border = 8usize;
+        let title_h = 34usize;
+        let header_h = 56usize;
+        let tx = self.win_x + border + 10;
+        let ty = self.win_y + title_h + header_h;
+        let tw = self.win_w.saturating_sub(border * 2 + 20);
+        let th = self.win_h.saturating_sub(title_h + header_h + border + 10);
+        (tx, ty, tw, th)
+    }
+
     pub fn max_terminal_lines(&self) -> usize {
-        // Linha de 18px de altura, deixando 1 linha reservada para o prompt C:\>
-        (self.term_h.saturating_sub(24) / 18).saturating_sub(1).max(6)
+        let (_, _, _, th) = self.term_rect();
+        (th.saturating_sub(24) / 18).saturating_sub(1).max(6)
+    }
+
+    #[inline]
+    fn pack_rgb(&self, r: u8, g: u8, b: u8) -> u32 {
+        ((r as u32) << self.r_shift) | ((g as u32) << self.g_shift) | ((b as u32) << self.b_shift)
+    }
+
+    #[inline]
+    fn write_raw(&mut self, x: usize, y: usize, raw: u32) {
+        if x >= self.width || y >= self.height {
+            return;
+        }
+        let offset = y * self.pitch + x * 4;
+        unsafe {
+            (self.addr.add(offset) as *mut u32).write_volatile(raw);
+        }
+    }
+
+    #[inline]
+    fn read_raw(&self, x: usize, y: usize) -> u32 {
+        if x >= self.width || y >= self.height {
+            return 0;
+        }
+        let offset = y * self.pitch + x * 4;
+        unsafe { (self.addr.add(offset) as *const u32).read_volatile() }
     }
 
     #[inline]
     pub fn put_pixel(&mut self, x: usize, y: usize, r: u8, g: u8, b: u8) {
-        if x >= self.width || y >= self.height {
-            return;
-        }
-        let color: u32 = ((r as u32) << self.r_shift)
-            | ((g as u32) << self.g_shift)
-            | ((b as u32) << self.b_shift);
-        let offset = y * self.pitch + x * 4;
-        unsafe {
-            let ptr = self.addr.add(offset) as *mut u32;
-            ptr.write_volatile(color);
-        }
+        let raw = self.pack_rgb(r, g, b);
+        self.write_raw(x, y, raw);
     }
 
     #[inline]
@@ -88,6 +170,120 @@ impl Screen {
         let bg = wallpaper_color(x, y, self.width, self.height);
         let (r, g, b) = blend(bg, fg, alpha);
         self.put_pixel(x, y, r, g, b);
+    }
+
+    // ---- CURSOR ZERO-FLICKER (864 BYTES) ----
+
+    pub fn hide_cursor(&mut self) {
+        if !self.cursor_visible {
+            return;
+        }
+        for row in 0..CURSOR_H {
+            for col in 0..CURSOR_W {
+                let px = self.cursor_x + col;
+                let py = self.cursor_y + row;
+                if px < self.width && py < self.height {
+                    let raw = self.cursor_saved[row * CURSOR_W + col];
+                    self.write_raw(px, py, raw);
+                }
+            }
+        }
+        self.cursor_visible = false;
+    }
+
+    pub fn show_cursor(&mut self) {
+        if self.cursor_visible {
+            return;
+        }
+        for row in 0..CURSOR_H {
+            for col in 0..CURSOR_W {
+                let px = self.cursor_x + col;
+                let py = self.cursor_y + row;
+                if px < self.width && py < self.height {
+                    self.cursor_saved[row * CURSOR_W + col] = self.read_raw(px, py);
+                    match CURSOR_SHAPE[row][col] {
+                        b'#' => self.put_pixel(px, py, 10, 24, 38),
+                        b'@' => self.put_pixel(px, py, 248, 253, 255),
+                        _ => {}
+                    }
+                }
+            }
+        }
+        self.cursor_visible = true;
+    }
+
+    pub fn move_cursor(&mut self, new_x: usize, new_y: usize) {
+        self.hide_cursor();
+        self.cursor_x = new_x.min(self.width.saturating_sub(1));
+        self.cursor_y = new_y.min(self.height.saturating_sub(1));
+        self.show_cursor();
+    }
+
+    // ---- HIT TESTING (CLIQUES DO MOUSE) ----
+
+    pub fn hit_orb(&self, mx: usize, my: usize) -> bool {
+        mx <= 52 && my >= self.bar_y
+    }
+
+    pub fn hit_close_button(&self, mx: usize, my: usize) -> bool {
+        if !self.win_visible {
+            return false;
+        }
+        let btn_w = 40usize;
+        let btn_h = 20usize;
+        let btn_x = self.win_x + self.win_w - 8 - btn_w;
+        let btn_y = self.win_y + 4;
+        mx >= btn_x && mx < btn_x + btn_w && my >= btn_y && my < btn_y + btn_h
+    }
+
+    pub fn hit_title_bar(&self, mx: usize, my: usize) -> bool {
+        if !self.win_visible {
+            return false;
+        }
+        mx >= self.win_x
+            && mx < self.win_x + self.win_w
+            && my >= self.win_y
+            && my < self.win_y + 34
+            && !self.hit_close_button(mx, my)
+    }
+
+    pub fn in_start_menu(&self, mx: usize, my: usize) -> bool {
+        self.menu_open
+            && mx >= self.menu_x
+            && mx < self.menu_x + self.menu_w
+            && my >= self.menu_y
+            && my < self.menu_y + self.menu_h
+    }
+
+    pub fn hit_start_menu_item(&self, mx: usize, my: usize) -> Option<usize> {
+        if !self.in_start_menu(mx, my) {
+            return None;
+        }
+        let list_x = self.menu_x + 12;
+        let list_w = self.menu_w - 24;
+        let list_y = self.menu_y + 48;
+        if mx < list_x || mx >= list_x + list_w || my < list_y {
+            return None;
+        }
+        let idx = (my - list_y) / 42;
+        if idx < MENU_ITEMS.len() {
+            Some(idx)
+        } else {
+            None
+        }
+    }
+
+    // ---- RENDERIZACAO OTIMIZADA POR REGIOES ----
+
+    fn restore_wallpaper_rect(&mut self, x0: usize, y0: usize, rw: usize, rh: usize) {
+        let xe = (x0 + rw).min(self.width);
+        let ye = (y0 + rh).min(self.bar_y);
+        for y in y0..ye {
+            for x in x0..xe {
+                let (r, g, b) = wallpaper_color(x, y, self.width, self.height);
+                self.put_pixel(x, y, r, g, b);
+            }
+        }
     }
 
     fn draw_taskbar_slice(&mut self, x_start: usize, x_end: usize) {
@@ -110,21 +306,31 @@ impl Screen {
         }
     }
 
-    pub fn draw_desktop_frame(&mut self, cpu_brand: &str, mem: Option<MemoryStats>) {
-        let w = self.width;
-        let h = self.height;
+    pub fn draw_desktop_frame(
+        &mut self,
+        cpu_brand: &str,
+        mem: Option<MemoryStats>,
+        lines: &[String],
+        input: &str,
+    ) {
+        self.hide_cursor();
+        self.restore_wallpaper_rect(0, 0, self.width, self.bar_y);
+        self.draw_taskbar_full();
 
-        // 1. Papel de parede Vista Aurora
-        for y in 0..h {
-            for x in 0..w {
-                let (r, g, b) = wallpaper_color(x, y, w, h);
-                self.put_pixel(x, y, r, g, b);
-            }
+        if self.win_visible {
+            self.draw_window_body(cpu_brand, mem);
+            self.draw_terminal_inner(lines, input);
         }
+        if self.menu_open {
+            self.draw_start_menu_inner();
+        }
+        self.show_cursor();
+    }
 
-        // 2. Barra de tarefas completa + Botao Orb Vista
-        self.draw_taskbar_slice(0, w);
+    fn draw_taskbar_full(&mut self) {
+        self.draw_taskbar_slice(0, self.width);
 
+        // Botao Iniciar Orb estilo Vista
         let orb_r = 16i32;
         let orb_cx = 26i32;
         let orb_cy = (self.bar_y + self.bar_h / 2) as i32;
@@ -135,35 +341,36 @@ impl Screen {
                     let px = (orb_cx + dx) as usize;
                     let py = (orb_cy + dy) as usize;
                     if d2 >= (orb_r - 2) * (orb_r - 2) {
-                        self.put_pixel(px, py, 160, 235, 255);
+                        self.put_pixel(px, py, 165, 240, 255);
                     } else if dy < 0 {
-                        self.put_pixel(px, py, 75, 200, 230);
+                        self.put_pixel(px, py, 82, 210, 238);
                     } else {
-                        self.put_pixel(px, py, 18, 125, 165);
+                        self.put_pixel(px, py, 18, 128, 168);
                     }
                 }
             }
         }
-        self.draw_text(58, self.bar_y + 16, "YASMIN OS V0.2", 2, (235, 248, 255));
+        self.draw_text(58, self.bar_y + 16, "YASMIN OS V0.3A", 2, (235, 248, 255));
+    }
 
-        // 3. Janela AeroLite Glass principal
-        let win_w = 780usize.min(w.saturating_sub(40));
-        let win_h = 450usize.min(h.saturating_sub(self.bar_h + 48));
-        let win_x = (w - win_w) / 2;
-        let win_y = (h.saturating_sub(self.bar_h) - win_h) / 2;
+    fn draw_window_body(&mut self, cpu_brand: &str, mem: Option<MemoryStats>) {
+        let win_x = self.win_x;
+        let win_y = self.win_y;
+        let win_w = self.win_w;
+        let win_h = self.win_h;
         let title_h = 34usize;
         let border = 8usize;
 
         // Sombra suave
-        for y in (win_y + 8)..(win_y + win_h + 12).min(self.bar_y) {
-            for x in (win_x + 8)..(win_x + win_w + 12).min(w) {
+        for y in (win_y + 8)..(win_y + win_h + 10).min(self.bar_y) {
+            for x in (win_x + 8)..(win_x + win_w + 10).min(self.width) {
                 self.put_blended_over_bg(x, y, (0, 0, 0), 95);
             }
         }
 
         // Moldura Aero Glass
-        for y in win_y..(win_y + win_h) {
-            for x in win_x..(win_x + win_w) {
+        for y in win_y..(win_y + win_h).min(self.bar_y) {
+            for x in win_x..(win_x + win_w).min(self.width) {
                 let on_outer = x == win_x || x == win_x + win_w - 1 || y == win_y || y == win_y + win_h - 1;
                 let on_inner = x == win_x + 1 || x == win_x + win_w - 2 || y == win_y + 1 || y == win_y + win_h - 2;
                 if on_outer {
@@ -190,20 +397,20 @@ impl Screen {
         for y in btn_y..(btn_y + btn_h) {
             for x in btn_x..(btn_x + btn_w) {
                 let color = if y < btn_y + btn_h / 2 { (235, 115, 105) } else { (195, 45, 38) };
-                self.put_blended_over_bg(x, y, color, 215);
+                self.put_blended_over_bg(x, y, color, 220);
             }
         }
         self.draw_text(btn_x + 16, btn_y + 6, "X", 1, (255, 255, 255));
         self.draw_text(win_x + 14, win_y + 11, "YASMIN OS - CONSOLE AEROLITE (C:\\)", 2, (245, 252, 255));
 
-        // Corpo interno da janela (cabecalho claro + moldura do terminal)
+        // Corpo da janela
         let body_x = win_x + border;
         let body_y = win_y + title_h;
         let body_w = win_w.saturating_sub(border * 2);
         let body_h = win_h.saturating_sub(title_h + border);
 
-        for y in body_y..(body_y + body_h) {
-            for x in body_x..(body_x + body_w) {
+        for y in body_y..(body_y + body_h).min(self.bar_y) {
+            for x in body_x..(body_x + body_w).min(self.width) {
                 let edge = x == body_x || x == body_x + body_w - 1 || y == body_y || y == body_y + body_h - 1;
                 if edge {
                     self.put_pixel(x, y, 130, 165, 190);
@@ -213,7 +420,6 @@ impl Screen {
             }
         }
 
-        // Cabecalho compacto de hardware no topo da janela
         let mut line1 = StackStr::<64>::new();
         let _ = write!(line1, "CPU: {}", cpu_brand);
         self.draw_text(body_x + 12, body_y + 10, line1.as_str(), 2, (14, 72, 108));
@@ -225,24 +431,19 @@ impl Screen {
                 "RAM: {} MB LIVRE / {} MB | VIDEO: {}X{}",
                 m.free_bytes / (1024 * 1024),
                 m.total_usable_bytes / (1024 * 1024),
-                w,
-                h
+                self.width,
+                self.height
             );
         } else {
-            let _ = write!(line2, "VIDEO: {}X{} 32-BIT UEFI GOP", w, h);
+            let _ = write!(line2, "VIDEO: {}X{} 32-BIT UEFI GOP", self.width, self.height);
         }
         self.draw_text(body_x + 12, body_y + 32, line2.as_str(), 2, (20, 118, 72));
     }
 
-    /// Dirty Rectangle #1: redesenha APENAS a caixa do terminal!
-    pub fn draw_terminal(&mut self, lines: &[String], input: &str) {
-        let tx = self.term_x;
-        let ty = self.term_y;
-        let tw = self.term_w;
-        let th = self.term_h;
-
-        for y in ty..(ty + th) {
-            for x in tx..(tx + tw) {
+    fn draw_terminal_inner(&mut self, lines: &[String], input: &str) {
+        let (tx, ty, tw, th) = self.term_rect();
+        for y in ty..(ty + th).min(self.bar_y) {
+            for x in tx..(tx + tw).min(self.width) {
                 let border = x == tx || x == tx + tw - 1 || y == ty || y == ty + th - 1;
                 if border {
                     self.put_pixel(x, y, 52, 115, 148);
@@ -271,7 +472,6 @@ impl Screen {
             }
         }
 
-        // Linha ativa do prompt C:\>
         let mut prompt = StackStr::<64>::new();
         let _ = write!(prompt, "C:\\> {}_", input);
         let pstr = prompt.as_str();
@@ -279,8 +479,76 @@ impl Screen {
         self.draw_text(tx + 12, cy, pslice, 2, (110, 255, 165));
     }
 
-    /// Dirty Rectangle #2: redesenha APENAS o canto direito da barra de tarefas (relogio + RAM)!
+    fn draw_start_menu_inner(&mut self) {
+        let mx = self.menu_x;
+        let my = self.menu_y;
+        let mw = self.menu_w;
+        let mh = self.menu_h;
+
+        // Moldura Aero Glass escura estilo Windows Vista Start Menu
+        for y in my..(my + mh) {
+            for x in mx..(mx + mw) {
+                let outer = x == mx || x == mx + mw - 1 || y == my || y == my + mh - 1;
+                let inner = x == mx + 1 || x == mx + mw - 2 || y == my + 1 || y == my + mh - 2;
+                if outer {
+                    self.put_blended_over_bg(x, y, (8, 22, 34), 240);
+                } else if inner {
+                    self.put_blended_over_bg(x, y, (215, 245, 255), 180);
+                } else {
+                    self.put_blended_over_bg(x, y, (14, 42, 62), 215);
+                }
+            }
+        }
+
+        self.draw_text(mx + 16, my + 16, "YASMIN OS - MENU", 2, (185, 242, 255));
+
+        // Botoes clicaveis
+        let list_x = mx + 12;
+        let list_w = mw - 24;
+        for (i, label) in MENU_ITEMS.iter().enumerate() {
+            let iy = my + 48 + i * 42;
+            let ih = 34usize;
+            let hovered = self.menu_hover == Some(i);
+            let is_reboot = i == 3;
+
+            for y in iy..(iy + ih) {
+                for x in list_x..(list_x + list_w) {
+                    let edge = x == list_x || x == list_x + list_w - 1 || y == iy || y == iy + ih - 1;
+                    if edge {
+                        if hovered {
+                            self.put_pixel(x, y, 160, 235, 255);
+                        } else {
+                            self.put_pixel(x, y, 70, 120, 150);
+                        }
+                    } else if hovered {
+                        let c = if is_reboot { (195, 62, 55) } else { (48, 148, 192) };
+                        self.put_pixel(x, y, c.0, c.1, c.2);
+                    } else {
+                        let c = if is_reboot { (92, 32, 34) } else { (236, 246, 252) };
+                        self.put_pixel(x, y, c.0, c.1, c.2);
+                    }
+                }
+            }
+
+            let txt_color = if hovered || is_reboot { (248, 252, 255) } else { (16, 52, 78) };
+            self.draw_text(list_x + 12, iy + 11, label, 2, txt_color);
+        }
+    }
+
+    pub fn draw_terminal(&mut self, lines: &[String], input: &str) {
+        if !self.win_visible {
+            return;
+        }
+        self.hide_cursor();
+        self.draw_terminal_inner(lines, input);
+        if self.menu_open {
+            self.draw_start_menu_inner();
+        }
+        self.show_cursor();
+    }
+
     pub fn draw_taskbar_tray(&mut self, uptime_secs: u64, used_kb: u64) {
+        self.hide_cursor();
         let mins = uptime_secs / 60;
         let secs = uptime_secs % 60;
 
@@ -294,6 +562,94 @@ impl Screen {
 
         let text_x = self.width.saturating_sub(s.len() * 12 + 16);
         self.draw_text(text_x, self.bar_y + 16, s, 2, (205, 248, 228));
+        self.show_cursor();
+    }
+
+    /// Move a janela com Dirty Rectangle (restaura o papel de parede antigo sem redesenhar a tela toda!)
+    pub fn move_window(
+        &mut self,
+        new_x: usize,
+        new_y: usize,
+        cpu_brand: &str,
+        mem: Option<MemoryStats>,
+        lines: &[String],
+        input: &str,
+    ) {
+        let clamped_x = new_x.min(self.width.saturating_sub(self.win_w));
+        let clamped_y = new_y.min(self.bar_y.saturating_sub(self.win_h));
+        if clamped_x == self.win_x && clamped_y == self.win_y {
+            return;
+        }
+
+        let old_x = self.win_x;
+        let old_y = self.win_y;
+        self.win_x = clamped_x;
+        self.win_y = clamped_y;
+
+        self.hide_cursor();
+        self.restore_wallpaper_rect(old_x, old_y, self.win_w + 12, self.win_h + 12);
+        if self.win_visible {
+            self.draw_window_body(cpu_brand, mem);
+            self.draw_terminal_inner(lines, input);
+        }
+        if self.menu_open {
+            self.draw_start_menu_inner();
+        }
+        self.show_cursor();
+    }
+
+    pub fn set_window_visible(
+        &mut self,
+        visible: bool,
+        cpu_brand: &str,
+        mem: Option<MemoryStats>,
+        lines: &[String],
+        input: &str,
+    ) {
+        if self.win_visible == visible {
+            return;
+        }
+        self.win_visible = visible;
+        self.hide_cursor();
+        if visible {
+            self.draw_window_body(cpu_brand, mem);
+            self.draw_terminal_inner(lines, input);
+        } else {
+            self.restore_wallpaper_rect(self.win_x, self.win_y, self.win_w + 12, self.win_h + 12);
+        }
+        if self.menu_open {
+            self.draw_start_menu_inner();
+        }
+        self.show_cursor();
+    }
+
+    pub fn set_start_menu(
+        &mut self,
+        open: bool,
+        hover: Option<usize>,
+        cpu_brand: &str,
+        mem: Option<MemoryStats>,
+        lines: &[String],
+        input: &str,
+    ) {
+        if self.menu_open == open && self.menu_hover == hover {
+            return;
+        }
+        let was_open = self.menu_open;
+        self.menu_open = open;
+        self.menu_hover = hover;
+
+        self.hide_cursor();
+        if open {
+            self.draw_start_menu_inner();
+        } else if was_open {
+            self.restore_wallpaper_rect(self.menu_x, self.menu_y, self.menu_w, self.menu_h);
+            if self.win_visible {
+                self.draw_window_body(cpu_brand, mem);
+                self.draw_terminal_inner(lines, input);
+            }
+        }
+        self.show_cursor();
     }
 
     pub fn draw_text(&mut self, x: usize, y: usize, text: &str, scale: usize, color: (u8, u8, u8)) {

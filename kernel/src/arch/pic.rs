@@ -1,5 +1,8 @@
 use x86_64::instructions::port::Port;
 
+use crate::drivers::{keyboard, mouse};
+use crate::serial_println;
+
 #[inline]
 unsafe fn io_wait() {
     let mut wait_port: Port<u8> = Port::new(0x80);
@@ -25,8 +28,52 @@ fn ps2_wait_read() -> bool {
     false
 }
 
-/// Remapeia e mascara totalmente o PIC 8259 antigo (agora usamos APIC/IOAPIC)
-/// e inicializa o controlador PS/2 (i8042) para o teclado.
+unsafe fn ps2_mouse_write(byte: u8) -> u8 {
+    let mut cmd: Port<u8> = Port::new(0x64);
+    let mut data: Port<u8> = Port::new(0x60);
+    ps2_wait_write();
+    unsafe { cmd.write(0xD4); }
+    ps2_wait_write();
+    unsafe { data.write(byte); }
+    if ps2_wait_read() {
+        unsafe { data.read() }
+    } else {
+        0x00
+    }
+}
+
+pub fn flush_ps2() {
+    unsafe {
+        let mut status: Port<u8> = Port::new(0x64);
+        let mut data: Port<u8> = Port::new(0x60);
+        for _ in 0..64 {
+            if (status.read() & 0x01) != 0 {
+                let _ = data.read();
+            } else {
+                break;
+            }
+        }
+    }
+}
+
+/// Drena com seguranca qualquer byte pendente no i8042 (deve ser chamado com interrupcoes desabilitadas)
+pub fn drain_pending_to_drivers() {
+    let mut status_port: Port<u8> = Port::new(0x64);
+    let mut data_port: Port<u8> = Port::new(0x60);
+    for _ in 0..32 {
+        let status = unsafe { status_port.read() };
+        if (status & 0x01) == 0 {
+            break;
+        }
+        let byte = unsafe { data_port.read() };
+        if (status & 0x20) != 0 {
+            mouse::handle_byte(byte);
+        } else {
+            keyboard::handle_scancode(byte);
+        }
+    }
+}
+
 pub fn disable_legacy_pic_and_init_ps2() {
     unsafe {
         let mut pic1_cmd: Port<u8> = Port::new(0x20);
@@ -43,40 +90,43 @@ pub fn disable_legacy_pic_and_init_ps2() {
         pic1_data.write(0x01); io_wait();
         pic2_data.write(0x01); io_wait();
 
-        // Mascara 100% do PIC 8259 legado
         pic1_data.write(0xFF);
         pic2_data.write(0xFF);
 
-        // Inicializa o controlador PS/2 (teclado na porta 1)
         let mut cmd: Port<u8> = Port::new(0x64);
         let mut data: Port<u8> = Port::new(0x60);
-        let mut status: Port<u8> = Port::new(0x64);
 
-        for _ in 0..64 {
-            if (status.read() & 0x01) != 0 { let _ = data.read(); } else { break; }
-        }
+        // 1. Desliga as duas portas PS/2 durante a configuracao
+        ps2_wait_write(); cmd.write(0xAD);
+        ps2_wait_write(); cmd.write(0xA7);
+        flush_ps2();
 
-        ps2_wait_write();
-        cmd.write(0xAE);
+        // 2. Configura IRQ1 + IRQ12 + Set-1 Translation e habilita clocks
+        ps2_wait_write(); cmd.write(0x20);
+        let mut cfg = if ps2_wait_read() { data.read() } else { 0x47 };
+        cfg |= 0x01 | 0x02 | 0x40;
+        cfg &= !(0x10 | 0x20);
 
-        ps2_wait_write();
-        cmd.write(0x20);
-        let mut cfg = if ps2_wait_read() { data.read() } else { 0x45 };
-        cfg |= 0x01 | 0x40;
-        cfg &= !0x10;
+        ps2_wait_write(); cmd.write(0x60);
+        ps2_wait_write(); data.write(cfg);
 
-        ps2_wait_write();
-        cmd.write(0x60);
-        ps2_wait_write();
-        data.write(cfg);
+        // 3. Religa Porta 1 (Teclado) e Porta 2 (Mouse)
+        ps2_wait_write(); cmd.write(0xAE);
+        ps2_wait_write(); cmd.write(0xA8);
 
-        ps2_wait_write();
-        data.write(0xF4);
-        if ps2_wait_read() { let _ = data.read(); }
+        // 4. Ativa Teclado
+        ps2_wait_write(); data.write(0xF4);
+        let kbd_ack = if ps2_wait_read() { data.read() } else { 0x00 };
 
-        for _ in 0..16 {
-            if (status.read() & 0x01) != 0 { let _ = data.read(); } else { break; }
-        }
+        // 5. Configura e ativa Mouse PS/2
+        let m_f6 = ps2_mouse_write(0xF6);
+        let m_f4 = ps2_mouse_write(0xF4);
+        flush_ps2();
+
+        serial_println!(
+            "[PS2] cfg={:#x} | kbd_ack={:#x} | mouse_f6={:#x} | mouse_f4={:#x}",
+            cfg, kbd_ack, m_f6, m_f4
+        );
     }
 }
 

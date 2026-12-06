@@ -4,6 +4,7 @@ use alloc::vec::Vec;
 
 use crate::arch::{idt, pic};
 use crate::drivers::keyboard::KeyEvent;
+use crate::drivers::pci;
 use crate::memory::{heap, pmm};
 
 pub struct Shell {
@@ -25,9 +26,9 @@ impl Shell {
             video_h,
             max_lines: max_lines.max(6),
         };
-        s.push_line("YASMIN OS V0.2 - TERMINAL AEROLITE (RUST AMD64)");
-        s.push_line("KERNEL INDEPENDENTE | HEAP 512 KB | IRQ TIMER + TECLADO OK");
-        s.push_line("DIGITE 'HELP' PARA VER OS COMANDOS DISPONIVEIS.");
+        s.push_line("YASMIN OS V0.3A - AEROLITE INTERATIVO + SCANNER PCI");
+        s.push_line("ARRASTE A JANELA COM O MOUSE OU CLIQUE NO BOTAO ORB!");
+        s.push_line("DIGITE 'HELP' OU 'PCI' PARA VER OS DISPOSITIVOS.");
         s.push_line("");
         s
     }
@@ -39,7 +40,12 @@ impl Shell {
         }
     }
 
-    /// Retorna true se a tela do terminal precisa ser redesenhada
+    pub fn run_command(&mut self, cmd: &str) {
+        let echo = format!("C:\\> {}", cmd);
+        self.push_line(&echo);
+        self.execute(cmd);
+    }
+
     pub fn handle_key(&mut self, ev: KeyEvent) -> bool {
         match ev {
             KeyEvent::Char(ch) => {
@@ -52,10 +58,8 @@ impl Shell {
             KeyEvent::Backspace => self.input.pop().is_some(),
             KeyEvent::Enter => {
                 let cmd = self.input.trim().to_string();
-                let echo = format!("C:\\> {}", cmd);
-                self.push_line(&echo);
                 self.input.clear();
-                self.execute(&cmd);
+                self.run_command(&cmd);
                 true
             }
         }
@@ -66,18 +70,39 @@ impl Shell {
             "" => {}
             "HELP" => {
                 self.push_line("COMANDOS DISPONIVEIS:");
-                self.push_line("  INFO   - DADOS DA CPU, VIDEO E PROTECAO");
+                self.push_line("  PCI    - LISTA HARDWARE REAL DO BARRAMENTO PCI");
+                self.push_line("  INFO   - DADOS DA CPU, VIDEO E APIC/IOAPIC");
                 self.push_line("  MEM    - CONSUMO REAL DE RAM (PMM + HEAP)");
-                self.push_line("  UPTIME - TEMPO LIGADO (TIMER PIT 100HZ)");
-                self.push_line("  DIR    - UNIDADES DE DISCO (FASE 3: C:\\)");
+                self.push_line("  UPTIME - TEMPO LIGADO (LAPIC TIMER 100HZ)");
+                self.push_line("  DIR    - UNIDADE C:\\ (DRIVER AHCI NA PARTE 2)");
                 self.push_line("  CLEAR  - LIMPA O TERMINAL");
                 self.push_line("  REBOOT - REINICIA O COMPUTADOR");
+            }
+            "PCI" => {
+                let devs = pci::devices_snapshot();
+                self.push_line(&format!("BARRAMENTO PCI: {} DISPOSITIVOS DETECTADOS", devs.len()));
+                for d in devs.iter().take(10) {
+                    if d.is_ahci() {
+                        self.push_line(&format!(
+                            "  {:02X}:{:02X}.{} {} {} [BAR5={:#X}]",
+                            d.bus, d.dev, d.func, d.vendor_name(), d.class_name(), d.bar5 & !0xF
+                        ));
+                    } else {
+                        self.push_line(&format!(
+                            "  {:02X}:{:02X}.{} {} {} ({:04X}:{:04X})",
+                            d.bus, d.dev, d.func, d.vendor_name(), d.class_name(), d.vendor_id, d.device_id
+                        ));
+                    }
+                }
+                if devs.len() > 10 {
+                    self.push_line(&format!("  ... (+{} DISPOSITIVOS NO LOG SERIAL)", devs.len() - 10));
+                }
             }
             "INFO" => {
                 self.push_line(&format!("CPU: {}", self.cpu_brand));
                 self.push_line(&format!("VIDEO: {}X{} 32-BIT UEFI GOP", self.video_w, self.video_h));
-                self.push_line("NUCLEO: YASMIN KERNEL HIBRIDO V0.2 (GPLV3)");
-                self.push_line("HARDWARE: GDT + TSS + IDT + PIC 8259 + PIT 100HZ");
+                self.push_line("NUCLEO: YASMIN KERNEL HIBRIDO V0.3A (GPLV3)");
+                self.push_line("IRQS: LOCAL APIC 100HZ + I/O APIC (TECLADO + MOUSE)");
             }
             "MEM" => {
                 if let Some(m) = pmm::current_stats() {
@@ -87,26 +112,25 @@ impl Shell {
                     let heap_used = heap::used_bytes();
                     let heap_free = heap::free_bytes() / 1024;
                     self.push_line(&format!("RAM FISICA: {} MB LIVRE / {} MB TOTAL", free_mb, total_mb));
-                    self.push_line(&format!("TOTAL ALOCADO (PMM+HEAP): {} KB", kernel_kb));
+                    self.push_line(&format!("TOTAL ALOCADO (PMM+VMM+HEAP): {} KB", kernel_kb));
                     self.push_line(&format!("HEAP RUST: {} BYTES USADOS | {} KB LIVRES", heap_used, heap_free));
-
-                    // Teste real de alocacao dinamica (Vec no Heap!)
-                    let mut v: Vec<u32> = Vec::with_capacity(64);
-                    for i in 0..64 { v.push(i * i); }
-                    self.push_line(&format!("TESTE VEC DINAMICO: OK (LEN={}, SOMA={})", v.len(), v.iter().sum::<u32>()));
                 }
             }
             "UPTIME" => {
                 let secs = idt::uptime_seconds();
-                let mins = secs / 60;
-                let rem = secs % 60;
-                self.push_line(&format!("UPTIME: {:02}:{:02} ({} TICKS A 100 HZ)", mins, rem, idt::ticks()));
+                self.push_line(&format!(
+                    "UPTIME: {:02}:{:02} ({} TICKS A 100 HZ)",
+                    secs / 60, secs % 60, idt::ticks()
+                ));
             }
             "DIR" | "LS" => {
-                self.push_line("UNIDADE C:\\ (DRIVER AHCI SATA NA FASE 3)");
-                self.push_line("  [DIR]  YASMIN");
-                self.push_line("  [DIR]  SUBSISTEMAS  (WIN32 / LINUX - FUTURO)");
-                self.push_line("  [SYS]  YASMIN-KERNEL.ELF");
+                if let Some(ahci) = pci::find_ahci() {
+                    self.push_line(&format!(
+                        "CONTROLADORA SATA AHCI PRONTA EM {:02X}:{:02X}.{} (BAR5={:#X})",
+                        ahci.bus, ahci.dev, ahci.func, ahci.bar5 & !0xF
+                    ));
+                }
+                self.push_line("UNIDADE C:\\ (LEITURA REAL FAT32 ENTRA NO BLOCO 3B)");
             }
             "CLEAR" | "CLS" => {
                 self.lines.clear();
