@@ -8,9 +8,11 @@ use limine::framebuffer::Framebuffer;
 use crate::drivers::{ahci, pci};
 use crate::fs::fat32::{self, DirEntry};
 use crate::gui::font::ArialFont;
-use crate::memory::{heap, pmm};
+use crate::drivers::keyboard::KeyEvent;
+use crate::memory::pmm;
 use crate::serial::StackStr;
 use crate::shell::Shell;
+use crate::subsystems::linux;
 
 const CURSOR_W: usize = 12;
 const CURSOR_H: usize = 19;
@@ -155,9 +157,23 @@ impl ExplorerState {
     }
 }
 
+const NOTEPAD_TABS: [(&str, usize, usize); 5] = [
+    ("Arquivo", 4, 64),
+    ("Editar", 68, 54),
+    ("Formatar", 122, 72),
+    ("Exibir", 194, 54),
+    ("Ajuda", 248, 54),
+];
+
 pub struct NotepadState {
     pub filename: String,
     pub lines: Vec<String>,
+    pub open_menu: Option<usize>,
+    pub font_size: u16,
+    pub dark_mode: bool,
+    pub show_statusbar: bool,
+    pub status_msg: String,
+    pub saved_doc: Option<(String, Vec<String>)>,
 }
 
 impl NotepadState {
@@ -165,21 +181,43 @@ impl NotepadState {
         let mut n = Self {
             filename: String::from("LEIAME.TXT"),
             lines: Vec::new(),
+            open_menu: None,
+            font_size: 15,
+            dark_mode: false,
+            show_statusbar: true,
+            status_msg: String::from("Clique e digite para editar"),
+            saved_doc: None,
         };
         n.open_from_root("LEIAME.TXT");
         n
     }
 
+    pub fn menu_items(tab: usize) -> &'static [&'static str] {
+        match tab {
+            0 => &["Novo documento", "Abrir Leiame.txt", "Salvar na RAM", "Abrir salvo", "Fechar"],
+            1 => &["Inserir Data (2026)", "Inserir Assinatura", "Nova linha", "Limpar tudo"],
+            2 => &["Fonte Pequena (13px)", "Fonte Normal (15px)", "Fonte Grande (19px)"],
+            3 => &["Alternar Tema Claro/Escuro", "Mostrar/Ocultar Status"],
+            4 => &["Sobre o Bloco de Notas"],
+            _ => &[],
+        }
+    }
+
     pub fn load_file(&mut self, name: &str, bytes: &[u8]) {
         self.filename = name.to_string();
+        self.open_menu = None;
         self.lines.clear();
         if let Ok(txt) = core::str::from_utf8(bytes) {
-            for line in txt.split('\n').take(20) {
+            for line in txt.split('\n').take(40) {
                 self.lines.push(line.trim_end_matches('\r').to_string());
             }
         } else {
             self.lines.push(format!("Arquivo binário ({} bytes)", bytes.len()));
         }
+        if self.lines.is_empty() {
+            self.lines.push(String::new());
+        }
+        self.status_msg = String::from("Editável pelo teclado");
     }
 
     pub fn open_from_root(&mut self, name: &str) {
@@ -192,7 +230,54 @@ impl NotepadState {
         }
         self.filename = name.to_string();
         self.lines.clear();
-        self.lines.push("Clique em qualquer arquivo no Explorador C:\\".to_string());
+        self.lines.push(String::new());
+    }
+
+    pub fn handle_key(&mut self, ev: KeyEvent) -> bool {
+        self.open_menu = None;
+        if self.lines.is_empty() {
+            self.lines.push(String::new());
+        }
+        match ev {
+            KeyEvent::Char(ch) => {
+                let last = self.lines.last_mut().unwrap();
+                if last.len() >= 68 {
+                    let mut nl = String::new();
+                    nl.push(ch);
+                    self.lines.push(nl);
+                } else {
+                    last.push(ch);
+                }
+                self.status_msg = String::from("Modificado (use Arquivo > Salvar)");
+                true
+            }
+            KeyEvent::Backspace => {
+                if let Some(last) = self.lines.last_mut() {
+                    if last.pop().is_some() {
+                        self.status_msg = String::from("Modificado");
+                        return true;
+                    }
+                }
+                if self.lines.len() > 1 {
+                    self.lines.pop();
+                    self.status_msg = String::from("Modificado");
+                    return true;
+                }
+                false
+            }
+            KeyEvent::Enter => {
+                if self.lines.len() < 80 {
+                    self.lines.push(String::new());
+                    self.status_msg = String::from("Modificado");
+                    return true;
+                }
+                false
+            }
+        }
+    }
+
+    pub fn total_chars(&self) -> usize {
+        self.lines.iter().map(|l| l.len()).sum()
     }
 }
 
@@ -364,6 +449,26 @@ impl Desktop {
 
     pub fn is_console_active(&self) -> bool {
         self.top_visible_window() == Some(WindowId::Console)
+    }
+
+    pub fn is_notepad_active(&self) -> bool {
+        self.top_visible_window() == Some(WindowId::Notepad)
+    }
+
+    pub fn handle_notepad_key(&mut self, ev: KeyEvent) -> bool {
+        self.notepad.handle_key(ev)
+    }
+
+    pub fn redraw_notepad_only(&mut self) {
+        if !self.is_notepad_active() {
+            return;
+        }
+        let r = self.rects[WindowId::Notepad.index()];
+        self.draw_notepad_content(r.x + 8, r.y + 31, r.w.saturating_sub(16), r.h.saturating_sub(39));
+        if self.menu_open {
+            self.draw_start_menu_inner();
+        }
+        self.present_rect(r.x + 8, r.y + 31, r.w.saturating_sub(16), r.h.saturating_sub(39));
     }
 
     // ---- PRIMITIVAS DE COMPOSICAO EM RAM (ULTRARRAPIDAS, ZERO LEITURA VRAM!) ----
@@ -1133,7 +1238,7 @@ impl Desktop {
         // Logo oficial espiral roxo do Yasmin OS no banner
         self.draw_yasmin_logo((bx + 54) as i32, (ban_y + 61) as i32, 36, false);
 
-        self.draw_text_shadow(bx + 104, ban_y + 14, "Yasmin OS Ultimate", 22, (252, 255, 254), bw.saturating_sub(120));
+        self.draw_text_shadow(bx + 104, ban_y + 14, "Yasmin OS Ultimate v0.5", 22, (252, 255, 254), bw.saturating_sub(120));
         let cpu = self.cpu_brand.clone();
         self.draw_text_shadow(bx + 104, ban_y + 44, &cpu, 14, (230, 252, 246), bw.saturating_sub(120));
 
@@ -1239,6 +1344,10 @@ impl Desktop {
                     self.draw_mini_folder(bx + 14, ry + 6);
                     self.draw_text_aa(bx + 42, ry + 7, &e.name, 15, (18, 62, 108), bw.saturating_sub(140));
                     self.draw_text_aa(bx + bw.saturating_sub(92), ry + 8, "Pasta", 13, (104, 130, 152), 80);
+                } else if e.name.ends_with(".ELF") || e.name.ends_with(".elf") {
+                    self.draw_yasmin_logo((bx + 23) as i32, (ry + 14) as i32, 9, false);
+                    self.draw_text_aa(bx + 42, ry + 7, &e.name, 15, (112, 28, 168), bw.saturating_sub(160));
+                    self.draw_text_aa(bx + bw.saturating_sub(118), ry + 8, "App Linux ELF", 13, (124, 42, 184), 110);
                 } else {
                     self.draw_mini_file(bx + 14, ry + 6);
                     self.draw_text_aa(bx + 42, ry + 7, &e.name, 15, (24, 38, 52), bw.saturating_sub(140));
@@ -1272,14 +1381,75 @@ impl Desktop {
     }
 
     fn draw_notepad_content(&mut self, bx: usize, by: usize, bw: usize, bh: usize) {
-        self.fill_vgrad(bx + 1, by + 1, bw.saturating_sub(2), 24, (244, 248, 252), (226, 234, 242));
-        self.draw_text_aa(bx + 12, by + 5, "Arquivo    Editar    Formatar    Exibir    Ajuda", 13, (36, 54, 72), bw.saturating_sub(20));
-        self.fill_rect(bx + 1, by + 25, bw.saturating_sub(2), 1, (192, 208, 222));
+        // Barra de menus clicavel
+        self.fill_vgrad(bx + 1, by + 1, bw.saturating_sub(2), 24, (244, 248, 252), (224, 234, 244));
+        for (i, &(label, tx, tw)) in NOTEPAD_TABS.iter().enumerate() {
+            if self.notepad.open_menu == Some(i) {
+                self.fill_rect(bx + tx, by + 2, tw, 22, (124, 184, 232));
+                self.fill_vgrad(bx + tx + 1, by + 3, tw.saturating_sub(2), 20, (226, 244, 255), (186, 224, 250));
+            }
+            self.draw_text_aa(bx + tx + 8, by + 5, label, 13, (24, 44, 66), tw);
+        }
+        self.fill_rect(bx + 1, by + 25, bw.saturating_sub(2), 1, (186, 204, 220));
 
-        let max_rows = bh.saturating_sub(38) / 20;
+        // Area de papel (tema claro ou noturno!)
+        let status_h = if self.notepad.show_statusbar { 24 } else { 0 };
+        let paper_y = by + 26;
+        let paper_h = bh.saturating_sub(27 + status_h);
+        let bg_col = if self.notepad.dark_mode { (18, 26, 36) } else { (255, 255, 255) };
+        let fg_col = if self.notepad.dark_mode { (232, 244, 252) } else { (20, 32, 44) };
+        self.fill_rect(bx + 1, paper_y, bw.saturating_sub(2), paper_h, bg_col);
+
+        let fsz = self.notepad.font_size;
+        let line_h = (fsz as usize) + 6;
+        let max_rows = paper_h.saturating_sub(14) / line_h.max(12);
         let lines = self.notepad.lines.clone();
-        for (i, line) in lines.iter().take(max_rows).enumerate() {
-            self.draw_text_aa(bx + 14, by + 34 + i * 20, line, 15, (20, 32, 44), bw.saturating_sub(28));
+        let total = lines.len();
+        let start = total.saturating_sub(max_rows);
+        let active = self.is_notepad_active();
+
+        for (row_idx, line) in lines.iter().skip(start).take(max_rows).enumerate() {
+            let y = paper_y + 8 + row_idx * line_h;
+            let is_last = start + row_idx + 1 == total;
+            if is_last && active {
+                let with_caret = format!("{}|", line);
+                self.draw_text_aa(bx + 12, y, &with_caret, fsz, fg_col, bw.saturating_sub(24));
+            } else {
+                self.draw_text_aa(bx + 12, y, line, fsz, fg_col, bw.saturating_sub(24));
+            }
+        }
+
+        // Barra de status inferior
+        if self.notepad.show_statusbar {
+            let sy = by + bh.saturating_sub(status_h + 1);
+            self.fill_rect(bx + 1, sy, bw.saturating_sub(2), 1, (192, 208, 222));
+            self.fill_vgrad(bx + 1, sy + 1, bw.saturating_sub(2), status_h.saturating_sub(1), (242, 247, 252), (224, 234, 244));
+            let mut st = StackStr::<96>::new();
+            let _ = write!(
+                st,
+                "Linhas: {}  |  Chars: {}  |  Arial {}px  |  {}",
+                self.notepad.lines.len(),
+                self.notepad.total_chars(),
+                fsz,
+                self.notepad.status_msg
+            );
+            self.draw_text_aa(bx + 10, sy + 5, st.as_str(), 12, (42, 68, 92), bw.saturating_sub(18));
+        }
+
+        // Menu suspenso aberto sobre o texto!
+        if let Some(tab) = self.notepad.open_menu {
+            let items = NotepadState::menu_items(tab);
+            let dx = bx + NOTEPAD_TABS[tab].1;
+            let dy = by + 25;
+            let dw = 196usize.min(bw.saturating_sub(NOTEPAD_TABS[tab].1 + 4));
+            let dh = items.len() * 26 + 8;
+            self.fill_rect_alpha(dx + 3, dy + 3, dw, dh, (0, 0, 0), 75);
+            self.fill_rect(dx, dy, dw, dh, (132, 162, 188));
+            self.fill_rect(dx + 1, dy + 1, dw.saturating_sub(2), dh.saturating_sub(2), (248, 251, 255));
+            self.fill_rect(dx + 1, dy + 1, 22, dh.saturating_sub(2), (232, 241, 249));
+            for (i, item) in items.iter().enumerate() {
+                self.draw_text_aa(dx + 28, dy + 8 + i * 26, item, 13, (22, 42, 64), dw.saturating_sub(34));
+            }
         }
     }
 
@@ -1783,6 +1953,106 @@ impl Desktop {
                 return ClickAction::StartDrag(id, mx - r.x, my - r.y);
             }
 
+            // Cliques nas abas e menus suspensos do Bloco de Notas
+            if id == WindowId::Notepad {
+                let bx = r.x + border;
+                let bby = r.y + 31;
+                let bw = r.w.saturating_sub(border * 2);
+
+                // 1. Clique dentro de um menu suspenso aberto
+                if let Some(tab) = self.notepad.open_menu {
+                    let items = NotepadState::menu_items(tab);
+                    let dx = bx + NOTEPAD_TABS[tab].1;
+                    let dy = bby + 25;
+                    let dw = 196usize.min(bw.saturating_sub(NOTEPAD_TABS[tab].1 + 4));
+                    let dh = items.len() * 26 + 8;
+                    if mx >= dx && mx < dx + dw && my >= dy && my < dy + dh {
+                        let idx = (my.saturating_sub(dy + 4)) / 26;
+                        self.notepad.open_menu = None;
+                        match (tab, idx) {
+                            // Arquivo
+                            (0, 0) => {
+                                self.notepad.filename = String::from("Sem titulo.txt");
+                                self.notepad.lines.clear();
+                                self.notepad.lines.push(String::new());
+                                self.notepad.status_msg = String::from("Novo documento criado");
+                            }
+                            (0, 1) => self.notepad.open_from_root("LEIAME.TXT"),
+                            (0, 2) => {
+                                self.notepad.saved_doc = Some((self.notepad.filename.clone(), self.notepad.lines.clone()));
+                                self.notepad.status_msg = String::from("Salvo na RAM com sucesso!");
+                            }
+                            (0, 3) => {
+                                if let Some((fname, flines)) = self.notepad.saved_doc.clone() {
+                                    self.notepad.filename = fname;
+                                    self.notepad.lines = flines;
+                                    self.notepad.status_msg = String::from("Documento salvo reaberto!");
+                                } else {
+                                    self.notepad.status_msg = String::from("Nenhum doc salvo ainda");
+                                }
+                            }
+                            (0, 4) => {
+                                self.close_window(WindowId::Notepad, sh);
+                                return ClickAction::None;
+                            }
+                            // Editar
+                            (1, 0) => {
+                                if self.notepad.lines.is_empty() { self.notepad.lines.push(String::new()); }
+                                self.notepad.lines.last_mut().unwrap().push_str("08/12/2026");
+                                self.notepad.status_msg = String::from("Data inserida");
+                            }
+                            (1, 1) => {
+                                self.notepad.lines.push(String::from("-- Escrito no Yasmin OS v0.5 (Rust AMD64)"));
+                                self.notepad.status_msg = String::from("Assinatura inserida");
+                            }
+                            (1, 2) => {
+                                self.notepad.lines.push(String::new());
+                            }
+                            (1, 3) => {
+                                self.notepad.lines.clear();
+                                self.notepad.lines.push(String::new());
+                                self.notepad.status_msg = String::from("Texto limpo");
+                            }
+                            // Formatar
+                            (2, 0) => { self.notepad.font_size = 13; self.notepad.status_msg = String::from("Fonte 13px"); }
+                            (2, 1) => { self.notepad.font_size = 15; self.notepad.status_msg = String::from("Fonte 15px"); }
+                            (2, 2) => { self.notepad.font_size = 19; self.notepad.status_msg = String::from("Fonte 19px"); }
+                            // Exibir
+                            (3, 0) => {
+                                self.notepad.dark_mode = !self.notepad.dark_mode;
+                                self.notepad.status_msg = String::from(if self.notepad.dark_mode { "Tema escuro" } else { "Tema claro" });
+                            }
+                            (3, 1) => { self.notepad.show_statusbar = !self.notepad.show_statusbar; }
+                            // Ajuda
+                            (4, 0) => {
+                                self.notepad.lines.push(String::from("Bloco de Notas Aero - Yasmin OS v0.5 (GPLv3)"));
+                                self.notepad.status_msg = String::from("Yasmin OS v0.5");
+                            }
+                            _ => {}
+                        }
+                        self.redraw_all(sh);
+                        return ClickAction::None;
+                    }
+                }
+
+                // 2. Clique em uma das 5 abas (Arquivo, Editar, Formatar, Exibir, Ajuda)
+                if my >= bby && my < bby + 25 {
+                    for (i, &(_, tx, tw)) in NOTEPAD_TABS.iter().enumerate() {
+                        if mx >= bx + tx && mx < bx + tx + tw {
+                            self.notepad.open_menu = if self.notepad.open_menu == Some(i) { None } else { Some(i) };
+                            self.redraw_all(sh);
+                            return ClickAction::None;
+                        }
+                    }
+                }
+
+                // Clicou no papel -> fecha dropdown e foca para digitar
+                if self.notepad.open_menu.is_some() {
+                    self.notepad.open_menu = None;
+                    self.redraw_all(sh);
+                }
+            }
+
             // Cliques no Explorador C:\
             if id == WindowId::Explorer {
                 let bx = r.x + border;
@@ -1803,6 +2073,20 @@ impl Desktop {
                         if entry.is_dir {
                             self.explorer.enter_dir(&entry);
                             self.redraw_all(sh);
+                        } else if entry.name.ends_with(".ELF") || entry.name.ends_with(".elf") {
+                            if let Ok(bytes) = fat32::read_file(&entry, 256 * 1024) {
+                                match linux::run_elf(&entry.name, &bytes) {
+                                    Ok(res) => {
+                                        let report = linux::format_exec_report(&entry.name, &res);
+                                        self.notepad.load_file(&format!("{} (Linux Ring 3)", entry.name), report.as_bytes());
+                                    }
+                                    Err(e) => {
+                                        let msg = format!("Erro ao executar ELF64: {}", e);
+                                        self.notepad.load_file(&entry.name, msg.as_bytes());
+                                    }
+                                }
+                                self.open_or_focus(WindowId::Notepad, sh);
+                            }
                         } else if let Ok(bytes) = fat32::read_file(&entry, 8192) {
                             self.notepad.load_file(&entry.name, &bytes);
                             self.open_or_focus(WindowId::Notepad, sh);

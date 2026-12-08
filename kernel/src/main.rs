@@ -11,6 +11,7 @@ mod gui;
 mod memory;
 mod serial;
 mod shell;
+mod subsystems;
 
 use core::panic::PanicInfo;
 use limine::request::{FramebufferRequest, HhdmRequest, MemmapRequest};
@@ -45,7 +46,7 @@ static _END_MARKER: RequestsEndMarker = RequestsEndMarker::new();
 
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn kmain() -> ! {
-    serial_println!("\n=== Yasmin OS v0.4 (Desktop Grafico AeroLite Vista) ===");
+    serial_println!("\n=== Yasmin OS v0.5 (Windows Vista Aero + Ring 3 Linux ELF64) ===");
 
     let rev_ok = BASE_REVISION.is_supported()
         || BASE_REVISION.actual_revision().is_some_and(|r| r >= 4);
@@ -70,18 +71,15 @@ pub unsafe extern "C" fn kmain() -> ! {
         hcf();
     }
 
-    // Hardware PCI + SATA AHCI + FAT32 C:\
     let pci_count = drivers::pci::scan_all();
     serial_println!("[PCI] {} dispositivos encontrados.", pci_count);
     if drivers::ahci::init().is_some() {
         let _ = fs::fat32::init_drive_c();
     }
 
-    // Teclado/Mouse PS/2 + Local APIC / I/O APIC
     arch::pic::disable_legacy_pic_and_init_ps2();
     arch::apic::init();
 
-    // Desktop Grafico AeroLite (Window Manager)
     let Some(fb_resp) = FRAMEBUFFER_REQUEST.response() else { hcf(); };
     let Some(fb) = fb_resp.framebuffers().first() else { hcf(); };
     let Some(mut desktop) = Desktop::from_limine(fb, cpu.as_str()) else { hcf(); };
@@ -92,7 +90,7 @@ pub unsafe extern "C" fn kmain() -> ! {
     let mut sh = shell::Shell::new(cpu.as_str(), desktop.width, desktop.height, max_lines);
 
     desktop.redraw_all(&sh);
-    serial_println!("[OK] Desktop Grafico Yasmin OS v0.4 iniciado!");
+    serial_println!("[OK] Desktop Yasmin OS v0.5 pronto!");
 
     arch::pic::flush_ps2();
     interrupts::enable();
@@ -103,20 +101,28 @@ pub unsafe extern "C" fn kmain() -> ! {
     loop {
         interrupts::without_interrupts(|| arch::pic::drain_pending_to_drivers());
 
-        // 1. Teclado (quando o Console esta ativo na frente)
+        // 1. Teclado roteado para a janela ativa (Console OU Bloco de Notas!)
         let mut dirty_console = false;
+        let mut dirty_notepad = false;
         while let Some(ev) = drivers::keyboard::pop_event() {
             if desktop.is_console_active() {
                 if sh.handle_key(ev) {
                     dirty_console = true;
+                }
+            } else if desktop.is_notepad_active() {
+                if desktop.handle_notepad_key(ev) {
+                    dirty_notepad = true;
                 }
             }
         }
         if dirty_console {
             desktop.redraw_console_only(&sh);
         }
+        if dirty_notepad {
+            desktop.redraw_notepad_only();
+        }
 
-        // 2. Mouse (Desktop, Icones, Explorador C:\, Multiplas Janelas, Barra de Tarefas, Menu Orb)
+        // 2. Mouse
         if let Some(ms) = drivers::mouse::poll_snapshot() {
             if ms.left_released {
                 dragging = None;
@@ -145,7 +151,7 @@ pub unsafe extern "C" fn kmain() -> ! {
             }
         }
 
-        // 3. Relogio e monitor de RAM (1x/s via Dirty Rectangle)
+        // 3. Relogio + Sidebar ao vivo (1x/s)
         let now_sec = arch::idt::uptime_seconds();
         if now_sec != last_sec {
             last_sec = now_sec;

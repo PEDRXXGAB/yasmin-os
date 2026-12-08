@@ -6,6 +6,7 @@ use crate::arch::{idt, pic};
 use crate::drivers::{ahci, keyboard::KeyEvent, pci};
 use crate::fs::fat32;
 use crate::memory::{heap, pmm};
+use crate::subsystems::linux;
 
 pub struct Shell {
     pub lines: Vec<String>,
@@ -30,13 +31,13 @@ impl Shell {
             video_h,
             max_lines: max_lines.max(6),
         };
-        s.push_line("YASMIN OS V0.3B - AEROLITE + SATA AHCI + FAT32 (C:\\)");
+        s.push_line("Yasmin OS v0.5 - Windows Vista Aero + Ring 3 Linux ELF64");
         if let Some(label) = fat32::volume_label() {
-            s.push_line(&format!("DISCO C:\\ MONTADO COM SUCESSO! VOLUME: {}", label));
+            s.push_line(&format!("Disco C:\\ montado com sucesso! Volume: {}", label));
         } else {
-            s.push_line("AVISO: NENHUMA PARTICAO FAT32 MONTADA EM C:\\");
+            s.push_line("Aviso: nenhuma particao FAT32 montada em C:\\");
         }
-        s.push_line("DIGITE 'DIR', 'TYPE LEIAME.TXT', 'CD YASMIN' OU 'HELP'.");
+        s.push_line("Digite 'dir', 'cd linux', 'run ola.elf', 'run calc.elf' ou 'help'.");
         s.push_line("");
         s
     }
@@ -61,7 +62,7 @@ impl Shell {
     pub fn handle_key(&mut self, ev: KeyEvent) -> bool {
         match ev {
             KeyEvent::Char(ch) => {
-                if self.input.len() < 46 {
+                if self.input.len() < 56 {
                     self.input.push(ch);
                     return true;
                 }
@@ -79,35 +80,37 @@ impl Shell {
 
     fn execute(&mut self, raw_cmd: &str) {
         let mut parts = raw_cmd.split_whitespace();
-        let Some(cmd) = parts.next() else { return; };
+        let Some(cmd_raw) = parts.next() else { return; };
+        let cmd = cmd_raw.to_ascii_uppercase();
         let arg = parts.next().unwrap_or("");
 
-        match cmd {
+        match cmd.as_str() {
             "HELP" => {
-                self.push_line("COMANDOS DISPONIVEIS:");
-                self.push_line("  DIR          - LISTA ARQUIVOS REAIS EM C:\\");
-                self.push_line("  CD <PASTA>   - ENTRA NA PASTA (EX: CD YASMIN / CD ..)");
-                self.push_line("  TYPE <ARQ>   - LE ARQUIVO REAL (EX: TYPE LEIAME.TXT)");
-                self.push_line("  PCI          - LISTA HARDWARE DO BARRAMENTO PCI");
-                self.push_line("  MEM / INFO   - RAM, CPU, AHCI E APIC/IOAPIC");
-                self.push_line("  UPTIME / CLS - TEMPO LIGADO / LIMPA TELA");
-                self.push_line("  REBOOT       - REINICIA O COMPUTADOR");
+                self.push_line("Comandos disponiveis:");
+                self.push_line("  dir          - Lista pastas e arquivos reais em C:\\");
+                self.push_line("  cd <pasta>   - Entra em pasta (ex: cd linux / cd ..)");
+                self.push_line("  type <arq>   - Le arquivo texto (ex: type leiame.txt)");
+                self.push_line("  run <elf>    - Executa binario Linux ELF64 em Ring 3!");
+                self.push_line("  pci          - Lista hardware real do barramento PCI");
+                self.push_line("  mem / info   - RAM, CPU, AHCI, SSE2 e APIC/IOAPIC");
+                self.push_line("  uptime / cls - Tempo ligado / limpa a tela");
+                self.push_line("  reboot       - Reinicia o computador");
             }
             "DIR" | "LS" => {
                 let Some(entries) = fat32::list_dir(self.cwd_cluster) else {
-                    self.push_line("ERRO: UNIDADE C:\\ NAO MONTADA.");
+                    self.push_line("ERRO: Unidade C:\\ nao montada.");
                     return;
                 };
                 let label = fat32::volume_label().unwrap_or_else(|| "FAT32".to_string());
-                self.push_line(&format!("DIRETORIO DE {} (VOLUME: {})", self.cwd_path, label));
+                self.push_line(&format!("Diretorio de {} (Volume: {})", self.cwd_path, label));
                 if entries.is_empty() {
-                    self.push_line("  (PASTA VAZIA)");
+                    self.push_line("  (pasta vazia)");
                 } else {
                     for e in entries.iter().take(12) {
                         if e.is_dir {
                             self.push_line(&format!("  [DIR]  {}", e.name));
                         } else {
-                            self.push_line(&format!("  [ARQ]  {:16}  {} BYTES", e.name, e.size));
+                            self.push_line(&format!("  [ARQ]  {:16}  {} bytes", e.name, e.size));
                         }
                     }
                 }
@@ -141,33 +144,57 @@ impl Shell {
                             self.cwd_path = format!("{}\\{}", self.cwd_path, e.name);
                         }
                     }
-                    Some(_) => self.push_line("ERRO: ISSO E UM ARQUIVO, NAO UMA PASTA."),
-                    None => self.push_line(&format!("PASTA NAO ENCONTRADA: {}", arg)),
+                    Some(_) => self.push_line("ERRO: Isso e um arquivo, nao uma pasta."),
+                    None => self.push_line(&format!("Pasta nao encontrada: {}", arg)),
+                }
+            }
+            "RUN" => {
+                if arg.is_empty() {
+                    self.push_line("Uso: run <arquivo.elf> (ex: cd linux -> run ola.elf)");
+                    return;
+                }
+                let Some(entry) = fat32::find_entry(self.cwd_cluster, arg) else {
+                    self.push_line(&format!("Executavel nao encontrado: {}", arg));
+                    return;
+                };
+                match fat32::read_file(&entry, 256 * 1024) {
+                    Ok(bytes) => match linux::run_elf(&entry.name, &bytes) {
+                        Ok(res) => {
+                            self.push_line(&format!(
+                                "[RING 3 OK] PID={} | Exit={} | {} paginas liberadas",
+                                res.pid, res.exit_code, res.pages_used
+                            ));
+                            for line in res.output.split('\n').take(12) {
+                                self.push_line(line.trim_end_matches('\r'));
+                            }
+                        }
+                        Err(e) => self.push_line(&format!("ERRO ELF64: {}", e)),
+                    },
+                    Err(e) => self.push_line(&format!("ERRO ao ler: {}", e)),
                 }
             }
             "TYPE" | "CAT" => {
                 if arg.is_empty() {
-                    self.push_line("USO: TYPE <NOME_DO_ARQUIVO> (EX: TYPE LEIAME.TXT)");
+                    self.push_line("Uso: type <arquivo> (ex: type leiame.txt)");
                     return;
                 }
                 let Some(entry) = fat32::find_entry(self.cwd_cluster, arg) else {
-                    self.push_line(&format!("ARQUIVO NAO ENCONTRADO: {}", arg));
+                    self.push_line(&format!("Arquivo nao encontrado: {}", arg));
                     return;
                 };
                 match fat32::read_file(&entry, 4096) {
                     Ok(bytes) => {
-                        let text = core::str::from_utf8(&bytes).unwrap_or("(ARQUIVO BINARIO)");
+                        let text = core::str::from_utf8(&bytes).unwrap_or("(arquivo binario)");
                         for line in text.split('\n').take(12) {
-                            let clean = line.trim_end_matches('\r');
-                            self.push_line(clean);
+                            self.push_line(line.trim_end_matches('\r'));
                         }
                     }
-                    Err(msg) => self.push_line(&format!("ERRO AO LER: {}", msg)),
+                    Err(msg) => self.push_line(&format!("ERRO ao ler: {}", msg)),
                 }
             }
             "PCI" => {
                 let devs = pci::devices_snapshot();
-                self.push_line(&format!("BARRAMENTO PCI: {} DISPOSITIVOS", devs.len()));
+                self.push_line(&format!("Barramento PCI: {} dispositivos", devs.len()));
                 for d in devs.iter().take(10) {
                     if d.is_ahci() {
                         self.push_line(&format!(
@@ -184,33 +211,33 @@ impl Shell {
             }
             "INFO" => {
                 self.push_line(&format!("CPU: {}", self.cpu_brand));
-                self.push_line(&format!("VIDEO: {}X{} 32-BIT UEFI GOP", self.video_w, self.video_h));
+                self.push_line(&format!("Video: {}x{} 32-bit UEFI GOP", self.video_w, self.video_h));
                 match ahci::active_port() {
-                    Some(p) => self.push_line(&format!("DISCO: SATA AHCI PORTA {} | FAT32 SOMENTE-LEITURA", p)),
-                    None => self.push_line("DISCO: NENHUM HD/SSD SATA AHCI DETECTADO"),
+                    Some(p) => self.push_line(&format!("Disco: SATA AHCI Porta {} | FAT32 C:\\", p)),
+                    None => self.push_line("Disco: nenhum HD/SSD SATA AHCI detectado"),
                 }
-                self.push_line("NUCLEO: YASMIN KERNEL HIBRIDO V0.3B (GPLV3)");
+                self.push_line("Nucleo: Yasmin Hybrid Kernel v0.5 (Ring 3 + SYSCALL + SSE2)");
             }
             "MEM" => {
                 if let Some(m) = pmm::current_stats() {
                     let free_mb = m.free_bytes / (1024 * 1024);
                     let total_mb = m.total_usable_bytes / (1024 * 1024);
-                    let kernel_kb = m.allocated_by_kernel_bytes / 1024;
-                    self.push_line(&format!("RAM FISICA: {} MB LIVRE / {} MB TOTAL", free_mb, total_mb));
-                    self.push_line(&format!("CONSUMO KERNEL (PMM+VMM+AHCI+HEAP): {} KB", kernel_kb));
-                    self.push_line(&format!("HEAP: {} BYTES USADOS | {} KB LIVRES", heap::used_bytes(), heap::free_bytes() / 1024));
+                    let kernel_mb = (m.allocated_by_kernel_bytes / (1024 * 1024)).max(1);
+                    self.push_line(&format!("RAM Fisica: {} MB livre / {} MB total", free_mb, total_mb));
+                    self.push_line(&format!("Consumo total (Aero + Kernel + Heap): ~{} MB", kernel_mb));
+                    self.push_line(&format!("Heap Rust: {} bytes usados | {} KB livres", heap::used_bytes(), heap::free_bytes() / 1024));
                 }
             }
             "UPTIME" => {
                 let secs = idt::uptime_seconds();
-                self.push_line(&format!("UPTIME: {:02}:{:02} ({} TICKS)", secs / 60, secs % 60, idt::ticks()));
+                self.push_line(&format!("Uptime: {:02}:{:02} ({} ticks)", secs / 60, secs % 60, idt::ticks()));
             }
             "CLEAR" | "CLS" => self.lines.clear(),
             "REBOOT" => {
-                self.push_line("REINICIANDO O COMPUTADOR...");
+                self.push_line("Reiniciando o computador...");
                 pic::reboot();
             }
-            _ => self.push_line(&format!("COMANDO DESCONHECIDO: '{}'. DIGITE 'HELP'.", cmd)),
+            _ => self.push_line(&format!("Comando desconhecido: '{}'. Digite 'help'.", cmd_raw)),
         }
     }
 }
