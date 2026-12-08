@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -e
 
-echo "=== [1/4] Compilando Yasmin OS + Apps Linux (ELF64) + Apps Windows (PE64 .EXE) ==="
+echo "=== [1/4] Compilando Yasmin OS v0.7 + Apps Linux (ELF64) + Apps Windows (Console & GUI .EXE) ==="
 cargo build --release
 
 gcc -O2 -ffreestanding -fno-builtin -static -nostdlib -no-pie -fno-pie -Wl,--build-id=none -Wl,-z,max-page-size=0x1000 apps_linux/ola.c -o apps_linux/ola.elf
@@ -9,6 +9,7 @@ gcc -O2 -ffreestanding -fno-builtin -static -nostdlib -no-pie -fno-pie -Wl,--bui
 
 x86_64-w64-mingw32-gcc -O2 -ffreestanding -fno-builtin -nostdlib -e mainCRTStartup -Wl,--subsystem,console apps_windows/olawin.c -lkernel32 -o apps_windows/olawin.exe
 x86_64-w64-mingw32-gcc -O2 -ffreestanding -fno-builtin -nostdlib -e mainCRTStartup -Wl,--subsystem,console apps_windows/wininfo.c -lkernel32 -o apps_windows/wininfo.exe
+x86_64-w64-mingw32-gcc -O2 -ffreestanding -fno-builtin -nostdlib -e WinMainCRTStartup -Wl,--subsystem,windows apps_windows/mensagem.c -luser32 -lkernel32 -o apps_windows/mensagem.exe
 
 echo "=== [2/4] Montando imagem bootavel yasmin-os.iso (UEFI + Legacy) ==="
 rm -rf iso_root
@@ -35,8 +36,8 @@ if [ ! -f disk_c.img ]; then
     mmd -i disk_c.img ::/YASMIN
     mmd -i disk_c.img ::/LINUX
     mmd -i disk_c.img ::/WINDOWS
-    printf "Bem-vindo ao Yasmin OS v0.6!\nAgora rodando executaveis REAIS de Linux (.ELF) e Windows (.EXE) em Ring 3!\n" > /tmp/leiame.txt
-    printf "Yasmin OS 0.6\nKernel: Hibrido Rust AMD64\nSubsistemas: Linux ELF64 + Windows PE64\n" > /tmp/versao.txt
+    printf "Bem-vindo ao Yasmin OS v0.7!\nAgora com Relogio Real CMOS RTC e Apps Windows GUI (USER32.dll)!\n" > /tmp/leiame.txt
+    printf "Yasmin OS 0.7\nKernel: Hibrido Rust AMD64\nSubsistemas: Linux ELF64 + Windows PE64 (KERNEL32 + USER32)\n" > /tmp/versao.txt
     printf "[AERO]\nTEMA=WINDOWS_VISTA\nBLUR=REAL_2PASS\nFONTE=ARIAL_TRUETYPE\n" > /tmp/config.ini
     mcopy -i disk_c.img /tmp/leiame.txt ::/LEIAME.TXT
     mcopy -i disk_c.img /tmp/versao.txt ::/VERSAO.TXT
@@ -48,16 +49,17 @@ mcopy -o -i disk_c.img apps_linux/ola.elf ::/LINUX/OLA.ELF
 mcopy -o -i disk_c.img apps_linux/calc.elf ::/LINUX/CALC.ELF
 mcopy -o -i disk_c.img apps_windows/olawin.exe ::/WINDOWS/OLAWIN.EXE
 mcopy -o -i disk_c.img apps_windows/wininfo.exe ::/WINDOWS/WININFO.EXE
+mcopy -o -i disk_c.img apps_windows/mensagem.exe ::/WINDOWS/MENSAGEM.EXE
 
-echo "=== [4/4] Iniciando Yasmin OS v0.6 no QEMU (UEFI + Disco SATA AHCI) ==="
+echo "=== [4/4] Iniciando Yasmin OS v0.7 no QEMU (UEFI + SATA AHCI + Relogio Local RTC) ==="
 SATA_ARGS="-drive id=disk_c,file=disk_c.img,if=none,format=raw -device ide-hd,drive=disk_c,bus=ide.0"
 
 if [ -f "/usr/share/OVMF/OVMF_CODE_4M.fd" ] && [ -f "/usr/share/OVMF/OVMF_VARS_4M.fd" ]; then
     [ -f target/OVMF_VARS_4M.fd ] || cp /usr/share/OVMF/OVMF_VARS_4M.fd target/OVMF_VARS_4M.fd
-    qemu-system-x86_64 -M q35 -m 512M \
+    qemu-system-x86_64 -M q35 -m 512M -rtc base=localtime \
         -drive if=pflash,unit=0,format=raw,readonly=on,file=/usr/share/OVMF/OVMF_CODE_4M.fd \
         -drive if=pflash,unit=1,format=raw,file=target/OVMF_VARS_4M.fd \
         -cdrom yasmin-os.iso $SATA_ARGS -serial stdio -no-reboot -no-shutdown
 else
-    qemu-system-x86_64 -M q35 -m 512M -cdrom yasmin-os.iso $SATA_ARGS -serial stdio -no-reboot -no-shutdown
+    qemu-system-x86_64 -M q35 -m 512M -rtc base=localtime -cdrom yasmin-os.iso $SATA_ARGS -serial stdio -no-reboot -no-shutdown
 fi

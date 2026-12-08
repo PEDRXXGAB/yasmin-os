@@ -1,3 +1,6 @@
+mod dialog;
+use crate::drivers::rtc;
+
 use alloc::format;
 use alloc::string::{String, ToString};
 use alloc::vec;
@@ -12,7 +15,7 @@ use crate::drivers::keyboard::KeyEvent;
 use crate::memory::pmm;
 use crate::serial::StackStr;
 use crate::shell::Shell;
-use crate::subsystems::{linux, windows};
+use crate::subsystems::{linux, windows::{self, WinMessageBox}};
 
 const CURSOR_W: usize = 12;
 const CURSOR_H: usize = 19;
@@ -194,7 +197,7 @@ impl NotepadState {
 
     pub fn menu_items(tab: usize) -> &'static [&'static str] {
         match tab {
-            0 => &["Novo documento", "Abrir Leiame.txt", "Salvar na RAM", "Abrir salvo", "Fechar"],
+            0 => &["Novo (NOTA.TXT)", "Abrir Leiame.txt", "Salvar no Disco C:\\", "Abrir NOTA.TXT", "Fechar"],
             1 => &["Inserir Data (2026)", "Inserir Assinatura", "Nova linha", "Limpar tudo"],
             2 => &["Fonte Pequena (13px)", "Fonte Normal (15px)", "Fonte Grande (19px)"],
             3 => &["Alternar Tema Claro/Escuro", "Mostrar/Ocultar Status"],
@@ -316,6 +319,7 @@ pub struct Desktop {
 
     pub explorer: ExplorerState,
     pub notepad: NotepadState,
+    pub dialog: Option<WinMessageBox>,
 
     pub menu_open: bool,
     pub menu_hover: Option<(bool, usize)>,
@@ -421,6 +425,7 @@ impl Desktop {
             z_order,
             explorer: ExplorerState::new(),
             notepad: NotepadState::new(),
+            dialog: None,
             menu_open: false,
             menu_hover: None,
             menu_x,
@@ -930,10 +935,19 @@ impl Desktop {
             self.fill_rect_alpha(cal_x + 4, cal_y + 4, cal_w, cal_h, (0, 0, 0), 85);
             self.fill_rect(cal_x, cal_y, cal_w, cal_h, (132, 52, 16));
             self.fill_vgrad(cal_x + 1, cal_y + 1, cal_w - 2, 26, (248, 144, 56), (202, 82, 20));
-            self.draw_text_shadow(cal_x + 18, cal_y + 6, "Dez 2026", 14, (255, 250, 240), 90);
+            let dt = rtc::read_datetime();
+            let mut my_hdr = StackStr::<16>::new();
+            let _ = write!(my_hdr, "{} {}", rtc::month_short(dt.month), dt.year);
+            let mut day_str = StackStr::<8>::new();
+            let _ = write!(day_str, "{:02}", dt.day);
+            let wd = rtc::weekday_pt(dt.year, dt.month, dt.day);
+            let hw = self.font.measure_width(my_hdr.as_str(), 14);
+            self.draw_text_shadow(cal_x + cal_w.saturating_sub(hw) / 2, cal_y + 6, my_hdr.as_str(), 14, (255, 250, 240), 100);
             self.fill_vgrad(cal_x + 1, cal_y + 27, cal_w - 2, cal_h - 28, (242, 118, 42), (210, 80, 18));
-            self.draw_text_shadow(cal_x + 31, cal_y + 34, "08", 42, (255, 255, 255), 60);
-            self.draw_text_shadow(cal_x + 18, cal_y + 84, "Terça-feira", 14, (255, 242, 224), 90);
+            let dw = self.font.measure_width(day_str.as_str(), 42);
+            self.draw_text_shadow(cal_x + cal_w.saturating_sub(dw) / 2, cal_y + 34, day_str.as_str(), 42, (255, 255, 255), 80);
+            let wdw = self.font.measure_width(wd, 13);
+            self.draw_text_shadow(cal_x + cal_w.saturating_sub(wdw) / 2, cal_y + 84, wd, 13, (255, 242, 224), 104);
         }
 
         // 3. Medidor de Desempenho Vista
@@ -1013,10 +1027,11 @@ impl Desktop {
             self.draw_line(x0, y0, x1, y1, (44, 58, 72));
         }
 
-        let total_s = (10 * 3600 + 10 * 60 + uptime_secs) as usize;
-        let sec_step = total_s % 60;
-        let min_step = (total_s / 60) % 60;
-        let hr_step = ((total_s / 3600) % 12) * 5 + (min_step / 12);
+        let _ = uptime_secs;
+        let dt = rtc::read_datetime();
+        let sec_step = (dt.second as usize) % 60;
+        let min_step = (dt.minute as usize) % 60;
+        let hr_step = ((dt.hour as usize) % 12) * 5 + (min_step / 12);
 
         let (hx, hy) = clock_vec(hr_step);
         self.draw_line(cx, cy, cx + (hx * 22) / 100, cy + (hy * 22) / 100, (22, 32, 44));
@@ -1238,7 +1253,7 @@ impl Desktop {
         // Logo oficial espiral roxo do Yasmin OS no banner
         self.draw_yasmin_logo((bx + 54) as i32, (ban_y + 61) as i32, 36, false);
 
-        self.draw_text_shadow(bx + 104, ban_y + 14, "Yasmin OS Ultimate v0.6", 22, (252, 255, 254), bw.saturating_sub(120));
+        self.draw_text_shadow(bx + 104, ban_y + 14, "Yasmin OS Ultimate v0.7", 22, (252, 255, 254), bw.saturating_sub(120));
         let cpu = self.cpu_brand.clone();
         self.draw_text_shadow(bx + 104, ban_y + 44, &cpu, 14, (230, 252, 246), bw.saturating_sub(120));
 
@@ -1579,11 +1594,10 @@ impl Desktop {
 
     fn draw_taskbar_tray_inner(&mut self, uptime_secs: u64, used_kb: u64) {
         self.last_uptime = uptime_secs;
-        let mins = uptime_secs / 60;
-        let secs = uptime_secs % 60;
+        let dt = rtc::read_datetime();
         let mb = (used_kb / 1024).max(1);
         let mut tray = StackStr::<32>::new();
-        let _ = write!(tray, "{} MB  |  {:02}:{:02}", mb, mins, secs);
+        let _ = write!(tray, "{} MB  |  {:02}:{:02}", mb, dt.hour, dt.minute);
         let s = tray.as_str();
 
         let tray_w = 178usize.min(self.width / 2);
@@ -1731,6 +1745,7 @@ impl Desktop {
         if self.menu_open {
             self.draw_start_menu_inner();
         }
+        self.draw_dialog_box();
         self.present_rect(0, 0, self.width, self.height);
     }
 
@@ -1853,6 +1868,12 @@ impl Desktop {
     }
 
     pub fn handle_left_click(&mut self, mx: usize, my: usize, sh: &mut Shell) -> ClickAction {
+        if self.dialog.is_some() {
+            if self.handle_dialog_click(mx, my) {
+                self.redraw_all(sh);
+            }
+            return ClickAction::None;
+        }
         // 1. Botao Iniciar (Orb roxo saltado)
         if mx <= 50 && my >= self.bar_y.saturating_sub(6) {
             self.menu_open = !self.menu_open;
@@ -1978,24 +1999,29 @@ impl Desktop {
                         match (tab, idx) {
                             // Arquivo
                             (0, 0) => {
-                                self.notepad.filename = String::from("Sem titulo.txt");
+                                self.notepad.filename = String::from("NOTA.TXT");
                                 self.notepad.lines.clear();
                                 self.notepad.lines.push(String::new());
                                 self.notepad.status_msg = String::from("Novo documento criado");
                             }
                             (0, 1) => self.notepad.open_from_root("LEIAME.TXT"),
                             (0, 2) => {
-                                self.notepad.saved_doc = Some((self.notepad.filename.clone(), self.notepad.lines.clone()));
-                                self.notepad.status_msg = String::from("Salvo na RAM com sucesso!");
+                                let content = self.notepad.lines.join("\n");
+                                let fname = self.notepad.filename.clone();
+                                match fat32::save_file(fat32::root_cluster(), &fname, content.as_bytes()) {
+                                    Ok(saved_name) => {
+                                        self.notepad.filename = saved_name.clone();
+                                        self.notepad.status_msg = format!("Salvo em C:\\{}!", saved_name);
+                                        self.explorer.refresh();
+                                    }
+                                    Err(e) => {
+                                        self.notepad.status_msg = format!("Erro ao salvar: {}", e);
+                                    }
+                                }
                             }
                             (0, 3) => {
-                                if let Some((fname, flines)) = self.notepad.saved_doc.clone() {
-                                    self.notepad.filename = fname;
-                                    self.notepad.lines = flines;
-                                    self.notepad.status_msg = String::from("Documento salvo reaberto!");
-                                } else {
-                                    self.notepad.status_msg = String::from("Nenhum doc salvo ainda");
-                                }
+                                self.notepad.open_from_root("NOTA.TXT");
+                                self.notepad.status_msg = String::from("NOTA.TXT aberto do disco!");
                             }
                             (0, 4) => {
                                 self.close_window(WindowId::Notepad, sh);
@@ -2097,6 +2123,11 @@ impl Desktop {
                             if let Ok(bytes) = fat32::read_file(&entry, 256 * 1024) {
                                 match windows::run_pe(&entry.name, &bytes) {
                                     Ok(res) => {
+                                        if let Some(mb) = res.message_box {
+                                            self.dialog = Some(mb);
+                                            self.redraw_all(sh);
+                                            return ClickAction::None;
+                                        }
                                         let report = windows::format_exec_report(&entry.name, &res);
                                         self.notepad.load_file(&format!("{} (Windows Ring 3)", entry.name), report.as_bytes());
                                     }

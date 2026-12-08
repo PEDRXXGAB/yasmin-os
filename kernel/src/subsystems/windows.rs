@@ -26,9 +26,17 @@ const OP_VIRTUAL_ALLOC: u32 = 0x0001_0006;
 const OP_VIRTUAL_FREE: u32 = 0x0001_0007;
 const OP_GET_COMPUTER_NAME: u32 = 0x0001_0008;
 const OP_GET_VERSION: u32 = 0x0001_0009;
+const OP_MESSAGE_BOX_A: u32 = 0x0001_000A;
 const OP_UNKNOWN_API: u32 = 0x0001_00FF;
 
 static NEXT_WIN_PID: AtomicU64 = AtomicU64::new(2000);
+
+#[derive(Clone)]
+pub struct WinMessageBox {
+    pub title: String,
+    pub text: String,
+    pub flags: u32,
+}
 
 struct ActiveWinProc {
     pid: u64,
@@ -36,6 +44,7 @@ struct ActiveWinProc {
     allocated_pages: Vec<(u64, u64)>,
     stdout: Vec<u8>,
     resolved_imports: usize,
+    message_box: Option<WinMessageBox>,
 }
 
 static CURRENT_WIN_PROC: Mutex<Option<ActiveWinProc>> = Mutex::new(None);
@@ -46,6 +55,7 @@ pub struct WinExecResult {
     pub output: String,
     pub pages_used: usize,
     pub imports_resolved: usize,
+    pub message_box: Option<WinMessageBox>,
 }
 
 fn rd_u16(b: &[u8], off: usize) -> u16 {
@@ -75,33 +85,28 @@ unsafe fn read_cstr(ptr: *const u8, max_len: usize) -> String {
     String::from_utf8_lossy(&bytes).to_string()
 }
 
-/// Gera um trampolim Win64 -> Yasmin SYSCALL de 11 bytes na pagina Ring 3:
-/// mov r10, rcx  (salva 1o arg Microsoft x64!)
-/// mov eax, op_id
-/// syscall
-/// ret
 fn write_win32_stub(base: u64, slot: usize, op_id: u32) -> u64 {
     let addr = base + (slot as u64) * 16;
     let mut code = [0x90u8; 16];
-    code[0] = 0x49;
+    code[0] = 0x49; // mov r10, rcx
     code[1] = 0x89;
     code[2] = 0xCA;
-    code[3] = 0xB8;
+    code[3] = 0xB8; // mov eax, op_id
     let id = op_id.to_le_bytes();
     code[4] = id[0];
     code[5] = id[1];
     code[6] = id[2];
     code[7] = id[3];
-    code[8] = 0x0F;
+    code[8] = 0x0F; // syscall
     code[9] = 0x05;
-    code[10] = 0xC3;
+    code[10] = 0xC3; // ret
     unsafe {
         core::ptr::copy_nonoverlapping(code.as_ptr(), addr as *mut u8, 16);
     }
     addr
 }
 
-fn resolve_kernel32_op(name: &str) -> u32 {
+fn resolve_win32_op(name: &str) -> u32 {
     match name {
         "ExitProcess" => OP_EXIT_PROCESS,
         "GetStdHandle" => OP_GET_STD_HANDLE,
@@ -112,11 +117,11 @@ fn resolve_kernel32_op(name: &str) -> u32 {
         "VirtualFree" => OP_VIRTUAL_FREE,
         "GetComputerNameA" => OP_GET_COMPUTER_NAME,
         "GetVersion" => OP_GET_VERSION,
+        "MessageBoxA" => OP_MESSAGE_BOX_A,
         _ => OP_UNKNOWN_API,
     }
 }
 
-/// Carrega e executa um binario PE32+ (.EXE 64 bits) real do Windows em Ring 3!
 pub fn run_pe(name: &str, pe: &[u8]) -> Result<WinExecResult, &'static str> {
     if pe.len() < 0x80 || &pe[0..2] != b"MZ" {
         return Err("NAO E UM EXECUTAVEL WINDOWS (SEM ASSINATURA MZ)");
@@ -128,16 +133,14 @@ pub fn run_pe(name: &str, pe: &[u8]) -> Result<WinExecResult, &'static str> {
     }
 
     let coff = e_lfanew + 4;
-    let machine = rd_u16(pe, coff);
-    if machine != 0x8664 {
+    if rd_u16(pe, coff) != 0x8664 {
         return Err("SOMENTE .EXE 64 BITS (AMD64 / PE32+) SUPORTADO");
     }
     let num_sections = rd_u16(pe, coff + 2) as usize;
     let opt_size = rd_u16(pe, coff + 16) as usize;
 
     let opt = coff + 20;
-    let magic = rd_u16(pe, opt);
-    if magic != 0x020B {
+    if rd_u16(pe, opt) != 0x020B {
         return Err("EXECUTAVEL NAO E PE32+ (64 BITS)");
     }
 
@@ -152,20 +155,16 @@ pub fn run_pe(name: &str, pe: &[u8]) -> Result<WinExecResult, &'static str> {
     }
 
     let mut allocated = Vec::new();
-
-    // 1. Mapeia toda a imagem PE na memoria Ring 3
     if !vmm::map_user_range(image_base, size_of_image, &mut allocated) {
         vmm::unmap_user_pages(&allocated);
         return Err("MEMORIA INSUFICIENTE PARA MAPEAR .EXE");
     }
 
-    // Copia cabecalhos PE
     let hdr_copy = size_of_headers.min(pe.len()).min(size_of_image);
     unsafe {
         core::ptr::copy_nonoverlapping(pe.as_ptr(), image_base as *mut u8, hdr_copy);
     }
 
-    // 2. Copia cada secao (.text, .rdata, .data, .idata...)
     let sec_table = opt + opt_size;
     for i in 0..num_sections {
         let s = sec_table + i * 40;
@@ -187,7 +186,6 @@ pub fn run_pe(name: &str, pe: &[u8]) -> Result<WinExecResult, &'static str> {
         }
     }
 
-    // 3. Mapeia a pagina de trampolins Win32 (Ring 3) e preenche os stubs da KERNEL32.dll
     if !vmm::map_user_range(WIN_STUB_BASE, 4096, &mut allocated) {
         vmm::unmap_user_pages(&allocated);
         return Err("FALHA AO ALOCAR STUBS WIN32");
@@ -196,7 +194,7 @@ pub fn run_pe(name: &str, pe: &[u8]) -> Result<WinExecResult, &'static str> {
     let mut next_stub_slot = 1usize;
     let mut resolved_imports = 0usize;
 
-    // 4. Resolve a Import Address Table (IAT) de KERNEL32.dll!
+    // Resolve IAT para KERNEL32.dll e USER32.dll!
     if import_rva != 0 && (import_rva as usize) < size_of_image {
         let mut desc_off = import_rva;
         for _ in 0..32 {
@@ -220,7 +218,7 @@ pub fn run_pe(name: &str, pe: &[u8]) -> Result<WinExecResult, &'static str> {
                 }
                 if (lookup & (1u64 << 63)) == 0 {
                     let fn_name = unsafe { read_cstr((image_base + (lookup & 0x7FFF_FFFF) + 2) as *const u8, 64) };
-                    let op = resolve_kernel32_op(&fn_name);
+                    let op = resolve_win32_op(&fn_name);
                     let stub_addr = write_win32_stub(WIN_STUB_BASE, next_stub_slot, op);
                     next_stub_slot += 1;
                     unsafe {
@@ -238,7 +236,6 @@ pub fn run_pe(name: &str, pe: &[u8]) -> Result<WinExecResult, &'static str> {
         }
     }
 
-    // 5. Mapeia pilha Ring 3 alinhada a Microsoft x64 ABI (RSP % 16 == 8 + endereco de retorno seguro!)
     if !vmm::map_user_range(WIN_STACK_BASE, WIN_STACK_SIZE, &mut allocated) {
         vmm::unmap_user_pages(&allocated);
         return Err("FALHA AO ALOCAR PILHA WINDOWS");
@@ -257,6 +254,7 @@ pub fn run_pe(name: &str, pe: &[u8]) -> Result<WinExecResult, &'static str> {
         allocated_pages: allocated,
         stdout: Vec::new(),
         resolved_imports,
+        message_box: None,
     });
 
     serial_println!(
@@ -267,12 +265,12 @@ pub fn run_pe(name: &str, pe: &[u8]) -> Result<WinExecResult, &'static str> {
     let exit_code = unsafe { syscall::enter_usermode(entry_rip, user_rsp) };
 
     let proc_state = CURRENT_WIN_PROC.lock().take();
-    let (output, pages_used, imports_resolved) = if let Some(p) = proc_state {
+    let (output, pages_used, imports_resolved, message_box) = if let Some(p) = proc_state {
         let count = p.allocated_pages.len();
         vmm::unmap_user_pages(&p.allocated_pages);
-        (String::from_utf8_lossy(&p.stdout).to_string(), count, p.resolved_imports)
+        (String::from_utf8_lossy(&p.stdout).to_string(), count, p.resolved_imports, p.message_box)
     } else {
-        (String::new(), 0, 0)
+        (String::new(), 0, 0, None)
     };
 
     serial_println!(
@@ -286,34 +284,27 @@ pub fn run_pe(name: &str, pe: &[u8]) -> Result<WinExecResult, &'static str> {
         output,
         pages_used,
         imports_resolved,
+        message_box,
     })
 }
 
-/// Dispatcher das funcoes Win32 (kernel32.dll) traduzidas para o kernel independente Yasmin OS!
 pub fn handle_win32_call(regs: &SyscallRegs) -> i64 {
-    // Microsoft x64 ABI: arg1=r10 (era rcx), arg2=rdx, arg3=r8, arg4=r9
     match regs.rax as u32 {
-        OP_EXIT_PROCESS => {
-            syscall::exit_usermode(regs.r10 as i32 as i64);
-        }
+        OP_EXIT_PROCESS => syscall::exit_usermode(regs.r10 as i32 as i64),
 
-        OP_GET_STD_HANDLE => {
-            // STD_OUTPUT_HANDLE = -11 (0xFFFFFFF5) -> retorna handle 1
-            let which = regs.r10 as i32;
-            match which {
-                -11 => 1,
-                -12 => 2,
-                -10 => 0,
-                _ => -1,
-            }
-        }
+        OP_GET_STD_HANDLE => match regs.r10 as i32 {
+            -11 => 1,
+            -12 => 2,
+            -10 => 0,
+            _ => -1,
+        },
 
         OP_WRITE_FILE => {
             let buf_ptr = regs.rdx;
             let count = (regs.r8 as u32 as usize).min(4096);
             let written_ptr = regs.r9;
             if buf_ptr == 0 || buf_ptr + (count as u64) >= USER_ADDR_LIMIT {
-                return 0; // FALSE
+                return 0;
             }
             let slice = unsafe { core::slice::from_raw_parts(buf_ptr as *const u8, count) };
             if let Some(ref mut proc) = *CURRENT_WIN_PROC.lock() {
@@ -327,16 +318,11 @@ pub fn handle_win32_call(regs: &SyscallRegs) -> i64 {
             if written_ptr != 0 && written_ptr + 4 < USER_ADDR_LIMIT {
                 unsafe { (written_ptr as *mut u32).write(count as u32); }
             }
-            1 // TRUE
+            1
         }
 
-        OP_GET_CURRENT_PID => {
-            CURRENT_WIN_PROC.lock().as_ref().map_or(2000, |p| p.pid as i64)
-        }
-
-        OP_GET_TICK_COUNT => {
-            (idt::ticks() * 10) as i64 // Milissegundos reais do Timer LAPIC 100Hz!
-        }
+        OP_GET_CURRENT_PID => CURRENT_WIN_PROC.lock().as_ref().map_or(2000, |p| p.pid as i64),
+        OP_GET_TICK_COUNT => (idt::ticks() * 10) as i64,
 
         OP_VIRTUAL_ALLOC => {
             let size = (regs.rdx as usize).max(4096).min(1024 * 1024);
@@ -358,9 +344,7 @@ pub fn handle_win32_call(regs: &SyscallRegs) -> i64 {
             let len_ptr = regs.rdx;
             let name = b"YASMIN-PC\0";
             if dst != 0 && dst + (name.len() as u64) < USER_ADDR_LIMIT {
-                unsafe {
-                    core::ptr::copy_nonoverlapping(name.as_ptr(), dst as *mut u8, name.len());
-                }
+                unsafe { core::ptr::copy_nonoverlapping(name.as_ptr(), dst as *mut u8, name.len()); }
                 if len_ptr != 0 && len_ptr + 4 < USER_ADDR_LIMIT {
                     unsafe { (len_ptr as *mut u32).write(9); }
                 }
@@ -370,9 +354,31 @@ pub fn handle_win32_call(regs: &SyscallRegs) -> i64 {
             }
         }
 
-        OP_GET_VERSION => {
-            // Windows Vista Build 6002 (Major=6, Minor=0) para maxima compatibilidade!
-            0x1772_0006
+        OP_GET_VERSION => 0x1772_0006,
+
+        // USER32.dll!MessageBoxA(hWnd [r10], lpText [rdx], lpCaption [r8], uType [r9])
+        OP_MESSAGE_BOX_A => {
+            let text_ptr = regs.rdx;
+            let title_ptr = regs.r8;
+            let flags = regs.r9 as u32;
+
+            let text = if text_ptr != 0 && text_ptr + 512 < USER_ADDR_LIMIT {
+                unsafe { read_cstr(text_ptr as *const u8, 512) }
+            } else {
+                String::from("(sem mensagem)")
+            };
+            let title = if title_ptr != 0 && title_ptr + 128 < USER_ADDR_LIMIT {
+                unsafe { read_cstr(title_ptr as *const u8, 128) }
+            } else {
+                String::from("Mensagem Windows")
+            };
+
+            serial_println!("[USER32] MessageBoxA(title='{}', text='{}')", title, text);
+
+            if let Some(ref mut proc) = *CURRENT_WIN_PROC.lock() {
+                proc.message_box = Some(WinMessageBox { title, text, flags });
+            }
+            1 // IDOK
         }
 
         _ => {
@@ -384,7 +390,7 @@ pub fn handle_win32_call(regs: &SyscallRegs) -> i64 {
 
 pub fn format_exec_report(name: &str, res: &WinExecResult) -> String {
     format!(
-        "=== SUBSISTEMA WINDOWS PE64 (RING 3) ===\nExecutavel: {}  |  PID: {}  |  Exit: {}\nIAT kernel32.dll: {} funcoes  |  {} paginas liberadas\n----------------------------------------\n{}",
+        "=== SUBSISTEMA WINDOWS PE64 (RING 3) ===\nExecutavel: {}  |  PID: {}  |  Exit: {}\nIAT Win32: {} funcoes  |  {} paginas liberadas\n----------------------------------------\n{}",
         name, res.pid, res.exit_code, res.imports_resolved, res.pages_used, res.output
     )
 }

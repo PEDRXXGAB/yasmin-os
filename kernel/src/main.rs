@@ -46,7 +46,7 @@ static _END_MARKER: RequestsEndMarker = RequestsEndMarker::new();
 
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn kmain() -> ! {
-    serial_println!("\n=== Yasmin OS v0.5 (Windows Vista Aero + Ring 3 Linux ELF64) ===");
+    serial_println!("\n=== Yasmin OS v0.7 (Windows Vista Aero + Ring 3 Linux ELF64) ===");
 
     let rev_ok = BASE_REVISION.is_supported()
         || BASE_REVISION.actual_revision().is_some_and(|r| r >= 4);
@@ -90,7 +90,7 @@ pub unsafe extern "C" fn kmain() -> ! {
     let mut sh = shell::Shell::new(cpu.as_str(), desktop.width, desktop.height, max_lines);
 
     desktop.redraw_all(&sh);
-    serial_println!("[OK] Desktop Yasmin OS v0.5 pronto!");
+    serial_println!("[OK] Desktop Yasmin OS v0.7 pronto!");
 
     arch::pic::flush_ps2();
     interrupts::enable();

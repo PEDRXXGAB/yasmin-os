@@ -53,6 +53,7 @@ pub fn set_bounds(width: usize, height: usize) {
     });
 }
 
+#[allow(dead_code)]
 pub fn position() -> (usize, usize) {
     interrupts::without_interrupts(|| {
         let m = MOUSE.lock();

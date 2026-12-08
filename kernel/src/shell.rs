@@ -90,7 +90,8 @@ impl Shell {
                 self.push_line("  dir          - Lista pastas e arquivos reais em C:\\");
                 self.push_line("  cd <pasta>   - Entra em pasta (ex: cd linux / cd ..)");
                 self.push_line("  type <arq>   - Le arquivo texto (ex: type leiame.txt)");
-                self.push_line("  run <elf>    - Executa binario Linux ELF64 em Ring 3!");
+                self.push_line("  run <arq>    - Executa app Linux (.ELF) ou Windows (.EXE)!");
+                self.push_line("  write <f> <t>- Grava arquivo real no disco SATA FAT32!");
                 self.push_line("  pci          - Lista hardware real do barramento PCI");
                 self.push_line("  mem / info   - RAM, CPU, AHCI, SSE2 e APIC/IOAPIC");
                 self.push_line("  uptime / cls - Tempo ligado / limpa a tela");
@@ -183,6 +184,18 @@ impl Shell {
                         Err(e) => self.push_line(&format!("ERRO ELF64: {}", e)),
                     },
                     Err(e) => self.push_line(&format!("ERRO ao ler: {}", e)),
+                }
+            }
+            "WRITE" => {
+                if arg.is_empty() {
+                    self.push_line("Uso: write <arquivo.txt> <texto>");
+                    return;
+                }
+                let rest: Vec<&str> = parts.collect();
+                let content = rest.join(" ");
+                match fat32::save_file(self.cwd_cluster, arg, content.as_bytes()) {
+                    Ok(saved) => self.push_line(&format!("Arquivo '{}' gravado no disco SATA ({} bytes)!", saved, content.len())),
+                    Err(e) => self.push_line(&format!("ERRO ao gravar: {}", e)),
                 }
             }
             "TYPE" | "CAT" => {
