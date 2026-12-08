@@ -4,10 +4,10 @@
 
 extern crate alloc;
 
-mod aero;
 mod arch;
 mod drivers;
 mod fs;
+mod gui;
 mod memory;
 mod serial;
 mod shell;
@@ -16,6 +16,8 @@ use core::panic::PanicInfo;
 use limine::request::{FramebufferRequest, HhdmRequest, MemmapRequest};
 use limine::{BaseRevision, RequestsEndMarker, RequestsStartMarker};
 use x86_64::instructions::interrupts;
+
+use crate::gui::desktop::{ClickAction, Desktop, WindowId};
 
 #[used]
 #[unsafe(link_section = ".requests_start_marker")]
@@ -43,7 +45,7 @@ static _END_MARKER: RequestsEndMarker = RequestsEndMarker::new();
 
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn kmain() -> ! {
-    serial_println!("\n=== Yasmin OS v0.3B (AeroLite + AHCI SATA + FAT32 C:\\) ===");
+    serial_println!("\n=== Yasmin OS v0.4 (Desktop Grafico AeroLite Vista) ===");
 
     let rev_ok = BASE_REVISION.is_supported()
         || BASE_REVISION.actual_revision().is_some_and(|r| r >= 4);
@@ -68,128 +70,87 @@ pub unsafe extern "C" fn kmain() -> ! {
         hcf();
     }
 
-    // 1. Escaneia PCI, inicializa driver SATA AHCI e monta particao FAT32 em C:\
+    // Hardware PCI + SATA AHCI + FAT32 C:\
     let pci_count = drivers::pci::scan_all();
     serial_println!("[PCI] {} dispositivos encontrados.", pci_count);
     if drivers::ahci::init().is_some() {
         let _ = fs::fat32::init_drive_c();
     }
 
-    // 2. Teclado/Mouse PS/2 + Local APIC / I/O APIC
+    // Teclado/Mouse PS/2 + Local APIC / I/O APIC
     arch::pic::disable_legacy_pic_and_init_ps2();
     arch::apic::init();
 
-    let mem_stats = memory::pmm::current_stats();
+    // Desktop Grafico AeroLite (Window Manager)
     let Some(fb_resp) = FRAMEBUFFER_REQUEST.response() else { hcf(); };
     let Some(fb) = fb_resp.framebuffers().first() else { hcf(); };
-    let Some(mut screen) = aero::Screen::from_limine(fb) else { hcf(); };
+    let Some(mut desktop) = Desktop::from_limine(fb, cpu.as_str()) else { hcf(); };
 
-    drivers::mouse::set_bounds(screen.width, screen.height);
+    drivers::mouse::set_bounds(desktop.width, desktop.height);
 
-    let max_lines = screen.max_terminal_lines();
-    let mut sh = shell::Shell::new(cpu.as_str(), screen.width, screen.height, max_lines);
+    let max_lines = desktop.console_max_lines();
+    let mut sh = shell::Shell::new(cpu.as_str(), desktop.width, desktop.height, max_lines);
 
-    let pfx = sh.prompt_prefix();
-    screen.draw_desktop_frame(cpu.as_str(), mem_stats, &sh.lines, &pfx, &sh.input);
-    let used_kb = mem_stats.map_or(0, |m| m.allocated_by_kernel_bytes / 1024);
-    screen.draw_taskbar_tray(0, used_kb);
+    desktop.redraw_all(&sh);
+    serial_println!("[OK] Desktop Grafico Yasmin OS v0.4 iniciado!");
 
     arch::pic::flush_ps2();
     interrupts::enable();
 
     let mut last_sec = 0u64;
-    let mut dragging = false;
-    let mut drag_off_x = 0usize;
-    let mut drag_off_y = 0usize;
+    let mut dragging: Option<(WindowId, usize, usize)> = None;
 
     loop {
         interrupts::without_interrupts(|| arch::pic::drain_pending_to_drivers());
 
-        // 1. Teclado
-        let mut dirty_term = false;
+        // 1. Teclado (quando o Console esta ativo na frente)
+        let mut dirty_console = false;
         while let Some(ev) = drivers::keyboard::pop_event() {
-            if !screen.win_visible {
-                let pfx = sh.prompt_prefix();
-                screen.set_window_visible(true, cpu.as_str(), mem_stats, &sh.lines, &pfx, &sh.input);
-            }
-            if sh.handle_key(ev) {
-                dirty_term = true;
+            if desktop.is_console_active() {
+                if sh.handle_key(ev) {
+                    dirty_console = true;
+                }
             }
         }
-        if dirty_term {
-            let pfx = sh.prompt_prefix();
-            screen.draw_terminal(&sh.lines, &pfx, &sh.input);
+        if dirty_console {
+            desktop.redraw_console_only(&sh);
         }
 
-        // 2. Mouse
+        // 2. Mouse (Desktop, Icones, Explorador C:\, Multiplas Janelas, Barra de Tarefas, Menu Orb)
         if let Some(ms) = drivers::mouse::poll_snapshot() {
             if ms.left_released {
-                dragging = false;
+                dragging = None;
             }
 
             if ms.left_pressed {
-                let pfx = sh.prompt_prefix();
-                if screen.hit_orb(ms.x, ms.y) {
-                    let next_open = !screen.menu_open;
-                    screen.set_start_menu(next_open, None, cpu.as_str(), mem_stats, &sh.lines, &pfx, &sh.input);
-                } else if let Some(item) = screen.hit_start_menu_item(ms.x, ms.y) {
-                    screen.set_start_menu(false, None, cpu.as_str(), mem_stats, &sh.lines, &pfx, &sh.input);
-                    match item {
-                        0 => {
-                            let pfx = sh.prompt_prefix();
-                            screen.set_window_visible(true, cpu.as_str(), mem_stats, &sh.lines, &pfx, &sh.input);
-                        }
-                        1 => {
-                            sh.run_command("PCI");
-                            let pfx = sh.prompt_prefix();
-                            screen.set_window_visible(true, cpu.as_str(), mem_stats, &sh.lines, &pfx, &sh.input);
-                            screen.draw_terminal(&sh.lines, &pfx, &sh.input);
-                        }
-                        2 => {
-                            sh.run_command("MEM");
-                            let pfx = sh.prompt_prefix();
-                            screen.set_window_visible(true, cpu.as_str(), mem_stats, &sh.lines, &pfx, &sh.input);
-                            screen.draw_terminal(&sh.lines, &pfx, &sh.input);
-                        }
-                        3 => arch::pic::reboot(),
-                        _ => {}
+                match desktop.handle_left_click(ms.x, ms.y, &mut sh) {
+                    ClickAction::StartDrag(id, ox, oy) => {
+                        dragging = Some((id, ox, oy));
                     }
-                } else {
-                    if screen.menu_open && !screen.in_start_menu(ms.x, ms.y) {
-                        screen.set_start_menu(false, None, cpu.as_str(), mem_stats, &sh.lines, &pfx, &sh.input);
-                    }
-                    if screen.hit_close_button(ms.x, ms.y) {
-                        screen.set_window_visible(false, cpu.as_str(), mem_stats, &sh.lines, &pfx, &sh.input);
-                    } else if screen.hit_title_bar(ms.x, ms.y) {
-                        dragging = true;
-                        drag_off_x = ms.x.saturating_sub(screen.win_x);
-                        drag_off_y = ms.y.saturating_sub(screen.win_y);
-                    }
+                    ClickAction::Reboot => arch::pic::reboot(),
+                    ClickAction::None => {}
                 }
             }
 
-            if dragging && ms.left_down && ms.moved {
-                let pfx = sh.prompt_prefix();
-                let nx = ms.x.saturating_sub(drag_off_x);
-                let ny = ms.y.saturating_sub(drag_off_y);
-                screen.move_window(nx, ny, cpu.as_str(), mem_stats, &sh.lines, &pfx, &sh.input);
-            } else if screen.menu_open && ms.moved {
-                let pfx = sh.prompt_prefix();
-                let hover = screen.hit_start_menu_item(ms.x, ms.y);
-                screen.set_start_menu(true, hover, cpu.as_str(), mem_stats, &sh.lines, &pfx, &sh.input);
+            if let Some((id, ox, oy)) = dragging {
+                if ms.left_down && ms.moved {
+                    desktop.move_window(id, ms.x.saturating_sub(ox), ms.y.saturating_sub(oy), &sh);
+                }
+            } else if ms.moved {
+                desktop.handle_hover(ms.x, ms.y);
             }
 
             if ms.moved {
-                screen.move_cursor(ms.x, ms.y);
+                desktop.move_cursor(ms.x, ms.y);
             }
         }
 
-        // 3. Relogio + RAM na barra de tarefas
+        // 3. Relogio e monitor de RAM (1x/s via Dirty Rectangle)
         let now_sec = arch::idt::uptime_seconds();
         if now_sec != last_sec {
             last_sec = now_sec;
             let kb = memory::pmm::current_stats().map_or(0, |m| m.allocated_by_kernel_bytes / 1024);
-            screen.draw_taskbar_tray(now_sec, kb);
+            desktop.draw_taskbar_tray(now_sec, kb);
         }
 
         interrupts::disable();
