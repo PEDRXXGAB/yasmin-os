@@ -8,9 +8,9 @@ use crate::serial_println;
 use crate::subsystems::{linux, windows};
 
 #[repr(C, align(16))]
-struct SyscallStack([u8; 4096 * 4]);
+struct SyscallStack([u8; 4096 * 16]);
 
-static mut SYSCALL_STACK: SyscallStack = SyscallStack([0; 4096 * 4]);
+static mut SYSCALL_STACK: SyscallStack = SyscallStack([0; 4096 * 16]);
 
 #[unsafe(no_mangle)]
 static mut SYSCALL_KERNEL_RSP: u64 = 0;
@@ -133,11 +133,14 @@ unsafe extern "C" {
 
 #[unsafe(no_mangle)]
 pub extern "C" fn rust_syscall_handler(regs: &SyscallRegs) -> i64 {
-    if regs.rax >= windows::WIN32_SYSCALL_BASE {
+    let ret = if regs.rax >= windows::WIN32_SYSCALL_BASE {
         windows::handle_win32_call(regs)
     } else {
         linux::handle_syscall(regs)
-    }
+    };
+    // Garante IF=0 antes de restaurar RSP do usuario e executar SYSRETQ!
+    x86_64::instructions::interrupts::disable();
+    ret
 }
 
 pub fn init() {
@@ -145,7 +148,7 @@ pub fn init() {
     assert_eq!(sel.user_data.0, 0x1B);
     assert_eq!(sel.user_code.0, 0x23);
 
-    let stack_top = (&raw const SYSCALL_STACK as u64) + (4096 * 4) as u64;
+    let stack_top = (&raw const SYSCALL_STACK as u64) + (4096 * 16) as u64;
     unsafe {
         SYSCALL_KERNEL_RSP = stack_top;
         // Habilita SYSCALL/SYSRET no MSR EFER (bit 0 = SCE)

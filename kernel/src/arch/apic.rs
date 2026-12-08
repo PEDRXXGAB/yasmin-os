@@ -89,7 +89,7 @@ fn calibrate_lapic_10ms() -> u32 {
     if elapsed > 1_000 { elapsed } else { 100_000 }
 }
 
-pub fn init() -> bool {
+pub fn init(ioapic_phys: u64) -> bool {
     // 1. Le o endereco fisico real do Local APIC via MSR 0x1B
     let mut apic_base_msr = Msr::new(0x1B);
     let msr_val = unsafe { apic_base_msr.read() };
@@ -122,7 +122,7 @@ pub fn init() -> bool {
     serial_println!("[APIC] LAPIC Timer calibrado: {} ticks/10ms (100 Hz)", ticks_10ms);
 
     // 4. Mapeia I/O APIC (0xFEC0_0000) e roteia Teclado PS/2 (GSI 1 -> Vetor 33)
-    if let Some(ioapic_virt) = vmm::map_mmio_page(IOAPIC_DEFAULT_PHYS) {
+    if let Some(ioapic_virt) = vmm::map_mmio_page(if ioapic_phys != 0 { ioapic_phys } else { IOAPIC_DEFAULT_PHYS }) {
         IOAPIC_VIRT.store(ioapic_virt, Ordering::SeqCst);
         route_irq(1, VECTOR_KEYBOARD, lapic_id);
         serial_println!("[APIC] I/O APIC ativo! GSI 1 (Teclado) -> Vetor {}", VECTOR_KEYBOARD);

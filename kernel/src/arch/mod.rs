@@ -1,8 +1,11 @@
+pub mod acpi;
 pub mod apic;
+pub mod cpu_meter;
 pub mod cpuid;
 pub mod gdt;
 pub mod idt;
 pub mod pic;
+pub mod smp;
 pub mod syscall;
 
 use x86_64::registers::control::{Cr0, Cr0Flags, Cr4, Cr4Flags};
@@ -26,4 +29,5 @@ pub fn init_cpu_tables() {
     gdt::init();
     idt::init();
     syscall::init();
+    cpu_meter::init();
 }

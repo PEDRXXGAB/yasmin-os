@@ -6,6 +6,7 @@ use spin::Mutex;
 
 use crate::arch::idt;
 use crate::arch::syscall::{self, SyscallRegs};
+use crate::gui::app_host::{self, AppEvent};
 use crate::memory::vmm;
 use crate::serial_println;
 
@@ -20,6 +21,7 @@ struct ActiveProcess {
     brk: u64,
     allocated_pages: Vec<(u64, u64)>,
     stdout: Vec<u8>,
+    used_gui_window: bool,
 }
 
 static CURRENT_PROC: Mutex<Option<ActiveProcess>> = Mutex::new(None);
@@ -29,6 +31,7 @@ pub struct ExecResult {
     pub exit_code: i64,
     pub output: String,
     pub pages_used: usize,
+    pub used_gui_window: bool,
 }
 
 fn rd_u16(b: &[u8], off: usize) -> u16 {
@@ -149,6 +152,7 @@ pub fn run_elf(name: &str, elf: &[u8]) -> Result<ExecResult, &'static str> {
         brk: initial_brk,
         allocated_pages: allocated,
         stdout: Vec::new(),
+        used_gui_window: false,
     });
 
     serial_println!(
@@ -161,13 +165,13 @@ pub fn run_elf(name: &str, elf: &[u8]) -> Result<ExecResult, &'static str> {
 
     // Recupera saida capturada e libera 100% da memoria fisica do processo!
     let proc_state = CURRENT_PROC.lock().take();
-    let (output, pages_used) = if let Some(p) = proc_state {
+    let (output, pages_used, used_gui_window) = if let Some(p) = proc_state {
         let count = p.allocated_pages.len();
         vmm::unmap_user_pages(&p.allocated_pages);
         let text = String::from_utf8_lossy(&p.stdout).to_string();
-        (text, count)
+        (text, count, p.used_gui_window)
     } else {
-        (String::new(), 0)
+        (String::new(), 0, false)
     };
 
     serial_println!(
@@ -180,6 +184,7 @@ pub fn run_elf(name: &str, elf: &[u8]) -> Result<ExecResult, &'static str> {
         exit_code,
         output,
         pages_used,
+        used_gui_window,
     })
 }
 
@@ -268,6 +273,69 @@ pub fn handle_syscall(regs: &SyscallRegs) -> i64 {
                 tp.add(1).write(nsecs);
             }
             0
+        }
+
+        // Syscalls Graficas Yasmin para Apps Linux (.ELF) em Ring 3 (500..504)!
+        500 => {
+            // yasmin_win_open(title_ptr, width, height)
+            let ptr = regs.rdi;
+            let w = regs.rsi as usize;
+            let h = regs.rdx as usize;
+            let mut bytes = Vec::new();
+            if ptr != 0 && ptr + 128 < USER_ADDR_LIMIT {
+                for i in 0..128usize {
+                    let c = unsafe { (ptr as *const u8).add(i).read() };
+                    if c == 0 { break; }
+                    bytes.push(c);
+                }
+            }
+            let title = String::from_utf8_lossy(&bytes);
+            if let Some(ref mut proc) = *CURRENT_PROC.lock() { proc.used_gui_window = true; }
+            if app_host::open_window(&title, w, h) { 1 } else { 0 }
+        }
+        501 => {
+            // yasmin_win_rect(x, y, w, h, rgb)
+            app_host::fill_rect(regs.rdi as i32, regs.rsi as i32, regs.rdx as i32, regs.r10 as i32, regs.r8 as u32);
+            0
+        }
+        502 => {
+            // yasmin_win_text(x, y, str_ptr, px, rgb)
+            let ptr = regs.rdx;
+            let mut bytes = Vec::new();
+            if ptr != 0 && ptr + 128 < USER_ADDR_LIMIT {
+                for i in 0..128usize {
+                    let c = unsafe { (ptr as *const u8).add(i).read() };
+                    if c == 0 { break; }
+                    bytes.push(c);
+                }
+            }
+            let s = String::from_utf8_lossy(&bytes);
+            app_host::draw_text(regs.rdi as i32, regs.rsi as i32, &s, (regs.r10 as u16).clamp(10, 32), regs.r8 as u32);
+            0
+        }
+        503 => {
+            // yasmin_win_present()
+            app_host::present();
+            0
+        }
+        504 => {
+            // yasmin_win_wait_event(out_u32_3_ptr) -> [type, x, y]
+            let out = regs.rdi;
+            if out == 0 || out + 12 >= USER_ADDR_LIMIT { return -14; }
+            let ev = app_host::pump_event();
+            let (ty, x, y) = match ev {
+                AppEvent::Quit => (0u32, 0u32, 0u32),
+                AppEvent::MouseDown { x, y } => (1u32, x as u32, y as u32),
+                AppEvent::MouseMove { x, y, .. } => (2u32, x as u32, y as u32),
+                AppEvent::KeyChar(c) => (3u32, c as u32, 0u32),
+            };
+            unsafe {
+                let p = out as *mut u32;
+                p.add(0).write(ty);
+                p.add(1).write(x);
+                p.add(2).write(y);
+            }
+            ty as i64
         }
 
         other => {

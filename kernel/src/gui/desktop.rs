@@ -1,4 +1,6 @@
+mod app_window;
 mod dialog;
+use crate::arch::{acpi, cpu_meter, smp};
 use crate::drivers::rtc;
 
 use alloc::format;
@@ -10,12 +12,13 @@ use limine::framebuffer::Framebuffer;
 
 use crate::drivers::{ahci, pci};
 use crate::fs::fat32::{self, DirEntry};
+use self::app_window::AppCanvas;
 use crate::gui::font::ArialFont;
 use crate::drivers::keyboard::KeyEvent;
 use crate::memory::pmm;
 use crate::serial::StackStr;
 use crate::shell::Shell;
-use crate::subsystems::{linux, windows::{self, WinMessageBox}};
+use crate::subsystems::windows::WinMessageBox;
 
 const CURSOR_W: usize = 12;
 const CURSOR_H: usize = 19;
@@ -72,6 +75,7 @@ pub enum WindowId {
     SysMonitor = 1,
     Notepad = 2,
     Console = 3,
+    AppWindow = 4,
 }
 
 impl WindowId {
@@ -85,6 +89,7 @@ impl WindowId {
             Self::SysMonitor => "Boas-Vindas",
             Self::Notepad => "Bloco de Notas",
             Self::Console => "Prompt C:\\",
+            Self::AppWindow => "App Ring 3",
         }
     }
 }
@@ -288,6 +293,7 @@ pub enum ClickAction {
     None,
     StartDrag(WindowId, usize, usize),
     Reboot,
+    RunApp { name: String, bytes: Vec<u8>, is_windows: bool },
 }
 
 pub struct Desktop {
@@ -311,15 +317,16 @@ pub struct Desktop {
     sidebar_w: usize,
 
     pub cpu_brand: String,
-    pub rects: [WindowRect; 4],
-    saved_rects: [WindowRect; 4],
-    minimized: [bool; 4],
-    maximized: [bool; 4],
+    pub rects: [WindowRect; 5],
+    saved_rects: [WindowRect; 5],
+    minimized: [bool; 5],
+    maximized: [bool; 5],
     pub z_order: Vec<WindowId>,
 
     pub explorer: ExplorerState,
     pub notepad: NotepadState,
     pub dialog: Option<WinMessageBox>,
+    pub app_canvas: AppCanvas,
 
     pub menu_open: bool,
     pub menu_hover: Option<(bool, usize)>,
@@ -389,6 +396,7 @@ impl Desktop {
             },
             WindowRect { x: 235usize.min(work_w.saturating_sub(pad_w)), y: 108, w: pad_w, h: pad_h },
             WindowRect { x: 180usize.min(work_w.saturating_sub(con_w)), y: 80, w: con_w, h: con_h },
+            WindowRect { x: 300, y: 100, w: 340, h: 380 },
         ];
 
         let menu_w = 394usize.min(w.saturating_sub(16));
@@ -420,12 +428,13 @@ impl Desktop {
             cpu_brand: cpu_brand.to_string(),
             rects,
             saved_rects: rects,
-            minimized: [false; 4],
-            maximized: [false; 4],
+            minimized: [false; 5],
+            maximized: [false; 5],
             z_order,
             explorer: ExplorerState::new(),
             notepad: NotepadState::new(),
             dialog: None,
+            app_canvas: AppCanvas::empty(),
             menu_open: false,
             menu_hover: None,
             menu_x,
@@ -894,6 +903,43 @@ impl Desktop {
 
     // ---- WINDOWS VISTA SIDEBAR & GADGETS COM VIDRO FOSCO REAL ----
 
+    fn perf_rect(&self) -> WindowRect {
+        let sx = self.width.saturating_sub(self.sidebar_w);
+        WindowRect { x: sx + 14, y: 266, w: 126, h: 94 }
+    }
+
+    fn draw_perf_gadget(&mut self) {
+        if self.sidebar_w == 0 { return; }
+        let pr = self.perf_rect();
+        if pr.y + pr.h >= self.bar_y { return; }
+        self.fill_rect_alpha(pr.x + 4, pr.y + 4, pr.w, pr.h, (0, 0, 0), 75);
+        self.fill_rect(pr.x, pr.y, pr.w, pr.h, (125, 182, 214));
+        self.fill_vgrad(pr.x + 1, pr.y + 1, pr.w - 2, pr.h - 2, (24, 52, 74), (10, 26, 38));
+
+        let cpu_pct = cpu_meter::current_percent();
+        let cores = smp::online_cpus();
+        let mb = pmm::current_stats().map_or(0, |m| m.allocated_by_kernel_bytes / (1024 * 1024)).max(1);
+
+        let mut hdr = StackStr::<24>::new();
+        let _ = write!(hdr, "CPU: {}% ({}x)", cpu_pct, cores);
+        self.draw_text_aa(pr.x + 10, pr.y + 8, hdr.as_str(), 13, (160, 235, 255), 112);
+
+        let bw = pr.w - 22;
+        self.fill_rect(pr.x + 10, pr.y + 26, bw + 2, 11, (62, 98, 122));
+        self.fill_rect(pr.x + 11, pr.y + 27, bw, 9, (8, 18, 28));
+        let cpu_fill = ((cpu_pct as usize * bw) / 100).max(4).min(bw);
+        let (ct, cb) = if cpu_pct > 65 { ((248, 132, 96), (204, 54, 42)) } else { ((118, 224, 252), (34, 136, 198)) };
+        self.fill_vgrad(pr.x + 11, pr.y + 27, cpu_fill, 9, ct, cb);
+
+        let mut rtxt = StackStr::<24>::new();
+        let _ = write!(rtxt, "RAM: {} MB", mb);
+        self.draw_text_aa(pr.x + 10, pr.y + 44, rtxt.as_str(), 13, (128, 255, 168), 110);
+        self.fill_rect(pr.x + 10, pr.y + 62, bw + 2, 11, (62, 98, 122));
+        self.fill_rect(pr.x + 11, pr.y + 63, bw, 9, (8, 18, 28));
+        self.fill_vgrad(pr.x + 11, pr.y + 63, 14, 9, (132, 245, 150), (34, 178, 68));
+        self.draw_text_aa(pr.x + 10, pr.y + 77, "ACPI + SMP OK", 11, (195, 224, 240), 110);
+    }
+
     fn clock_rect(&self) -> WindowRect {
         let sx = self.width.saturating_sub(self.sidebar_w);
         WindowRect { x: sx + 22, y: 16, w: 110, h: 110 }
@@ -951,26 +997,8 @@ impl Desktop {
         }
 
         // 3. Medidor de Desempenho Vista
-        let ram_x = sx + 14;
-        let ram_y = 270usize;
-        let ram_w = 126usize;
-        let ram_h = 84usize;
-        if ram_y + ram_h < self.bar_y {
-            self.fill_rect_alpha(ram_x + 4, ram_y + 4, ram_w, ram_h, (0, 0, 0), 75);
-            self.fill_rect(ram_x, ram_y, ram_w, ram_h, (125, 182, 214));
-            self.fill_vgrad(ram_x + 1, ram_y + 1, ram_w - 2, ram_h - 2, (24, 52, 74), (10, 26, 38));
-            self.draw_text_aa(ram_x + 10, ram_y + 8, "Desempenho", 14, (160, 235, 255), 110);
-            let mb = pmm::current_stats().map_or(0, |m| m.allocated_by_kernel_bytes / (1024 * 1024));
-            let mut s = StackStr::<24>::new();
-            let _ = write!(s, "RAM: {} MB", mb.max(1));
-            self.draw_text_aa(ram_x + 10, ram_y + 28, s.as_str(), 13, (128, 255, 168), 110);
-            self.fill_rect(ram_x + 10, ram_y + 47, ram_w - 20, 12, (62, 98, 122));
-            self.fill_rect(ram_x + 11, ram_y + 48, ram_w - 22, 10, (8, 18, 28));
-            self.fill_vgrad(ram_x + 11, ram_y + 48, 16, 10, (132, 245, 150), (34, 178, 68));
-            self.draw_text_aa(ram_x + 10, ram_y + 64, "CPU: HLT Idle", 12, (195, 224, 240), 110);
-        }
+        self.draw_perf_gadget();
 
-        // 4. Nota Adesiva Vista
         let note_x = sx + 18;
         let note_y = 370usize;
         let note_w = 118usize;
@@ -1159,6 +1187,7 @@ impl Desktop {
             WindowId::SysMonitor => String::from("Central de Boas-Vindas - Yasmin OS"),
             WindowId::Notepad => format!("{} - Bloco de Notas", self.notepad.filename),
             WindowId::Console => String::from("Prompt de Comando (C:\\)"),
+            WindowId::AppWindow => self.app_canvas.title.clone(),
         };
         self.draw_text_aero_title(r.x + 14, r.y + 8, &title_str, 14, r.w.saturating_sub(132));
 
@@ -1176,6 +1205,7 @@ impl Desktop {
             WindowId::SysMonitor => self.draw_welcome_center_content(bx, bby, bw, bbh),
             WindowId::Notepad => self.draw_notepad_content(bx, bby, bw, bbh),
             WindowId::Console => self.draw_console_inner(bx, bby, bw, bbh, sh),
+            WindowId::AppWindow => self.draw_app_canvas_content(bx, bby, bw, bbh),
         }
     }
 
@@ -1253,9 +1283,10 @@ impl Desktop {
         // Logo oficial espiral roxo do Yasmin OS no banner
         self.draw_yasmin_logo((bx + 54) as i32, (ban_y + 61) as i32, 36, false);
 
-        self.draw_text_shadow(bx + 104, ban_y + 14, "Yasmin OS Ultimate v0.7", 22, (252, 255, 254), bw.saturating_sub(120));
-        let cpu = self.cpu_brand.clone();
-        self.draw_text_shadow(bx + 104, ban_y + 44, &cpu, 14, (230, 252, 246), bw.saturating_sub(120));
+        self.draw_text_shadow(bx + 104, ban_y + 14, "Yasmin OS Ultimate v0.9", 22, (252, 255, 254), bw.saturating_sub(120));
+        let ac = acpi::info();
+        let cpu_full = format!("{}  ({}/{} núcleos SMP • ACPI {})", self.cpu_brand, smp::online_cpus(), smp::total_cpus(), ac.oem_id);
+        self.draw_text_shadow(bx + 104, ban_y + 44, &cpu_full, 14, (230, 252, 246), bw.saturating_sub(116));
 
         if let Some(m) = pmm::current_stats() {
             let mut rl = StackStr::<64>::new();
@@ -1633,6 +1664,11 @@ impl Desktop {
         if self.sidebar_w > 0 && !self.is_rect_covered_by_window(cr) {
             self.draw_analog_clock_gadget(uptime_secs);
             self.present_rect(cr.x, cr.y, cr.w, cr.h);
+        }
+        let pr = self.perf_rect();
+        if self.sidebar_w > 0 && !self.is_rect_covered_by_window(pr) {
+            self.draw_perf_gadget();
+            self.present_rect(pr.x, pr.y, pr.w + 4, pr.h + 4);
         }
     }
 
@@ -2107,36 +2143,11 @@ impl Desktop {
                             self.redraw_all(sh);
                         } else if entry.name.ends_with(".ELF") || entry.name.ends_with(".elf") {
                             if let Ok(bytes) = fat32::read_file(&entry, 256 * 1024) {
-                                match linux::run_elf(&entry.name, &bytes) {
-                                    Ok(res) => {
-                                        let report = linux::format_exec_report(&entry.name, &res);
-                                        self.notepad.load_file(&format!("{} (Linux Ring 3)", entry.name), report.as_bytes());
-                                    }
-                                    Err(e) => {
-                                        let msg = format!("Erro ao executar ELF64: {}", e);
-                                        self.notepad.load_file(&entry.name, msg.as_bytes());
-                                    }
-                                }
-                                self.open_or_focus(WindowId::Notepad, sh);
+                                return ClickAction::RunApp { name: entry.name, bytes, is_windows: false };
                             }
                         } else if entry.name.ends_with(".EXE") || entry.name.ends_with(".exe") {
                             if let Ok(bytes) = fat32::read_file(&entry, 256 * 1024) {
-                                match windows::run_pe(&entry.name, &bytes) {
-                                    Ok(res) => {
-                                        if let Some(mb) = res.message_box {
-                                            self.dialog = Some(mb);
-                                            self.redraw_all(sh);
-                                            return ClickAction::None;
-                                        }
-                                        let report = windows::format_exec_report(&entry.name, &res);
-                                        self.notepad.load_file(&format!("{} (Windows Ring 3)", entry.name), report.as_bytes());
-                                    }
-                                    Err(e) => {
-                                        let msg = format!("Erro ao executar PE64: {}", e);
-                                        self.notepad.load_file(&entry.name, msg.as_bytes());
-                                    }
-                                }
-                                self.open_or_focus(WindowId::Notepad, sh);
+                                return ClickAction::RunApp { name: entry.name, bytes, is_windows: true };
                             }
                         } else if let Ok(bytes) = fat32::read_file(&entry, 8192) {
                             self.notepad.load_file(&entry.name, &bytes);
