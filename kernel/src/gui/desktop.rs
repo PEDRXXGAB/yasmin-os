@@ -12,7 +12,7 @@ use crate::drivers::keyboard::KeyEvent;
 use crate::memory::pmm;
 use crate::serial::StackStr;
 use crate::shell::Shell;
-use crate::subsystems::linux;
+use crate::subsystems::{linux, windows};
 
 const CURSOR_W: usize = 12;
 const CURSOR_H: usize = 19;
@@ -1238,7 +1238,7 @@ impl Desktop {
         // Logo oficial espiral roxo do Yasmin OS no banner
         self.draw_yasmin_logo((bx + 54) as i32, (ban_y + 61) as i32, 36, false);
 
-        self.draw_text_shadow(bx + 104, ban_y + 14, "Yasmin OS Ultimate v0.5", 22, (252, 255, 254), bw.saturating_sub(120));
+        self.draw_text_shadow(bx + 104, ban_y + 14, "Yasmin OS Ultimate v0.6", 22, (252, 255, 254), bw.saturating_sub(120));
         let cpu = self.cpu_brand.clone();
         self.draw_text_shadow(bx + 104, ban_y + 44, &cpu, 14, (230, 252, 246), bw.saturating_sub(120));
 
@@ -1348,6 +1348,12 @@ impl Desktop {
                     self.draw_yasmin_logo((bx + 23) as i32, (ry + 14) as i32, 9, false);
                     self.draw_text_aa(bx + 42, ry + 7, &e.name, 15, (112, 28, 168), bw.saturating_sub(160));
                     self.draw_text_aa(bx + bw.saturating_sub(118), ry + 8, "App Linux ELF", 13, (124, 42, 184), 110);
+                } else if e.name.ends_with(".EXE") || e.name.ends_with(".exe") {
+                    self.fill_rect(bx + 14, ry + 6, 18, 16, (28, 92, 168));
+                    self.fill_vgrad(bx + 15, ry + 7, 16, 5, (112, 198, 252), (42, 132, 206));
+                    self.fill_rect(bx + 15, ry + 12, 16, 9, (238, 248, 255));
+                    self.draw_text_aa(bx + 42, ry + 7, &e.name, 15, (18, 86, 168), bw.saturating_sub(160));
+                    self.draw_text_aa(bx + bw.saturating_sub(132), ry + 8, "App Windows EXE", 13, (22, 98, 178), 124);
                 } else {
                     self.draw_mini_file(bx + 14, ry + 6);
                     self.draw_text_aa(bx + 42, ry + 7, &e.name, 15, (24, 38, 52), bw.saturating_sub(140));
@@ -2082,6 +2088,20 @@ impl Desktop {
                                     }
                                     Err(e) => {
                                         let msg = format!("Erro ao executar ELF64: {}", e);
+                                        self.notepad.load_file(&entry.name, msg.as_bytes());
+                                    }
+                                }
+                                self.open_or_focus(WindowId::Notepad, sh);
+                            }
+                        } else if entry.name.ends_with(".EXE") || entry.name.ends_with(".exe") {
+                            if let Ok(bytes) = fat32::read_file(&entry, 256 * 1024) {
+                                match windows::run_pe(&entry.name, &bytes) {
+                                    Ok(res) => {
+                                        let report = windows::format_exec_report(&entry.name, &res);
+                                        self.notepad.load_file(&format!("{} (Windows Ring 3)", entry.name), report.as_bytes());
+                                    }
+                                    Err(e) => {
+                                        let msg = format!("Erro ao executar PE64: {}", e);
                                         self.notepad.load_file(&entry.name, msg.as_bytes());
                                     }
                                 }

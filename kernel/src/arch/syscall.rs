@@ -5,7 +5,7 @@ use x86_64::registers::rflags::RFlags;
 
 use crate::arch::gdt;
 use crate::serial_println;
-use crate::subsystems::linux;
+use crate::subsystems::{linux, windows};
 
 #[repr(C, align(16))]
 struct SyscallStack([u8; 4096 * 4]);
@@ -133,7 +133,11 @@ unsafe extern "C" {
 
 #[unsafe(no_mangle)]
 pub extern "C" fn rust_syscall_handler(regs: &SyscallRegs) -> i64 {
-    linux::handle_syscall(regs)
+    if regs.rax >= windows::WIN32_SYSCALL_BASE {
+        windows::handle_win32_call(regs)
+    } else {
+        linux::handle_syscall(regs)
+    }
 }
 
 pub fn init() {

@@ -6,7 +6,7 @@ use crate::arch::{idt, pic};
 use crate::drivers::{ahci, keyboard::KeyEvent, pci};
 use crate::fs::fat32;
 use crate::memory::{heap, pmm};
-use crate::subsystems::linux;
+use crate::subsystems::{linux, windows};
 
 pub struct Shell {
     pub lines: Vec<String>,
@@ -158,10 +158,22 @@ impl Shell {
                     return;
                 };
                 match fat32::read_file(&entry, 256 * 1024) {
+                    Ok(bytes) if bytes.starts_with(b"MZ") => match windows::run_pe(&entry.name, &bytes) {
+                        Ok(res) => {
+                            self.push_line(&format!(
+                                "[WIN32 RING 3] PID={} | IAT={} | Exit={}",
+                                res.pid, res.imports_resolved, res.exit_code
+                            ));
+                            for line in res.output.split('\n').take(12) {
+                                self.push_line(line.trim_end_matches('\r'));
+                            }
+                        }
+                        Err(e) => self.push_line(&format!("ERRO PE64: {}", e)),
+                    },
                     Ok(bytes) => match linux::run_elf(&entry.name, &bytes) {
                         Ok(res) => {
                             self.push_line(&format!(
-                                "[RING 3 OK] PID={} | Exit={} | {} paginas liberadas",
+                                "[LINUX RING 3] PID={} | Exit={} | {} paginas",
                                 res.pid, res.exit_code, res.pages_used
                             ));
                             for line in res.output.split('\n').take(12) {
