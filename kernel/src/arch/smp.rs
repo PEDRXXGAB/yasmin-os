@@ -1,4 +1,4 @@
-use core::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use core::sync::atomic::{AtomicPtr, AtomicU64, AtomicUsize, Ordering};
 
 use crate::serial_println;
 
@@ -24,7 +24,7 @@ pub struct RawMpResponse {
 pub struct RawMpRequest {
     pub id: [u64; 4],
     pub revision: u64,
-    pub response: *const RawMpResponse,
+    pub response: AtomicPtr<RawMpResponse>,
     pub flags: u64,
 }
 unsafe impl Sync for RawMpRequest {}
@@ -39,7 +39,7 @@ pub struct RawRsdpResponse {
 pub struct RawRsdpRequest {
     pub id: [u64; 4],
     pub revision: u64,
-    pub response: *const RawRsdpResponse,
+    pub response: AtomicPtr<RawRsdpResponse>,
 }
 unsafe impl Sync for RawRsdpRequest {}
 

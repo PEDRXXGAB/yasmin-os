@@ -47,7 +47,7 @@ static HHDM_REQUEST: HhdmRequest = HhdmRequest::new();
 static RSDP_REQUEST: RawRsdpRequest = RawRsdpRequest {
     id: [0xc7b1dd30df4c8b88, 0x0a82e883a194f07b, 0xc5e77b6b397e7b43, 0x27637845accdcf3c],
     revision: 0,
-    response: core::ptr::null(),
+    response: core::sync::atomic::AtomicPtr::new(core::ptr::null_mut()),
 };
 
 #[used]
@@ -55,7 +55,7 @@ static RSDP_REQUEST: RawRsdpRequest = RawRsdpRequest {
 static MP_REQUEST: RawMpRequest = RawMpRequest {
     id: [0xc7b1dd30df4c8b88, 0x0a82e883a194f07b, 0x95a67b819a1b857e, 0xa0b61b723b6a73e0],
     revision: 0,
-    response: core::ptr::null(),
+    response: core::sync::atomic::AtomicPtr::new(core::ptr::null_mut()),
     flags: 0,
 };
 
@@ -79,7 +79,7 @@ pub unsafe extern "C" fn kmain() -> ! {
     let cpu = arch::cpuid::CpuBrand::detect();
     serial_println!("[CPU] {}", cpu.as_str());
 
-    let mut hhdm_offset = 0u64;
+    let hhdm_offset: u64;
     if let (Some(mm), Some(hhdm)) = (MEMMAP_REQUEST.response(), HHDM_REQUEST.response()) {
         hhdm_offset = hhdm.offset;
         if memory::pmm::init(mm, hhdm_offset).is_some() {
@@ -93,13 +93,10 @@ pub unsafe extern "C" fn kmain() -> ! {
     }
 
     // 1. Le ACPI RSDP/XSDT/MADT e acorda todos os nucleos secundarios (SMP)!
-    let rsdp_addr = if !RSDP_REQUEST.response.is_null() {
-        unsafe { (*RSDP_REQUEST.response).address }
-    } else {
-        0
-    };
+    let rsdp_ptr = RSDP_REQUEST.response.load(core::sync::atomic::Ordering::Acquire);
+    let rsdp_addr = if !rsdp_ptr.is_null() { unsafe { (*rsdp_ptr).address } } else { 0 };
     let acpi_info = arch::acpi::init(rsdp_addr, hhdm_offset);
-    arch::smp::init(MP_REQUEST.response);
+    arch::smp::init(MP_REQUEST.response.load(core::sync::atomic::Ordering::Acquire));
 
     // 2. Hardware PCI + SATA AHCI + FAT32 C:\
     let pci_count = drivers::pci::scan_all();
