@@ -469,6 +469,34 @@ impl Shell {
             return;
         }
 
+        if trimmed.eq_ignore_ascii_case("reboot") || trimmed.eq_ignore_ascii_case("reiniciar") {
+            self.push_line("[ACPI] Reiniciando computador...");
+            crate::arch::acpi::reboot();
+        }
+
+        if trimmed.to_ascii_lowercase().starts_with("nslookup ") {
+            let host = trimmed[9..].trim();
+            match net::resolve_dns(host) {
+                Ok(ip) => self.push_line(&format!("DNS {} -> {}.{}.{}.{}", host, ip[0], ip[1], ip[2], ip[3])),
+                Err(e) => self.push_line(&format!("nslookup erro: {}", e)),
+            }
+            return;
+        }
+
+        if trimmed.eq_ignore_ascii_case("netstat") {
+            if let Some(st) = net::status() {
+                self.push_line(&format!("Interface: IPv4 {}.{}.{}.{} | GW {}.{}.{}.{} | DNS {}.{}.{}.{}",
+                    st.ip[0], st.ip[1], st.ip[2], st.ip[3],
+                    st.gateway[0], st.gateway[1], st.gateway[2], st.gateway[3],
+                    st.dns[0], st.dns[1], st.dns[2], st.dns[3]
+                ));
+                self.push_line(&format!("Pacotes: RX={} | TX={} | Link={}", st.rx_packets, st.tx_packets, if st.link_up { "UP" } else { "DOWN" }));
+            } else {
+                self.push_line("Nenhuma interface de rede ativa.");
+            }
+            return;
+        }
+
         if trimmed.eq_ignore_ascii_case("reg") {
             self.push_line("=== Registro do Windows (C:\\WINDOWS\\REGISTRY.INI) ===");
             for line in windows::registry_list() {

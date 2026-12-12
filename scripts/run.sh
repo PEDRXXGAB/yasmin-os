@@ -17,6 +17,7 @@ gcc $CFLAGS_ELF apps_linux/installer.c -o apps_linux/setup.elf
 gcc $CFLAGS_ELF apps_linux/snake.c   -o apps_linux/snake.elf
 gcc $CFLAGS_ELF apps_linux/httpd.c   -o apps_linux/httpd.elf
 gcc $CFLAGS_ELF apps_linux/chip8.c   -o apps_linux/chip8.elf
+gcc $CFLAGS_ELF apps_linux/piano.c   -o apps_linux/piano.elf
 gcc -O2 -static apps_linux/linuxreal.c -o apps_linux/linuxreal.elf
 gcc -O2 -static apps_linux/busybox.c   -o apps_linux/busybox.elf
 
@@ -102,6 +103,7 @@ mcopy -o -i "$PART_IMG" apps_linux/setup.elf    ::/LINUX/SETUP.ELF
 mcopy -o -i "$PART_IMG" apps_linux/snake.elf    ::/LINUX/SNAKE.ELF
 mcopy -o -i "$PART_IMG" apps_linux/httpd.elf    ::/LINUX/HTTPD.ELF
 mcopy -o -i "$PART_IMG" apps_linux/chip8.elf    ::/LINUX/CHIP8.ELF
+mcopy -o -i "$PART_IMG" apps_linux/piano.elf    ::/LINUX/PIANO.ELF
 mcopy -o -i "$PART_IMG" apps_linux/linuxreal.elf ::/LINUX/LINUXRL.ELF
 mcopy -o -i "$PART_IMG" apps_linux/busybox.elf   ::/LINUX/BUSYBOX.ELF
 printf "REM Script de Demonstracao Yasmin OS v3.0\necho === Yasmin OS v3.0 Batch Script ===\ndrives\nhwcheck\n" > /tmp/demo.bat

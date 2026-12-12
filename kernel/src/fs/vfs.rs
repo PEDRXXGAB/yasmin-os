@@ -307,6 +307,14 @@ pub fn stat(cwd: &str, raw_path: &str) -> Result<VfsStat, i64> {
             ino: 9999,
         });
     }
+    if (comps.len() == 2 && comps[0] == "PROC") || (comps.len() == 2 && comps[0] == "DEV" && comps[1] == "URANDOM") {
+        return Ok(VfsStat {
+            is_dir: false,
+            is_dev: true,
+            size: 128,
+            ino: 9997,
+        });
+    }
     if comps.len() == 1 && comps[0] == "DEV" {
         return Ok(VfsStat {
             is_dir: true,
@@ -392,6 +400,63 @@ pub fn open(cwd: &str, raw_path: &str, flags: u32) -> Result<FileHandle, i64> {
             VirtualDev::Console => OpenFileKind::ConsoleOut,
         };
         return Ok(Arc::new(Mutex::new(OpenFile { kind })));
+    }
+
+    if comps.len() == 2 && comps[0] == "PROC" {
+        let content = match comps[1].as_str() {
+            "CPUINFO" => {
+                let cpus = crate::arch::smp::online_cpus();
+                format!(
+                    "processor\t: 0\nvendor_id\t: YasminOS\nmodel name\t: x86_64 SMP ({} cores online)\ncpu MHz\t\t: 2400.000\nflags\t\t: fpu sse sse2 syscall lm\n",
+                    cpus
+                )
+            }
+            "MEMINFO" => {
+                let (tot, used) = crate::memory::pmm::current_stats()
+                    .map(|m| (m.total_usable_bytes / 1024, m.allocated_by_kernel_bytes / 1024))
+                    .unwrap_or((524288, 16384));
+                format!("MemTotal:       {} kB\nMemFree:        {} kB\nMemAvailable:   {} kB\n", tot, tot.saturating_sub(used), tot.saturating_sub(used))
+            }
+            "UPTIME" => {
+                let s = crate::arch::idt::uptime_seconds();
+                format!("{}.00 {}.00\n", s, s)
+            }
+            "VERSION" => String::from("Linux version 6.8.0-yasmin (Yasmin OS v4.0 Rust AMD64 Hybrid Kernel)\n"),
+            _ => return Err(ENOENT),
+        };
+        return Ok(Arc::new(Mutex::new(OpenFile {
+            kind: OpenFileKind::Regular {
+                dir_cluster: 0,
+                filename: comps[1].clone(),
+                data: content.into_bytes(),
+                pos: 0,
+                readable: true,
+                writable: false,
+                append: false,
+                dirty: false,
+            },
+        })));
+    }
+
+    if comps.len() == 2 && comps[0] == "DEV" && comps[1] == "URANDOM" {
+        let mut rbytes = alloc::vec![0u8; 64];
+        let mut s = crate::arch::idt::ticks() ^ 0x9E37_79B9_7F4A_7C15u64;
+        for b in rbytes.iter_mut() {
+            s = s.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            *b = (s >> 33) as u8;
+        }
+        return Ok(Arc::new(Mutex::new(OpenFile {
+            kind: OpenFileKind::Regular {
+                dir_cluster: 0,
+                filename: String::from("URANDOM"),
+                data: rbytes,
+                pos: 0,
+                readable: true,
+                writable: false,
+                append: false,
+                dirty: false,
+            },
+        })));
     }
 
     if comps.len() == 1 && comps[0] == "DEV" {

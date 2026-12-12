@@ -153,3 +153,18 @@ pub fn info() -> AcpiInfo {
         valid: false,
     })
 }
+
+/// Reinicializacao real de hardware (Controlador 8042 porta 0x64 cmd 0xFE + fallback ACPI)
+pub fn reboot() -> ! {
+    serial_println!("[ACPI] Reiniciando o computador via hardware reset...");
+    x86_64::instructions::interrupts::disable();
+    unsafe {
+        let mut kbd_cmd: x86_64::instructions::port::Port<u8> = x86_64::instructions::port::Port::new(0x64);
+        let mut cf9: x86_64::instructions::port::Port<u8> = x86_64::instructions::port::Port::new(0xCF9);
+        cf9.write(0x06); // PCI/ICH Full Reset
+        kbd_cmd.write(0xFE); // CPU Reset via 8042
+    }
+    loop {
+        x86_64::instructions::hlt();
+    }
+}

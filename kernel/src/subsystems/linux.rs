@@ -981,6 +981,13 @@ pub fn handle_syscall(regs: &SyscallRegs) -> i64 {
                 Err(_) => -1,
             }
         }
+        516 => {
+            // yasmin_play_tone(freq_hz, duration_ms) -> audio real no Intel AC'97 DMA!
+            let freq = (regs.rdi as u32).clamp(60, 8000);
+            let ms = (regs.rsi as u32).clamp(20, 600);
+            crate::drivers::audio::play_tone(freq, ms);
+            0
+        }
         520 => {
             // yasmin_install_system(out_buf_ptr, max_len) -> 0 se OK
             let max_len = (regs.rsi as usize).min(4096);

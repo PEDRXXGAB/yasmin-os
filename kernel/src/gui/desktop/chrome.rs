@@ -166,8 +166,8 @@ impl Desktop {
             WindowId::Console => qoi::blit_rgba(self.back_buf, self.width, self.height, &self.theme.console_mini, ix, iy + 1),
             WindowId::Personalize => qoi::blit_rgba(self.back_buf, self.width, self.height, &self.theme.control_mini, ix, iy + 1),
             WindowId::PhotoViewer => qoi::blit_rgba(self.back_buf, self.width, self.height, &self.theme.file, ix, iy),
-            WindowId::ControlPanel | WindowId::Updater | WindowId::Osk | WindowId::TaskManager => qoi::blit_rgba(self.back_buf, self.width, self.height, &self.theme.control_mini, ix, iy + 1),
-            WindowId::Store | WindowId::MediaPlayer => qoi::blit_rgba(self.back_buf, self.width, self.height, &self.theme.logo_mini, ix + 1, iy + 1),
+            WindowId::ControlPanel | WindowId::Updater | WindowId::Osk | WindowId::TaskManager | WindowId::DiskManager => qoi::blit_rgba(self.back_buf, self.width, self.height, &self.theme.control_mini, ix, iy + 1),
+            WindowId::Store | WindowId::MediaPlayer | WindowId::CalcSheet => qoi::blit_rgba(self.back_buf, self.width, self.height, &self.theme.logo_mini, ix + 1, iy + 1),
             WindowId::App(slot) => {
                 let (_, is_win) = crate::gui::app_host::slot_title_and_kind(slot);
                 if is_win {
@@ -191,6 +191,8 @@ impl Desktop {
             WindowId::Osk => String::from("Teclado Virtual (OSK)"),
             WindowId::TaskManager => String::from("Gerenciador de Tarefas do Yasmin OS"),
             WindowId::MediaPlayer => String::from("Yasmin Media Player 11"),
+            WindowId::CalcSheet => String::from("Yasmin Calc - Planilha Eletrônica (.CSV)"),
+            WindowId::DiskManager => String::from("Gerenciador de Discos e Partições GPT"),
             WindowId::App(slot) => crate::gui::app_host::slot_title_and_kind(slot).0,
         };
         self.draw_text_aero_title(r.x + 34, r.y + 7, &title_str, 13, r.w.saturating_sub(148));
@@ -231,7 +233,8 @@ impl Desktop {
         let (bx, bby, bw, bbh) = (r.x + border, r.y + top_h, r.w.saturating_sub(border * 2), r.h.saturating_sub(top_h + border));
         self.fill_rect_alpha(bx.saturating_sub(1), bby.saturating_sub(1), bw + 2, bbh + 2, (255, 255, 255), 145);
         self.fill_rect(bx, bby, bw, bbh, (86, 118, 144));
-        self.fill_rect(bx + 1, bby + 1, bw.saturating_sub(2), bbh.saturating_sub(2), (255, 255, 255));
+        let recess_bg = if self.dark_theme { (20, 26, 36) } else { (255, 255, 255) };
+        self.fill_rect(bx + 1, bby + 1, bw.saturating_sub(2), bbh.saturating_sub(2), recess_bg);
 
         match id {
             WindowId::Explorer => self.draw_explorer_content(bx, bby, bw, bbh),
@@ -246,6 +249,8 @@ impl Desktop {
             WindowId::Osk => self.draw_osk_content(bx, bby, bw, bbh),
             WindowId::TaskManager => self.draw_taskmgr_content(bx, bby, bw, bbh),
             WindowId::MediaPlayer => self.draw_media_player_content(bx, bby, bw, bbh),
+            WindowId::CalcSheet => self.draw_calc_content(bx, bby, bw, bbh),
+            WindowId::DiskManager => self.draw_disk_manager_content(bx, bby, bw, bbh),
             WindowId::App(slot) => self.draw_app_canvas_content(slot, bx, bby, bw, bbh),
         }
     }

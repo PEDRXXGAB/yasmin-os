@@ -7,6 +7,7 @@ mod panels;
 mod session;
 mod shell_ui;
 mod v3;
+mod v4;
 
 use alloc::format;
 use alloc::string::{String, ToString};
@@ -86,7 +87,7 @@ const FAVORITE_LINKS: [&str; 6] = [
     "Pendrive (D:)",
 ];
 
-pub const TOTAL_WINDOW_SLOTS: usize = 12 + MAX_APP_WINDOWS;
+pub const TOTAL_WINDOW_SLOTS: usize = 14 + MAX_APP_WINDOWS;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum WindowId {
@@ -102,6 +103,8 @@ pub enum WindowId {
     Osk,
     TaskManager,
     MediaPlayer,
+    CalcSheet,
+    DiskManager,
     App(usize),
 }
 
@@ -120,7 +123,9 @@ impl WindowId {
             Self::Osk => 9,
             Self::TaskManager => 10,
             Self::MediaPlayer => 11,
-            Self::App(slot) => 12 + slot.min(MAX_APP_WINDOWS - 1),
+            Self::CalcSheet => 12,
+            Self::DiskManager => 13,
+            Self::App(slot) => 14 + slot.min(MAX_APP_WINDOWS - 1),
         }
     }
 
@@ -138,6 +143,8 @@ impl WindowId {
             Self::Osk => String::from("Teclado Virtual"),
             Self::TaskManager => String::from("Gerenciador de Tarefas"),
             Self::MediaPlayer => String::from("Media Player 11"),
+            Self::CalcSheet => String::from("Yasmin Calc"),
+            Self::DiskManager => String::from("Discos GPT"),
             Self::App(slot) => app_host::slot_title_and_kind(slot).0,
         }
     }
@@ -445,6 +452,9 @@ pub struct Desktop {
     pub bt_enabled: bool,
     pub bt_connected: Option<String>,
     pub notif_history: Vec<(String, String)>,
+    pub dark_theme: bool,
+    pub calc_cells: Vec<String>,
+    pub calc_sel: (usize, usize),
 
     pub menu_open: bool,
     pub menu_hover: Option<(bool, usize)>,
@@ -536,6 +546,12 @@ impl Desktop {
         let mp_w = 506usize.min(work_w.saturating_sub(120));
         let mp_h = 336usize.min(bar_y.saturating_sub(68));
         rects[11] = WindowRect { x: 212usize.min(work_w.saturating_sub(mp_w)), y: 78, w: mp_w, h: mp_h };
+        let cs_w = 572usize.min(work_w.saturating_sub(120));
+        let cs_h = 352usize.min(bar_y.saturating_sub(64));
+        rects[12] = WindowRect { x: 168usize.min(work_w.saturating_sub(cs_w)), y: 66, w: cs_w, h: cs_h };
+        let dm_w = 540usize.min(work_w.saturating_sub(120));
+        let dm_h = 340usize.min(bar_y.saturating_sub(68));
+        rects[13] = WindowRect { x: 204usize.min(work_w.saturating_sub(dm_w)), y: 82, w: dm_w, h: dm_h };
 
         let menu_w = 398usize.min(w.saturating_sub(16));
         let menu_h = 368usize.min(bar_y.saturating_sub(28));
@@ -605,6 +621,9 @@ impl Desktop {
             bt_enabled: true,
             bt_connected: None,
             notif_history: Vec::new(),
+            dark_theme: false,
+            calc_cells: v4::default_calc_cells(),
+            calc_sel: (3, 5),
             menu_open: false, menu_hover: None, hover_icon: None,
             menu_x: 4, menu_y: bar_y.saturating_sub(menu_h + 1), menu_w, menu_h,
             cursor_x: w / 2, cursor_y: h / 2,
@@ -1500,14 +1519,18 @@ impl Desktop {
         }
 
         let foot_y = cy + 36 + 2 * (card_h + 14) + 2;
-        self.draw_text_bold(bx + 18, foot_y, "Cor do Vidro Aero:", 11, (22, 72, 122), 140);
+        self.draw_text_bold(bx + 18, foot_y, "Vidro Aero:", 11, (22, 72, 122), 90);
         for (gi, (gname, gc, _)) in extras::GLASS_PALETTES.iter().enumerate() {
-            let gx = bx + 144 + gi * 76;
+            let gx = bx + 98 + gi * 68;
             let sel = self.glass_tint == gi;
-            self.fill_rect(gx, foot_y - 3, 70, 22, if sel { (20, 96, 184) } else { (176, 196, 214) });
-            self.fill_rect(gx + 2, foot_y - 1, 66, 18, *gc);
-            self.draw_text_shadow(gx + 5, foot_y + 1, gname, 10, (255, 255, 255), 62);
+            self.fill_rect(gx, foot_y - 3, 64, 22, if sel { (20, 96, 184) } else { (176, 196, 214) });
+            self.fill_rect(gx + 2, foot_y - 1, 60, 18, *gc);
+            self.draw_text_shadow(gx + 4, foot_y + 1, gname, 10, (255, 255, 255), 56);
         }
+        // Botao Modo Escuro Obsidian Dark
+        let dx_btn = bx + bw.saturating_sub(106);
+        self.fill_rect(dx_btn, foot_y - 3, 92, 22, if self.dark_theme { (32, 148, 86) } else { (34, 48, 66) });
+        self.draw_text_shadow(dx_btn + 8, foot_y + 1, if self.dark_theme { "Obsidian: ON" } else { "Obsidian Dark" }, 10, (255, 255, 255), 82);
     }
 
     pub fn open_or_focus(&mut self, id: WindowId, sh: &Shell) {
@@ -2178,6 +2201,16 @@ impl Desktop {
                 self.handle_media_player_click(mx, my, bx, bby, bh, sh);
                 return ClickAction::None;
             }
+            if id == WindowId::CalcSheet {
+                let (bx, bby, bw) = (r.x + border, r.y + top_h, r.w.saturating_sub(border * 2));
+                self.handle_calc_click(mx, my, bx, bby, bw, sh);
+                return ClickAction::None;
+            }
+            if id == WindowId::DiskManager {
+                let (bx, bby) = (r.x + border, r.y + top_h);
+                self.handle_disk_manager_click(mx, my, bx, bby, sh);
+                return ClickAction::None;
+            }
 
             // Botao "Definir como Papel de Parede" na Galeria de Fotos
             if id == WindowId::PhotoViewer {
@@ -2214,9 +2247,17 @@ impl Desktop {
                 }
                 let foot_y = cy + 36 + 2 * (card_h + 14) + 2;
                 if my >= foot_y.saturating_sub(4) && my < foot_y + 22 {
+                    let dx_btn = bx + bw.saturating_sub(106);
+                    if mx >= dx_btn && mx < dx_btn + 92 {
+                        self.dark_theme = !self.dark_theme;
+                        self.notepad.dark_mode = self.dark_theme;
+                        self.show_toast("Tema do Sistema", if self.dark_theme { "Modo Vista Obsidian Dark ativado!" } else { "Modo Vista Claro ativado!" });
+                        self.redraw_all(sh);
+                        return ClickAction::None;
+                    }
                     for gi in 0..extras::GLASS_PALETTES.len() {
-                        let gx = bx + 144 + gi * 76;
-                        if mx >= gx && mx < gx + 70 {
+                        let gx = bx + 98 + gi * 68;
+                        if mx >= gx && mx < gx + 64 {
                             self.set_glass_tint(gi);
                             self.redraw_all(sh);
                             return ClickAction::None;

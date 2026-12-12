@@ -1,6 +1,16 @@
-# Yasmin OS (v3.0)
+# Yasmin OS (v4.0)
 
-> **Sistema operacional AMD64 independente escrito do zero em Rust — sem kernel Linux, sem Windows NT e sem Unix — com multitarefa preemptiva real (`CR3` isolado), SMP multi-core, NVMe/AHCI, USB xHCI, Áudio AC'97/HDA, VFS + Pipes + GPT, tema autêntico Windows Vista Aero (WinFlip 3D, Aero Snap, Aero Peek, Bolhas Aero, Cores do Vidro, Toast, OOBE, Tela de Login Multi-Usuário), TCP/IP + TLS 1.3 + VirtIO-Net/e1000e, Yasmin Store, Yasmin Update OTA UEFI, Gerenciador de Tarefas (`Ctrl+Shift+Esc`), Yasmin Media Player 11, Yasmin BASIC, Emulador CHIP-8 e execução simultânea em Ring 3 de programas Linux (`.ELF`) e Windows (`.EXE`/`.DLL`).**
+> **Sistema operacional AMD64 independente escrito do zero em Rust — sem kernel Linux, sem Windows NT e sem Unix — com multitarefa preemptiva real (`CR3` isolado), SMP multi-core, NVMe/AHCI, USB xHCI, Áudio AC'97/HDA, VFS + `/proc` + `/dev` + Pipes + GPT, tema Windows Vista Aero + Obsidian Dark (WinFlip 3D, Aero Snap, Aero Peek, Bolhas Aero, OOBE Live ISO, Login Multi-Usuário, Bandeja com Bateria/Wi-Fi/Bluetooth/Notificações), TCP/IP + TLS 1.3 + Browser v5, Suíte Yasmin Calc (`.CSV`), Disk Manager GPT, Yasmin Piano Aero, BusyBox Linux `glibc -static` real e subsistema Windows PE32+ (Registro `ADVAPI32`, Unicode `*W`, `LoadLibrary`/`GetProcAddress`, `winprobe`).**
+
+## Destaques da v4.0 (Novidades)
+
+- **Yasmin Calc (Planilha Eletrônica `.CSV`):** Grade estilo Excel 2007 Vista com fórmulas reais (`=SOMA`, `=MEDIA`, `+`, `-`, `*`, `/`) e salvamento/abertura em `C:\YASMIN\PLANILHA.CSV` (100% compatível com Microsoft Excel).
+- **Gerenciador de Discos e Partições GPT (`Disk Manager`):** Mapa visual colorido das partições GPT (`EFI_SYSTEM`, `YASMIN_OS_C`, `D:\`), status AHCI/NVMe e botão de instalação/reparo do boot UEFI.
+- **Yasmin Piano Aero (`PIANO.ELF`):** Teclado musical gráfico de 1 oitava tocável por mouse ou teclas `A..K`, sintetizando notas reais no **Intel AC'97 DMA** via syscall `516`.
+- **Tema Escuro Total (*Vista Obsidian Dark*):** Alternância em **Personalizar** entre modo Vista Claro e Obsidian Dark.
+- **Linux ABI Real (`glibc -static` + `/proc` + `BusyBox`):** Executa binários Linux reais compilados com `gcc -O2 -static` (`LINUXRL.ELF` e `BUSYBOX.ELF` com `uname`, `echo`, `cat`, `grep`, `id`), com `/proc/cpuinfo`, `/proc/meminfo`, `/proc/uptime`, `/dev/urandom`, `IA32_FS_BASE`, `AT_RANDOM`, `mmap`, `writev` e `ioctl`.
+- **Win32 Pro (`REGDEMO.EXE` + `winprobe`):** Registro do Windows persistente (`ADVAPI32.DLL` → `C:\WINDOWS\REGISTRY.INI`), `MessageBoxW`/`CreateFileW` UTF-16, `LoadLibraryA/W` + `GetProcAddress`, e analisador `winprobe <arquivo.exe>`.
+- **Bandeja Completa & Boot Live ISO:** OOBE automático no boot da ISO em PC real, Bateria com planos de energia, Wi-Fi com senha + Hotspot, Bluetooth, Central de Notificações, Explorador com barra azul clicável + `CHKDSK` + leitor `.ZIP`, Browser v5 com redirects `301`/`302` + Aba Downloads, `nslookup`, `netstat` e `reboot` real de hardware.
 
 ## Destaques da v3.0 (Novidades Recentes)
 
