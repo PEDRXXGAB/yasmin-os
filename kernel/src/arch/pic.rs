@@ -118,14 +118,22 @@ pub fn disable_legacy_pic_and_init_ps2() {
         ps2_wait_write(); data.write(0xF4);
         let kbd_ack = if ps2_wait_read() { data.read() } else { 0x00 };
 
-        // 5. Configura e ativa Mouse PS/2
+        // 5. Configura e ativa Mouse PS/2 + sequencia ImPS/2 para Scroll Wheel (4 bytes)
         let m_f6 = ps2_mouse_write(0xF6);
+        let _ = ps2_mouse_write(0xF3); let _ = ps2_mouse_write(200);
+        let _ = ps2_mouse_write(0xF3); let _ = ps2_mouse_write(100);
+        let _ = ps2_mouse_write(0xF3); let _ = ps2_mouse_write(80);
+        let _ = ps2_mouse_write(0xF2);
+        let mouse_id = if ps2_wait_read() { data.read() } else { 0 };
+        if mouse_id == 3 {
+            crate::drivers::mouse::set_wheel_enabled(true);
+        }
         let m_f4 = ps2_mouse_write(0xF4);
         flush_ps2();
 
         serial_println!(
-            "[PS2] cfg={:#x} | kbd_ack={:#x} | mouse_f6={:#x} | mouse_f4={:#x}",
-            cfg, kbd_ack, m_f6, m_f4
+            "[PS2] cfg={:#x} | kbd_ack={:#x} | mouse_f6={:#x} | mouse_f4={:#x} | wheel={}",
+            cfg, kbd_ack, m_f6, m_f4, mouse_id == 3
         );
     }
 }
@@ -141,6 +149,23 @@ pub fn reboot() -> ! {
 
         let mut cf9: Port<u8> = Port::new(0xCF9);
         cf9.write(0x06);
+    }
+    loop {
+        x86_64::instructions::hlt();
+    }
+}
+
+/// Desligamento real ACPI S5 (QEMU q35/i440fx, Bochs, VirtualBox e PM1a padrao)
+pub fn poweroff() -> ! {
+    x86_64::instructions::interrupts::disable();
+    serial_println!("[ACPI] Desligando sistema (estado S5)...");
+    unsafe {
+        let mut p604: Port<u16> = Port::new(0x0604);
+        p604.write(0x2000);
+        let mut pb004: Port<u16> = Port::new(0xB004);
+        pb004.write(0x2000);
+        let mut p4004: Port<u16> = Port::new(0x4004);
+        p4004.write(0x3400);
     }
     loop {
         x86_64::instructions::hlt();

@@ -2,16 +2,22 @@ use alloc::format;
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 use core::sync::atomic::{AtomicU64, Ordering};
-use spin::Mutex;
+use x86_64::instructions::interrupts;
 
 use crate::arch::idt;
-use crate::arch::syscall::{self, SyscallRegs};
+use crate::arch::syscall::SyscallRegs;
+use crate::fs::vfs::{
+    self, FileHandle, O_CREAT, O_EXCL, O_RDONLY, O_RDWR, O_TRUNC, O_WRONLY, ReadPoll, WritePoll,
+};
 use crate::gui::app_host::{self, AppEvent};
-use crate::memory::vmm;
+use crate::memory::{uaccess, vmm};
+use crate::net;
+use crate::sched::{self, ProcKind, ReapedProc};
 use crate::serial_println;
 
 const USER_ADDR_LIMIT: u64 = 0x0000_7FFF_FFFF_F000;
 const WIN_STUB_BASE: u64 = 0x0000_0000_6FFF_0000;
+const WIN_CMDLINE_ADDR: u64 = WIN_STUB_BASE + 0x0E00;
 const WIN_STACK_BASE: u64 = 0x0000_0000_7100_0000;
 const WIN_STACK_SIZE: usize = 64 * 1024;
 const WIN_HEAP_START: u64 = 0x0000_0000_7200_0000;
@@ -28,6 +34,8 @@ const OP_VIRTUAL_FREE: u32 = 0x0001_0007;
 const OP_GET_COMPUTER_NAME: u32 = 0x0001_0008;
 const OP_GET_VERSION: u32 = 0x0001_0009;
 const OP_MESSAGE_BOX_A: u32 = 0x0001_000A;
+const OP_SLEEP: u32 = 0x0001_000B;
+
 // USER32.dll + GDI32.dll (Janelas Graficas Aero Reais em Ring 3!)
 const OP_CREATE_WINDOW_EX_A: u32 = 0x0001_0010;
 const OP_GET_MESSAGE_A: u32 = 0x0001_0011;
@@ -38,9 +46,215 @@ const OP_SET_TEXT_COLOR: u32 = 0x0001_0015;
 const OP_TEXT_OUT_A: u32 = 0x0001_0016;
 const OP_SET_PIXEL: u32 = 0x0001_0017;
 const OP_RETURN_ONE: u32 = 0x0001_0018;
+const OP_PEEK_MESSAGE_A: u32 = 0x0001_0019;
+
+// KERNEL32.dll VFS File & Directory APIs (v1.1!)
+const OP_CREATE_FILE_A: u32 = 0x0001_0020;
+const OP_READ_FILE: u32 = 0x0001_0021;
+const OP_CLOSE_HANDLE: u32 = 0x0001_0022;
+const OP_SET_FILE_POINTER: u32 = 0x0001_0023;
+const OP_GET_FILE_SIZE: u32 = 0x0001_0024;
+const OP_DELETE_FILE_A: u32 = 0x0001_0025;
+const OP_CREATE_DIR_A: u32 = 0x0001_0026;
+const OP_REMOVE_DIR_A: u32 = 0x0001_0027;
+const OP_GET_CURRENT_DIR_A: u32 = 0x0001_0028;
+const OP_SET_CURRENT_DIR_A: u32 = 0x0001_0029;
+const OP_GET_COMMAND_LINE_A: u32 = 0x0001_002A;
+
+// WS2_32.DLL (Winsock TCP/IP para .EXE em Ring 3!)
+const OP_WSA_STARTUP: u32 = 0x0001_0030;
+const OP_WSA_CLEANUP: u32 = 0x0001_0031;
+const OP_WINSOCK_SOCKET: u32 = 0x0001_0032;
+const OP_WINSOCK_CONNECT: u32 = 0x0001_0033;
+const OP_WINSOCK_SEND: u32 = 0x0001_0034;
+const OP_WINSOCK_RECV: u32 = 0x0001_0035;
+const OP_WINSOCK_CLOSE: u32 = 0x0001_0036;
+const OP_HTONS: u32 = 0x0001_0037;
+const OP_INET_ADDR: u32 = 0x0001_0038;
+
+const OP_REG_OPEN_KEY: u32 = 0x0001_0040;
+const OP_REG_SET_VALUE_A: u32 = 0x0001_0041;
+const OP_REG_QUERY_VALUE_A: u32 = 0x0001_0042;
+const OP_REG_CLOSE_KEY: u32 = 0x0001_0043;
+const OP_MESSAGE_BOX_W: u32 = 0x0001_0044;
+const OP_LOAD_LIBRARY: u32 = 0x0001_0045;
+const OP_GET_PROC_ADDRESS: u32 = 0x0001_0046;
+const OP_CREATE_FILE_W: u32 = 0x0001_0047;
 const OP_UNKNOWN_API: u32 = 0x0001_00FF;
 
 static NEXT_WIN_PID: AtomicU64 = AtomicU64::new(2000);
+static WIN_REGISTRY: spin::Mutex<Vec<(String, String)>> = spin::Mutex::new(Vec::new());
+
+fn read_utf16_user(ptr: u64, max_chars: usize) -> Option<String> {
+    if ptr == 0 { return None; }
+    let mut out = String::new();
+    for i in 0..max_chars {
+        let b = uaccess::read_bytes(ptr + (i * 2) as u64, 2)?;
+        let code = u16::from_le_bytes([b[0], b[1]]);
+        if code == 0 { break; }
+        if let Some(ch) = char::from_u32(code as u32) {
+            out.push(ch);
+        }
+    }
+    Some(out)
+}
+
+fn ensure_registry_loaded(reg: &mut Vec<(String, String)>) {
+    if !reg.is_empty() { return; }
+    reg.push((String::from("Version"), String::from("Yasmin OS v3.1 (NT 6.0 Aero)")));
+    reg.push((String::from("Edition"), String::from("Ultimate Aero Hybrid")));
+    if crate::fs::fat32::is_mounted() {
+        let root = crate::fs::fat32::root_cluster();
+        if let Some(wdir) = crate::fs::fat32::find_entry(root, "WINDOWS").filter(|e| e.is_dir) {
+            if let Some(rf) = crate::fs::fat32::find_entry(wdir.first_cluster, "REGISTRY.INI") {
+                if let Ok(bytes) = crate::fs::fat32::read_file(&rf, 8192) {
+                    if let Ok(txt) = core::str::from_utf8(&bytes) {
+                        for line in txt.lines() {
+                            if let Some(eq) = line.find('=') {
+                                let k = line[..eq].trim();
+                                let v = line[eq + 1..].trim();
+                                if !k.is_empty() {
+                                    if let Some(e) = reg.iter_mut().find(|(ek, _)| ek.eq_ignore_ascii_case(k)) {
+                                        e.1 = String::from(v);
+                                    } else {
+                                        reg.push((String::from(k), String::from(v)));
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn save_registry_disk(reg: &[(String, String)]) {
+    if !crate::fs::fat32::is_mounted() { return; }
+    let root = crate::fs::fat32::root_cluster();
+    let wdir = match crate::fs::fat32::find_entry(root, "WINDOWS") {
+        Some(e) if e.is_dir => e.first_cluster,
+        _ => {
+            let _ = crate::fs::fat32::create_dir(root, "WINDOWS");
+            crate::fs::fat32::find_entry(root, "WINDOWS").map(|d| d.first_cluster).unwrap_or(root)
+        }
+    };
+    let mut txt = String::from("[HKLM\\SOFTWARE\\YASMIN]\n");
+    for (k, v) in reg {
+        txt.push_str(k);
+        txt.push('=');
+        txt.push_str(v);
+        txt.push('\n');
+    }
+    let _ = crate::fs::fat32::save_file_exact(wdir, "REGISTRY.INI", txt.as_bytes());
+}
+
+pub fn registry_list() -> Vec<String> {
+    let mut reg = WIN_REGISTRY.lock();
+    ensure_registry_loaded(&mut reg);
+    reg.iter().map(|(k, v)| format!("HKLM\\SOFTWARE\\Yasmin\\{} = {}", k, v)).collect()
+}
+
+pub fn probe_pe(name: &str, pe: &[u8]) -> Vec<String> {
+    let mut out = Vec::new();
+    if pe.len() < 0x80 || &pe[0..2] != b"MZ" {
+        out.push(format!("[winprobe] '{}' nao e um executavel PE valido (sem assinatura MZ).", name));
+        return out;
+    }
+    let pe_off = rd_u32(pe, 0x3C) as usize;
+    if pe_off + 24 > pe.len() || &pe[pe_off..pe_off + 4] != b"PE\0\0" {
+        out.push(format!("[winprobe] '{}' cabecalho PE corrompido.", name));
+        return out;
+    }
+    let machine = rd_u16(pe, pe_off + 4);
+    let num_sec = rd_u16(pe, pe_off + 6) as usize;
+    let opt_sz = rd_u16(pe, pe_off + 20) as usize;
+    let opt_off = pe_off + 24;
+    let magic = if opt_off + 2 <= pe.len() { rd_u16(pe, opt_off) } else { 0 };
+    let arch = match (machine, magic) {
+        (0x8664, 0x020B) => "x86_64 (PE32+ 64-bit - COMPATIVEIS!)",
+        (0x014C, 0x010B) => "x86 (PE32 32-bit - requer WoW64)",
+        _ => "Outra arquitetura",
+    };
+    let subsys = if opt_off + 70 <= pe.len() {
+        match rd_u16(pe, opt_off + 68) {
+            2 => "Windows GUI",
+            3 => "Windows Console",
+            _ => "Outro",
+        }
+    } else {
+        "Desconhecido"
+    };
+    out.push(format!("=== winprobe: {} ({} KB) ===", name, pe.len() / 1024));
+    out.push(format!("Arquitetura: {} | Subsistema: {} | Secoes: {}", arch, subsys, num_sec));
+
+    // Import Directory RVA (PE32+ offset 120, PE32 offset 104)
+    let dd_off = opt_off + if magic == 0x020B { 120 } else { 104 };
+    if dd_off + 8 > pe.len() { return out; }
+    let imp_rva = rd_u32(pe, dd_off) as u64;
+    if imp_rva == 0 {
+        out.push(String::from("Imports: Nenhuma DLL importada."));
+        return out;
+    }
+
+    let sec_off = opt_off + opt_sz;
+    let rva_to_off = |rva: u64| -> Option<usize> {
+        for s in 0..num_sec {
+            let so = sec_off + s * 40;
+            if so + 40 > pe.len() { break; }
+            let vsz = rd_u32(pe, so + 8) as u64;
+            let va = rd_u32(pe, so + 12) as u64;
+            let rsz = rd_u32(pe, so + 16) as u64;
+            let raw = rd_u32(pe, so + 20) as u64;
+            let span = vsz.max(rsz);
+            if rva >= va && rva < va + span {
+                return Some((raw + (rva - va)) as usize);
+            }
+        }
+        None
+    };
+
+    let mut supported = 0usize;
+    let mut missing = 0usize;
+    let mut dlls = Vec::new();
+    let Some(mut imp_off) = rva_to_off(imp_rva) else { return out; };
+    while imp_off + 20 <= pe.len() {
+        let orig_thunk = rd_u32(pe, imp_off) as u64;
+        let name_rva = rd_u32(pe, imp_off + 12) as u64;
+        let first_thunk = rd_u32(pe, imp_off + 16) as u64;
+        if name_rva == 0 { break; }
+        if let Some(no) = rva_to_off(name_rva) {
+            let end = pe[no..].iter().position(|&b| b == 0).unwrap_or(0).min(64);
+            let dname = String::from_utf8_lossy(&pe[no..no + end]).to_string();
+            dlls.push(dname);
+        }
+        let thunk_rva = if orig_thunk != 0 { orig_thunk } else { first_thunk };
+        if let Some(mut to) = rva_to_off(thunk_rva) {
+            let stride = if magic == 0x020B { 8 } else { 4 };
+            while to + stride <= pe.len() {
+                let val = if stride == 8 { rd_u64(pe, to) } else { rd_u32(pe, to) as u64 };
+                if val == 0 { break; }
+                let is_ord = if stride == 8 { (val >> 63) != 0 } else { (val >> 31) != 0 };
+                if !is_ord {
+                    if let Some(ho) = rva_to_off((val & 0x7FFF_FFFF) + 2) {
+                        let end = pe[ho..].iter().position(|&b| b == 0).unwrap_or(0).min(64);
+                        let fname = core::str::from_utf8(&pe[ho..ho + end]).unwrap_or("");
+                        if resolve_win32_op(fname) != OP_UNKNOWN_API {
+                            supported += 1;
+                        } else {
+                            missing += 1;
+                        }
+                    }
+                }
+                to += stride;
+            }
+        }
+        imp_off += 20;
+    }
+    out.push(format!("DLLs ({}): {}", dlls.len(), dlls.join(", ")));
+    out.push(format!("APIs Win32: {} suportadas | {} faltantes", supported, missing));
+    out
+}
 
 #[derive(Clone)]
 pub struct WinMessageBox {
@@ -48,29 +262,6 @@ pub struct WinMessageBox {
     pub text: String,
     #[allow(dead_code)]
     pub flags: u32,
-}
-
-struct ActiveWinProc {
-    pid: u64,
-    heap_cursor: u64,
-    allocated_pages: Vec<(u64, u64)>,
-    stdout: Vec<u8>,
-    resolved_imports: usize,
-    message_box: Option<WinMessageBox>,
-    used_gui_window: bool,
-    text_color_rgb: u32,
-}
-
-static CURRENT_WIN_PROC: Mutex<Option<ActiveWinProc>> = Mutex::new(None);
-
-pub struct WinExecResult {
-    pub pid: u64,
-    pub exit_code: i64,
-    pub output: String,
-    pub pages_used: usize,
-    pub imports_resolved: usize,
-    pub message_box: Option<WinMessageBox>,
-    pub used_gui_window: bool,
 }
 
 fn rd_u16(b: &[u8], off: usize) -> u16 { u16::from_le_bytes([b[off], b[off + 1]]) }
@@ -89,7 +280,7 @@ fn bgr_to_rgb(bgr: u32) -> u32 {
     (r << 16) | (g << 8) | b
 }
 
-unsafe fn read_cstr(ptr: *const u8, max_len: usize) -> String {
+unsafe fn read_cstr_raw(ptr: *const u8, max_len: usize) -> String {
     let mut bytes = Vec::new();
     for i in 0..max_len {
         let c = unsafe { ptr.add(i).read() };
@@ -116,27 +307,193 @@ fn resolve_win32_op(name: &str) -> u32 {
         "ExitProcess" => OP_EXIT_PROCESS,
         "GetStdHandle" => OP_GET_STD_HANDLE,
         "WriteFile" | "WriteConsoleA" => OP_WRITE_FILE,
+        "ReadFile" | "ReadConsoleA" => OP_READ_FILE,
+        "CreateFileA" => OP_CREATE_FILE_A,
+        "CreateFileW" => OP_CREATE_FILE_W,
+        "LoadLibraryA" | "LoadLibraryW" | "LoadLibraryExA" | "LoadLibraryExW" => OP_LOAD_LIBRARY,
+        "GetProcAddress" => OP_GET_PROC_ADDRESS,
+        "RegOpenKeyExA" | "RegOpenKeyExW" | "RegCreateKeyExA" | "RegCreateKeyExW" => OP_REG_OPEN_KEY,
+        "RegSetValueExA" | "RegSetValueExW" => OP_REG_SET_VALUE_A,
+        "RegQueryValueExA" | "RegQueryValueExW" => OP_REG_QUERY_VALUE_A,
+        "RegCloseKey" => OP_REG_CLOSE_KEY,
+        "MessageBoxA" => OP_MESSAGE_BOX_A,
+        "MessageBoxW" => OP_MESSAGE_BOX_W,
+        "CloseHandle" => OP_CLOSE_HANDLE,
+        "SetFilePointer" => OP_SET_FILE_POINTER,
+        "GetFileSize" => OP_GET_FILE_SIZE,
+        "DeleteFileA" => OP_DELETE_FILE_A,
+        "CreateDirectoryA" => OP_CREATE_DIR_A,
+        "RemoveDirectoryA" => OP_REMOVE_DIR_A,
+        "GetCurrentDirectoryA" => OP_GET_CURRENT_DIR_A,
+        "SetCurrentDirectoryA" => OP_SET_CURRENT_DIR_A,
+        "GetCommandLineA" => OP_GET_COMMAND_LINE_A,
         "GetCurrentProcessId" => OP_GET_CURRENT_PID,
         "GetTickCount" | "GetTickCount64" => OP_GET_TICK_COUNT,
         "VirtualAlloc" => OP_VIRTUAL_ALLOC,
         "VirtualFree" => OP_VIRTUAL_FREE,
         "GetComputerNameA" => OP_GET_COMPUTER_NAME,
         "GetVersion" => OP_GET_VERSION,
-        "MessageBoxA" => OP_MESSAGE_BOX_A,
+        "Sleep" => OP_SLEEP,
         "CreateWindowExA" => OP_CREATE_WINDOW_EX_A,
         "GetMessageA" => OP_GET_MESSAGE_A,
-        "UpdateWindow" | "ReleaseDC" | "EndPaint" => OP_UPDATE_WINDOW,
+        "PeekMessageA" => OP_PEEK_MESSAGE_A,
+        "UpdateWindow" | "ReleaseDC" | "EndPaint" | "FlushFileBuffers" => OP_UPDATE_WINDOW,
         "CreateSolidBrush" => OP_CREATE_SOLID_BRUSH,
         "FillRect" => OP_FILL_RECT,
         "SetTextColor" => OP_SET_TEXT_COLOR,
         "TextOutA" => OP_TEXT_OUT_A,
         "SetPixel" => OP_SET_PIXEL,
-        "ShowWindow" | "GetDC" | "BeginPaint" | "DeleteObject" | "TranslateMessage" | "DispatchMessageA" | "SetBkMode" => OP_RETURN_ONE,
+        "ShowWindow" | "GetDC" | "BeginPaint" | "DeleteObject" | "TranslateMessage" | "DispatchMessageA"
+        | "SetBkMode" | "RegisterClassA" | "RegisterClassExA" | "LoadCursorA" | "LoadIconA"
+        | "GetModuleHandleA" | "GetModuleHandleW" | "GetProcessHeap" | "HeapFree"
+        | "InitializeCriticalSection" | "EnterCriticalSection" | "LeaveCriticalSection"
+        | "GetCurrentThreadId" | "QueryPerformanceCounter" | "QueryPerformanceFrequency"
+        | "PlaySoundA" | "CreateThread" | "SetTimer" | "KillTimer"
+        | "VirtualProtect" | "TlsAlloc" | "TlsSetValue" | "TlsGetValue"
+        | "CoInitialize" | "CoInitializeEx" | "CoUninitialize" => OP_RETURN_ONE,
+        "WaitForSingleObject" => OP_SLEEP,
+        "HeapAlloc" => OP_VIRTUAL_ALLOC,
+        "PostQuitMessage" => OP_EXIT_PROCESS,
+        "DefWindowProcA" | "GetLastError" | "SetLastError" | "IsDebuggerPresent" => OP_UNKNOWN_API,
+        "WSAStartup" => OP_WSA_STARTUP,
+        "WSACleanup" => OP_WSA_CLEANUP,
+        "socket" => OP_WINSOCK_SOCKET,
+        "connect" => OP_WINSOCK_CONNECT,
+        "send" => OP_WINSOCK_SEND,
+        "recv" => OP_WINSOCK_RECV,
+        "closesocket" => OP_WINSOCK_CLOSE,
+        "htons" => OP_HTONS,
+        "inet_addr" => OP_INET_ADDR,
         _ => OP_UNKNOWN_API,
     }
 }
 
-pub fn run_pe(name: &str, pe: &[u8]) -> Result<WinExecResult, &'static str> {
+pub fn spawn_pe(name: &str, pe: &[u8], launched_from_shell: bool) -> Result<u64, &'static str> {
+    let args = [name];
+    spawn_pe_with_env(name, pe, &args, "/", None, launched_from_shell)
+}
+
+struct LoadedDll {
+    name_upper: String,
+    base: u64,
+    size_of_image: usize,
+    export_rva: u64,
+    entry_rva: u64,
+}
+
+fn is_builtin_win32_dll(name: &str) -> bool {
+    let u = name.to_ascii_uppercase();
+    u == "KERNEL32.DLL"
+        || u == "USER32.DLL"
+        || u == "GDI32.DLL"
+        || u == "ADVAPI32.DLL"
+        || u == "WS2_32.DLL"
+        || u == "MSVCRT.DLL"
+        || u == "UCRTBASE.DLL"
+        || u == "SHELL32.DLL"
+        || u == "WINMM.DLL"
+        || u == "COMCTL32.DLL"
+        || u == "OLE32.DLL"
+        || u == "SHLWAPI.DLL"
+        || u == "NTDLL.DLL"
+        || u.starts_with("API-MS-WIN-")
+}
+
+fn load_dll_bytes(cwd: &str, dll_name: &str) -> Option<Vec<u8>> {
+    let candidates = [
+        format!("{}/{}", cwd.trim_end_matches('/'), dll_name),
+        format!("/WINDOWS/SYSTEM32/{}", dll_name),
+        format!("/WINDOWS/{}", dll_name),
+    ];
+    for path in &candidates {
+        if let Ok(h) = vfs::open(cwd, path, O_RDONLY) {
+            let sz = (vfs::fstat(&h).size as usize).min(512 * 1024);
+            let mut buf = alloc::vec![0u8; sz];
+            if let ReadPoll::Ready(n) = vfs::poll_read(&h, &mut buf) {
+                buf.truncate(n);
+                if n >= 0x80 && &buf[0..2] == b"MZ" {
+                    return Some(buf);
+                }
+            }
+        }
+    }
+    None
+}
+
+/// Resolve uma funcao exportada por nome (ou ordinal) lendo a Export Directory de uma DLL ja mapeada!
+unsafe fn find_dll_export(dll: &LoadedDll, fn_name: &str) -> Option<u64> {
+    if dll.export_rva == 0 || (dll.export_rva as usize) + 40 > dll.size_of_image {
+        return None;
+    }
+    let exp = (dll.base + dll.export_rva) as *const u32;
+    let num_funcs = unsafe { exp.add(5).read() } as usize;
+    let num_names = unsafe { exp.add(6).read() } as usize;
+    let funcs_rva = unsafe { exp.add(7).read() } as u64;
+    let names_rva = unsafe { exp.add(8).read() } as u64;
+    let ords_rva = unsafe { exp.add(9).read() } as u64;
+
+    let names_ptr = (dll.base + names_rva) as *const u32;
+    let ords_ptr = (dll.base + ords_rva) as *const u16;
+    let funcs_ptr = (dll.base + funcs_rva) as *const u32;
+
+    for i in 0..num_names.min(512) {
+        let nrva = unsafe { names_ptr.add(i).read() } as u64;
+        if nrva == 0 || (nrva as usize) >= dll.size_of_image { continue; }
+        let exp_name = unsafe { read_cstr_raw((dll.base + nrva) as *const u8, 64) };
+        if exp_name == fn_name {
+            let ord = unsafe { ords_ptr.add(i).read() } as usize;
+            if ord < num_funcs {
+                let func_rva = unsafe { funcs_ptr.add(ord).read() } as u64;
+                if func_rva != 0 {
+                    return Some(dll.base + func_rva);
+                }
+            }
+        }
+    }
+    None
+}
+
+unsafe fn apply_pe_relocations(base: u64, preferred_base: u64, reloc_rva: u64, reloc_size: usize, size_of_image: usize) {
+    let delta = base.wrapping_sub(preferred_base) as i64;
+    if delta == 0 || reloc_rva == 0 || reloc_size == 0 {
+        return;
+    }
+    let mut off = 0usize;
+    while off + 8 <= reloc_size && (reloc_rva as usize) + off + 8 <= size_of_image {
+        let blk = (base + reloc_rva + off as u64) as *const u32;
+        let page_rva = unsafe { blk.add(0).read() } as u64;
+        let blk_size = unsafe { blk.add(1).read() } as usize;
+        if blk_size < 8 || off + blk_size > reloc_size {
+            break;
+        }
+        let entries = (blk_size - 8) / 2;
+        let ent_ptr = (base + reloc_rva + off as u64 + 8) as *const u16;
+        for i in 0..entries {
+            let entry = unsafe { ent_ptr.add(i).read() };
+            let rtype = entry >> 12;
+            let roff = (entry & 0x0FFF) as u64;
+            if rtype == 10 {
+                // IMAGE_REL_BASED_DIR64
+                let target = base + page_rva + roff;
+                if (page_rva + roff + 8) as usize <= size_of_image {
+                    let old_val = unsafe { (target as *const u64).read() };
+                    unsafe { (target as *mut u64).write((old_val as i64).wrapping_add(delta) as u64); }
+                }
+            }
+        }
+        off += blk_size;
+    }
+}
+
+/// Cria um processo Windows PE32+ (.EXE) em Ring 3 com CR3 isolado, carregador dinamico de .DLLs e VFS!
+pub fn spawn_pe_with_env(
+    name: &str,
+    pe: &[u8],
+    args: &[&str],
+    cwd: &str,
+    stdio_override: Option<[Option<FileHandle>; 3]>,
+    launched_from_shell: bool,
+) -> Result<u64, &'static str> {
     if pe.len() < 0x80 || &pe[0..2] != b"MZ" { return Err("NAO E UM .EXE VALIDO"); }
     let e_lfanew = rd_u32(pe, 0x3C) as usize;
     if e_lfanew + 0x108 > pe.len() || &pe[e_lfanew..e_lfanew + 4] != b"PE\0\0" { return Err("CABECALHO PE INVALIDO"); }
@@ -159,141 +516,556 @@ pub fn run_pe(name: &str, pe: &[u8]) -> Result<WinExecResult, &'static str> {
         return Err("IMAGEBASE FORA DO ESPACO DE USUARIO");
     }
 
-    let mut allocated = Vec::new();
-    if !vmm::map_user_range(image_base, size_of_image, &mut allocated) {
-        vmm::unmap_user_pages(&allocated);
-        return Err("MEMORIA INSUFICIENTE");
+    let cr3_phys = vmm::create_user_cr3().ok_or("SEM RAM PARA TABELA CR3 WIN32")?;
+    let mut pages_mapped = 0usize;
+
+    let Some(img_pages) = vmm::map_user_range_in_cr3(cr3_phys, image_base, size_of_image) else {
+        vmm::destroy_user_cr3(cr3_phys);
+        return Err("MEMORIA INSUFICIENTE PARA IMAGEM PE32+");
+    };
+    pages_mapped += img_pages;
+
+    let Some(stub_pages) = vmm::map_user_range_in_cr3(cr3_phys, WIN_STUB_BASE, 4096) else {
+        vmm::destroy_user_cr3(cr3_phys);
+        return Err("FALHA STUBS WIN32");
+    };
+    pages_mapped += stub_pages;
+
+    let Some(stk_pages) = vmm::map_user_range_in_cr3(cr3_phys, WIN_STACK_BASE, WIN_STACK_SIZE) else {
+        vmm::destroy_user_cr3(cr3_phys);
+        return Err("FALHA PILHA WIN32");
+    };
+    pages_mapped += stk_pages;
+
+    // Pre-carrega eventuais DLLs externas de C:\WINDOWS\SYSTEM32 antes de entrar no CR3 isolado
+    let mut dll_cache: Vec<(String, Vec<u8>)> = Vec::new();
+    let user_rsp = WIN_STACK_BASE + (WIN_STACK_SIZE as u64) - 40;
+    let mut resolved_imports = 0usize;
+    let mut iat_logs: Vec<(String, String, u64)> = Vec::new();
+    let mut loaded_dlls: Vec<LoadedDll> = Vec::new();
+    let mut next_dll_base: u64 = 0x0000_0001_8000_0000;
+    let cmdline = if args.is_empty() { name.to_string() } else { args.join(" ") };
+
+    // Descobre nomes de DLLs externas importadas no .EXE (leitura segura ainda nos bytes do PE)
+    // A leitura real do VFS ocorre fora do lock de interrupcoes!
+    let pre_scan_dlls = |pe_bytes: &[u8], pe_sz: usize, cache: &mut Vec<(String, Vec<u8>)>| {
+        if pe_bytes.len() < 0x80 { return; }
+        let lfa = rd_u32(pe_bytes, 0x3C) as usize;
+        if lfa + 0x108 > pe_bytes.len() { return; }
+        let c = lfa + 4;
+        let o = c + 20;
+        let imp_rva = rd_u32(pe_bytes, o + 120) as usize;
+        let nsec = rd_u16(pe_bytes, c + 2) as usize;
+        let osz = rd_u16(pe_bytes, c + 16) as usize;
+        let rva_to_off = |rva: usize| -> Option<usize> {
+            let st = o + osz;
+            for i in 0..nsec {
+                let s = st + i * 40;
+                if s + 40 > pe_bytes.len() { break; }
+                let va = rd_u32(pe_bytes, s + 12) as usize;
+                let rs = rd_u32(pe_bytes, s + 16) as usize;
+                let rp = rd_u32(pe_bytes, s + 20) as usize;
+                if rva >= va && rva < va + rs { return Some(rp + (rva - va)); }
+            }
+            None
+        };
+        if imp_rva != 0 && imp_rva < pe_sz {
+            if let Some(mut off) = rva_to_off(imp_rva) {
+                for _ in 0..16 {
+                    if off + 20 > pe_bytes.len() { break; }
+                    let nrva = rd_u32(pe_bytes, off + 12) as usize;
+                    let ft = rd_u32(pe_bytes, off + 16) as usize;
+                    if nrva == 0 && ft == 0 { break; }
+                    if let Some(noff) = rva_to_off(nrva) {
+                        let mut end = noff;
+                        while end < pe_bytes.len() && pe_bytes[end] != 0 && end - noff < 64 { end += 1; }
+                        let dname = String::from_utf8_lossy(&pe_bytes[noff..end]).to_string();
+                        if !is_builtin_win32_dll(&dname) && !cache.iter().any(|(n, _)| n.eq_ignore_ascii_case(&dname)) {
+                            if let Some(dbytes) = load_dll_bytes(cwd, &dname) {
+                                cache.push((dname, dbytes));
+                            }
+                        }
+                    }
+                    off += 20;
+                }
+            }
+        }
+    };
+    pre_scan_dlls(pe, size_of_image, &mut dll_cache);
+
+    // Mapeia as DLLs externas no CR3 isolado do processo
+    for (dname, dbytes) in &dll_cache {
+        let dlfa = rd_u32(dbytes, 0x3C) as usize;
+        if dlfa + 0x108 > dbytes.len() || &dbytes[dlfa..dlfa + 4] != b"PE\0\0" { continue; }
+        let dc = dlfa + 4;
+        let dopt = dc + 20;
+        if rd_u16(dbytes, dc) != 0x8664 || rd_u16(dbytes, dopt) != 0x020B { continue; }
+        let d_size = rd_u32(dbytes, dopt + 56) as usize;
+        let d_entry = rd_u32(dbytes, dopt + 16) as u64;
+        let d_exp = rd_u32(dbytes, dopt + 112) as u64;
+        if let Some(added) = vmm::map_user_range_in_cr3(cr3_phys, next_dll_base, d_size) {
+            pages_mapped += added;
+            loaded_dlls.push(LoadedDll {
+                name_upper: dname.to_ascii_uppercase(),
+                base: next_dll_base,
+                size_of_image: d_size,
+                export_rva: d_exp,
+                entry_rva: d_entry,
+            });
+            next_dll_base = (next_dll_base + (d_size as u64) + 0xFFFF) & !0xFFFF;
+        }
     }
 
-    let hdr_copy = size_of_headers.min(pe.len()).min(size_of_image);
-    unsafe { core::ptr::copy_nonoverlapping(pe.as_ptr(), image_base as *mut u8, hdr_copy); }
+    let was_en = interrupts::are_enabled();
+    interrupts::disable();
+    let prev_cr3 = vmm::current_cr3();
+    let mut final_entry_rip = image_base + entry_rva;
+    unsafe {
+        vmm::switch_cr3(cr3_phys);
 
-    let sec_table = opt + opt_size;
-    for i in 0..num_sections {
-        let s = sec_table + i * 40;
-        if s + 40 > pe.len() { break; }
-        let virt_addr = rd_u32(pe, s + 12) as u64;
-        let raw_size = rd_u32(pe, s + 16) as usize;
-        let raw_ptr = rd_u32(pe, s + 20) as usize;
-        if raw_size > 0 && raw_ptr + raw_size <= pe.len() && (virt_addr as usize) + raw_size <= size_of_image {
-            unsafe {
+        let hdr_copy = size_of_headers.min(pe.len()).min(size_of_image);
+        core::ptr::copy_nonoverlapping(pe.as_ptr(), image_base as *mut u8, hdr_copy);
+
+        let sec_table = opt + opt_size;
+        for i in 0..num_sections {
+            let s = sec_table + i * 40;
+            if s + 40 > pe.len() { break; }
+            let virt_addr = rd_u32(pe, s + 12) as u64;
+            let raw_size = rd_u32(pe, s + 16) as usize;
+            let raw_ptr = rd_u32(pe, s + 20) as usize;
+            if raw_size > 0 && raw_ptr + raw_size <= pe.len() && (virt_addr as usize) + raw_size <= size_of_image {
                 core::ptr::copy_nonoverlapping(pe.as_ptr().add(raw_ptr), (image_base + virt_addr) as *mut u8, raw_size);
             }
         }
-    }
 
-    if !vmm::map_user_range(WIN_STUB_BASE, 4096, &mut allocated) {
-        vmm::unmap_user_pages(&allocated);
-        return Err("FALHA STUBS WIN32");
-    }
-    let exit_fallback_stub = write_win32_stub(WIN_STUB_BASE, 0, OP_EXIT_PROCESS);
-    let mut next_stub_slot = 1usize;
-    let mut resolved_imports = 0usize;
+        // Copia secoes e aplica relocacoes para cada DLL carregada em C:\WINDOWS\SYSTEM32
+        let exit_fallback_stub = write_win32_stub(WIN_STUB_BASE, 0, OP_EXIT_PROCESS);
+        let mut next_stub_slot = 1usize;
 
-    if import_rva != 0 && (import_rva as usize) < size_of_image {
-        let mut desc_off = import_rva;
-        for _ in 0..32 {
-            let desc_ptr = (image_base + desc_off) as *const u32;
-            let orig_first_thunk = unsafe { desc_ptr.add(0).read() } as u64;
-            let name_rva = unsafe { desc_ptr.add(3).read() } as u64;
-            let first_thunk = unsafe { desc_ptr.add(4).read() } as u64;
-            if orig_first_thunk == 0 && name_rva == 0 && first_thunk == 0 { break; }
+        for (dll_idx, dinfo) in loaded_dlls.iter().enumerate() {
+            let dbytes = &dll_cache[dll_idx].1;
+            let dlfa = rd_u32(dbytes, 0x3C) as usize;
+            let dc = dlfa + 4;
+            let dnsec = rd_u16(dbytes, dc + 2) as usize;
+            let dosz = rd_u16(dbytes, dc + 16) as usize;
+            let dopt = dc + 20;
+            let d_pref = rd_u64(dbytes, dopt + 24);
+            let d_hdr = rd_u32(dbytes, dopt + 60) as usize;
+            let d_imp = rd_u32(dbytes, dopt + 120) as u64;
+            let d_rel_rva = rd_u32(dbytes, dopt + 152) as u64;
+            let d_rel_sz = rd_u32(dbytes, dopt + 156) as usize;
 
-            let dll_name = unsafe { read_cstr((image_base + name_rva) as *const u8, 64) };
-            let ilt_rva = if orig_first_thunk != 0 { orig_first_thunk } else { first_thunk };
-            let iat_rva = first_thunk;
-
-            let mut idx = 0u64;
-            loop {
-                let lookup = unsafe { ((image_base + ilt_rva + idx * 8) as *const u64).read() };
-                if lookup == 0 { break; }
-                if (lookup & (1u64 << 63)) == 0 {
-                    let fn_name = unsafe { read_cstr((image_base + (lookup & 0x7FFF_FFFF) + 2) as *const u8, 64) };
-                    let op = resolve_win32_op(&fn_name);
-                    let stub_addr = write_win32_stub(WIN_STUB_BASE, next_stub_slot, op);
-                    next_stub_slot += 1;
-                    unsafe { ((image_base + iat_rva + idx * 8) as *mut u64).write(stub_addr); }
-                    serial_println!("[Win32 IAT] {}!{} -> {:#x}", dll_name, fn_name, stub_addr);
-                    resolved_imports += 1;
+            core::ptr::copy_nonoverlapping(dbytes.as_ptr(), dinfo.base as *mut u8, d_hdr.min(dbytes.len()).min(dinfo.size_of_image));
+            let dsec_tbl = dopt + dosz;
+            for i in 0..dnsec {
+                let s = dsec_tbl + i * 40;
+                if s + 40 > dbytes.len() { break; }
+                let va = rd_u32(dbytes, s + 12) as u64;
+                let rsz = rd_u32(dbytes, s + 16) as usize;
+                let rptr = rd_u32(dbytes, s + 20) as usize;
+                if rsz > 0 && rptr + rsz <= dbytes.len() && (va as usize) + rsz <= dinfo.size_of_image {
+                    core::ptr::copy_nonoverlapping(dbytes.as_ptr().add(rptr), (dinfo.base + va) as *mut u8, rsz);
                 }
-                idx += 1;
-                if next_stub_slot >= 250 { break; }
             }
-            desc_off += 20;
+            apply_pe_relocations(dinfo.base, d_pref, d_rel_rva, d_rel_sz, dinfo.size_of_image);
+
+            // Resolve IAT da propria DLL (ex: se a DLL chamar KERNEL32/GDI32/USER32)
+            if d_imp != 0 && (d_imp as usize) < dinfo.size_of_image {
+                let mut doff = d_imp;
+                for _ in 0..16 {
+                    let dp = (dinfo.base + doff) as *const u32;
+                    let oft = dp.add(0).read() as u64;
+                    let nrva = dp.add(3).read() as u64;
+                    let ft = dp.add(4).read() as u64;
+                    if oft == 0 && nrva == 0 && ft == 0 { break; }
+                    let ilt = if oft != 0 { oft } else { ft };
+                    let mut idx = 0u64;
+                    loop {
+                        let lookup = ((dinfo.base + ilt + idx * 8) as *const u64).read();
+                        if lookup == 0 { break; }
+                        if (lookup & (1u64 << 63)) == 0 {
+                            let fname = read_cstr_raw((dinfo.base + (lookup & 0x7FFF_FFFF) + 2) as *const u8, 64);
+                            let op = resolve_win32_op(&fname);
+                            let sa = write_win32_stub(WIN_STUB_BASE, next_stub_slot, op);
+                            next_stub_slot += 1;
+                            ((dinfo.base + ft + idx * 8) as *mut u64).write(sa);
+                            resolved_imports += 1;
+                        }
+                        idx += 1;
+                        if next_stub_slot >= 220 { break; }
+                    }
+                    doff += 20;
+                }
+            }
         }
+
+        // Grava linha de comando ANSI para GetCommandLineA() em WIN_CMDLINE_ADDR
+        let cmd_b = cmdline.as_bytes();
+        let clen = cmd_b.len().min(480);
+        core::ptr::copy_nonoverlapping(cmd_b.as_ptr(), WIN_CMDLINE_ADDR as *mut u8, clen);
+        ((WIN_CMDLINE_ADDR + clen as u64) as *mut u8).write(0);
+
+        if import_rva != 0 && (import_rva as usize) < size_of_image {
+            let mut desc_off = import_rva;
+            for _ in 0..32 {
+                let desc_ptr = (image_base + desc_off) as *const u32;
+                let orig_first_thunk = desc_ptr.add(0).read() as u64;
+                let name_rva = desc_ptr.add(3).read() as u64;
+                let first_thunk = desc_ptr.add(4).read() as u64;
+                if orig_first_thunk == 0 && name_rva == 0 && first_thunk == 0 { break; }
+
+                let dll_name = read_cstr_raw((image_base + name_rva) as *const u8, 64);
+                let dll_upper = dll_name.to_ascii_uppercase();
+                let ext_dll = loaded_dlls.iter().find(|d| d.name_upper == dll_upper);
+                let ilt_rva = if orig_first_thunk != 0 { orig_first_thunk } else { first_thunk };
+                let iat_rva = first_thunk;
+
+                let mut idx = 0u64;
+                loop {
+                    let lookup = ((image_base + ilt_rva + idx * 8) as *const u64).read();
+                    if lookup == 0 { break; }
+                    if (lookup & (1u64 << 63)) == 0 {
+                        let fn_name = read_cstr_raw((image_base + (lookup & 0x7FFF_FFFF) + 2) as *const u8, 64);
+                        let target_addr = if let Some(dll) = ext_dll {
+                            find_dll_export(dll, &fn_name).unwrap_or_else(|| {
+                                let sa = write_win32_stub(WIN_STUB_BASE, next_stub_slot, OP_UNKNOWN_API);
+                                next_stub_slot += 1;
+                                sa
+                            })
+                        } else {
+                            let op = resolve_win32_op(&fn_name);
+                            let sa = write_win32_stub(WIN_STUB_BASE, next_stub_slot, op);
+                            next_stub_slot += 1;
+                            sa
+                        };
+                        ((image_base + iat_rva + idx * 8) as *mut u64).write(target_addr);
+                        iat_logs.push((dll_name.clone(), fn_name, target_addr));
+                        resolved_imports += 1;
+                    }
+                    idx += 1;
+                    if next_stub_slot >= 220 { break; }
+                }
+                desc_off += 20;
+            }
+        }
+
+        // Se alguma DLL carregada tiver DllMain, gera mini-trampolim em WIN_STUB_BASE+0xF00 para rodar DllMain antes do .EXE!
+        if let Some(first_dll) = loaded_dlls.iter().find(|d| d.entry_rva != 0) {
+            let boot_stub = WIN_STUB_BASE + 0xF00;
+            let p = boot_stub as *mut u8;
+            let mut k = 0usize;
+            let emit = |buf: *mut u8, pos: &mut usize, bytes: &[u8]| {
+                core::ptr::copy_nonoverlapping(bytes.as_ptr(), buf.add(*pos), bytes.len());
+                *pos += bytes.len();
+            };
+            // sub rsp, 40
+            emit(p, &mut k, &[0x48, 0x83, 0xEC, 0x28]);
+            // mov rcx, dll_base
+            emit(p, &mut k, &[0x48, 0xB9]);
+            emit(p, &mut k, &first_dll.base.to_le_bytes());
+            // mov edx, 1 (DLL_PROCESS_ATTACH)
+            emit(p, &mut k, &[0xBA, 0x01, 0x00, 0x00, 0x00]);
+            // xor r8, r8
+            emit(p, &mut k, &[0x4D, 0x31, 0xC0]);
+            // mov rax, dll_main; call rax
+            emit(p, &mut k, &[0x48, 0xB8]);
+            emit(p, &mut k, &(first_dll.base + first_dll.entry_rva).to_le_bytes());
+            emit(p, &mut k, &[0xFF, 0xD0]);
+            // add rsp, 40
+            emit(p, &mut k, &[0x48, 0x83, 0xC4, 0x28]);
+            // mov rax, exe_entry; jmp rax
+            emit(p, &mut k, &[0x48, 0xB8]);
+            emit(p, &mut k, &final_entry_rip.to_le_bytes());
+            emit(p, &mut k, &[0xFF, 0xE0]);
+            final_entry_rip = boot_stub;
+        }
+
+        (user_rsp as *mut u64).write(exit_fallback_stub);
+        vmm::switch_cr3(prev_cr3);
+    }
+    if was_en {
+        interrupts::enable();
     }
 
-    if !vmm::map_user_range(WIN_STACK_BASE, WIN_STACK_SIZE, &mut allocated) {
-        vmm::unmap_user_pages(&allocated);
-        return Err("FALHA PILHA WIN32");
+    for dll in &loaded_dlls {
+        serial_println!("[Win32 DLL] '{}' mapeada em {:#x} (relocada + IAT resolvida)", dll.name_upper, dll.base);
     }
-    let user_rsp = WIN_STACK_BASE + (WIN_STACK_SIZE as u64) - 40;
-    unsafe { (user_rsp as *mut u64).write(exit_fallback_stub); }
+    for (dll, fn_name, addr) in iat_logs {
+        serial_println!("[Win32 IAT] {}!{} -> {:#x}", dll, fn_name, addr);
+    }
 
-    let entry_rip = image_base + entry_rva;
+    let entry_rip = final_entry_rip;
     let pid = NEXT_WIN_PID.fetch_add(1, Ordering::Relaxed) + 1;
 
-    *CURRENT_WIN_PROC.lock() = Some(ActiveWinProc {
+    match sched::register_spawned_task(
         pid,
-        heap_cursor: WIN_HEAP_START,
-        allocated_pages: allocated,
-        stdout: Vec::new(),
+        name,
+        ProcKind::WindowsPe,
+        cr3_phys,
+        entry_rip,
+        user_rsp,
+        WIN_HEAP_START,
+        pages_mapped,
         resolved_imports,
-        message_box: None,
-        used_gui_window: false,
-        text_color_rgb: 0x00122436,
-    });
+        launched_from_shell,
+        cwd,
+        &cmdline,
+        stdio_override,
+    ) {
+        Ok(id) => {
+            serial_println!(
+                "[Win32 PE64] Spawn '{}' (PID={}, CR3={:#x}, IAT={}, cmd='{}') em Ring 3!",
+                name, id, cr3_phys, resolved_imports, cmdline
+            );
+            Ok(id)
+        }
+        Err(e) => {
+            vmm::destroy_user_cr3(cr3_phys);
+            Err(e)
+        }
+    }
+}
 
-    serial_println!("[Win32 PE64] Executando '{}' (PID={}, IAT={}) em Ring 3!", name, pid, resolved_imports);
-    let exit_code = unsafe { syscall::enter_usermode(entry_rip, user_rsp) };
-
-    let proc_state = CURRENT_WIN_PROC.lock().take();
-    let (output, pages_used, imports_resolved, message_box, used_gui_window) = if let Some(p) = proc_state {
-        let count = p.allocated_pages.len();
-        vmm::unmap_user_pages(&p.allocated_pages);
-        (String::from_utf8_lossy(&p.stdout).to_string(), count, p.resolved_imports, p.message_box, p.used_gui_window)
-    } else {
-        (String::new(), 0, 0, None, false)
+fn write_win_msg(msg_ptr: u64, ev: AppEvent) -> i64 {
+    let (msg_id, wparam, lparam, ret) = match ev {
+        AppEvent::Quit => (0x0012u32, 0u64, 0u64, 0i64),
+        AppEvent::MouseDown { x, y } => (0x0201u32, 1u64, ((y as u64) << 16) | (x as u64), 1i64),
+        AppEvent::MouseMove { x, y, left_down } => (
+            0x0200u32,
+            if left_down { 1 } else { 0 },
+            ((y as u64) << 16) | (x as u64),
+            1i64,
+        ),
+        AppEvent::KeyChar(c) => (0x0102u32, c as u64, 0u64, 1i64),
     };
-
-    serial_println!("[Win32 PE64] '{}' (PID={}) encerrado (exit={}, {} paginas livres).", name, pid, exit_code, pages_used);
-    Ok(WinExecResult { pid, exit_code, output, pages_used, imports_resolved, message_box, used_gui_window })
+    let mut buf = [0u8; 48];
+    buf[0..8].copy_from_slice(&1u64.to_le_bytes());
+    buf[8..12].copy_from_slice(&msg_id.to_le_bytes());
+    buf[16..24].copy_from_slice(&wparam.to_le_bytes());
+    buf[24..32].copy_from_slice(&lparam.to_le_bytes());
+    if uaccess::write_bytes(msg_ptr, &buf) { ret } else { 0 }
 }
 
 pub fn handle_win32_call(regs: &SyscallRegs) -> i64 {
     match regs.rax as u32 {
-        OP_EXIT_PROCESS => syscall::exit_usermode(regs.r10 as i32 as i64),
+        OP_EXIT_PROCESS => sched::exit_current(regs.r10 as i32 as i64),
         OP_RETURN_ONE => 1,
+        OP_GET_COMMAND_LINE_A => WIN_CMDLINE_ADDR as i64,
+        OP_SLEEP => {
+            sched::sleep_current_ms((regs.r10 as u32 as u64).clamp(10, 10_000));
+            0
+        }
 
-        OP_GET_STD_HANDLE => match regs.r10 as i32 { -11 => 1, -12 => 2, -10 => 0, _ => -1 },
+        OP_GET_STD_HANDLE => match regs.r10 as i32 {
+            -10 => 0, // STD_INPUT_HANDLE -> FD 0
+            -11 => 1, // STD_OUTPUT_HANDLE -> FD 1
+            -12 => 2, // STD_ERROR_HANDLE -> FD 2
+            _ => -1,
+        },
 
-        OP_WRITE_FILE => {
-            let buf_ptr = regs.rdx;
-            let count = (regs.r8 as u32 as usize).min(4096);
-            let written_ptr = regs.r9;
-            if buf_ptr == 0 || buf_ptr + (count as u64) >= USER_ADDR_LIMIT { return 0; }
-            let slice = unsafe { core::slice::from_raw_parts(buf_ptr as *const u8, count) };
-            if let Some(ref mut proc) = *CURRENT_WIN_PROC.lock() {
-                if proc.stdout.len() + slice.len() <= 16384 { proc.stdout.extend_from_slice(slice); }
+        // KERNEL32!CreateFileA(name, access, share, sec, disposition, flags, tmpl)
+        OP_CREATE_FILE_A => {
+            let Some(path) = uaccess::read_cstr(regs.r10, 256) else {
+                return -1; // INVALID_HANDLE_VALUE
+            };
+            let access = regs.rdx as u32;
+            // 5o argumento na Microsoft x64 ABI fica em [user_rsp + 40] (apos ret_addr + 32B shadow space)
+            let disp = uaccess::read_i32(regs.user_rsp + 40).unwrap_or(3) as u32;
+
+            let want_read = (access & 0x8000_0000) != 0 || access == 0;
+            let want_write = (access & 0x4000_0000) != 0;
+            let mut flags = match (want_read, want_write) {
+                (true, true) => O_RDWR,
+                (false, true) => O_WRONLY,
+                _ => O_RDONLY,
+            };
+            match disp {
+                1 => flags |= O_CREAT | O_EXCL,  // CREATE_NEW
+                2 => flags |= O_CREAT | O_TRUNC, // CREATE_ALWAYS
+                3 => {}                          // OPEN_EXISTING
+                4 => flags |= O_CREAT,           // OPEN_ALWAYS
+                5 => flags |= O_TRUNC,           // TRUNCATE_EXISTING
+                _ => {}
             }
-            if written_ptr != 0 && written_ptr + 4 < USER_ADDR_LIMIT {
-                unsafe { (written_ptr as *mut u32).write(count as u32); }
+
+            let cwd = sched::current_cwd();
+            match vfs::open(&cwd, &path, flags) {
+                Ok(h) => sched::alloc_fd(h).map_or(-1, |fd| fd as i64),
+                Err(_) => -1,
+            }
+        }
+
+        // KERNEL32!ReadFile(hFile, buf, len, out_read, overlapped)
+        OP_READ_FILE => {
+            let fd = regs.r10 as usize;
+            let buf_ptr = regs.rdx;
+            let count = (regs.r8 as u32 as usize).min(32768);
+            let read_ptr = regs.r9;
+            if count > 0 && !vmm::user_range_ok(buf_ptr, count, true) {
+                return 0;
+            }
+            let Some(handle) = sched::get_fd(fd) else {
+                return 0;
+            };
+            let mut kbuf = alloc::vec![0u8; count];
+            loop {
+                match vfs::poll_read(&handle, &mut kbuf) {
+                    ReadPoll::Ready(n) => {
+                        if n > 0 && !uaccess::write_bytes(buf_ptr, &kbuf[..n]) {
+                            return 0;
+                        }
+                        if read_ptr != 0 {
+                            let _ = uaccess::write_u32(read_ptr, n as u32);
+                        }
+                        return 1;
+                    }
+                    ReadPoll::ConsoleOutErr => return 0,
+                    ReadPoll::WouldBlock => sched::yield_current(),
+                }
+            }
+        }
+
+        // KERNEL32!WriteFile(hFile, buf, len, out_written, overlapped)
+        OP_WRITE_FILE => {
+            let fd = regs.r10 as usize;
+            let buf_ptr = regs.rdx;
+            let count = (regs.r8 as u32 as usize).min(32768);
+            let written_ptr = regs.r9;
+            let Some(slice_vec) = uaccess::read_bytes(buf_ptr, count) else {
+                return 0;
+            };
+            let Some(handle) = sched::get_fd(fd) else {
+                return 0;
+            };
+
+            let mut written = 0usize;
+            while written < slice_vec.len() {
+                match vfs::poll_write(&handle, &slice_vec[written..]) {
+                    WritePoll::ConsoleOut => {
+                        sched::with_current_mut(|proc| {
+                            if proc.stdout.len() + slice_vec.len() <= 32768 {
+                                proc.stdout.extend_from_slice(&slice_vec);
+                            }
+                        });
+                        written = slice_vec.len();
+                        break;
+                    }
+                    WritePoll::Ready(n) => {
+                        if n == 0 { break; }
+                        written += n;
+                    }
+                    WritePoll::WouldBlock => sched::yield_current(),
+                    WritePoll::BrokenPipe | WritePoll::NotWritable => return 0,
+                }
+            }
+            if written_ptr != 0 {
+                let _ = uaccess::write_u32(written_ptr, written as u32);
             }
             1
         }
 
-        OP_GET_CURRENT_PID => CURRENT_WIN_PROC.lock().as_ref().map_or(2000, |p| p.pid as i64),
+        // KERNEL32!CloseHandle(hObject)
+        OP_CLOSE_HANDLE => {
+            let fd = regs.r10 as usize;
+            if fd <= 2 {
+                return 1;
+            }
+            match sched::set_fd(fd, None) {
+                Some(h) => {
+                    let _ = h.lock().flush();
+                    1
+                }
+                None => 0,
+            }
+        }
+
+        // KERNEL32!SetFilePointer(hFile, dist, distHighPtr, method)
+        OP_SET_FILE_POINTER => {
+            let Some(h) = sched::get_fd(regs.r10 as usize) else {
+                return -1;
+            };
+            let dist = regs.rdx as i32 as i64;
+            let method = regs.r9 as i32;
+            vfs::lseek(&h, dist, method).map_or(-1, |pos| pos as i64)
+        }
+
+        // KERNEL32!GetFileSize(hFile, highPtr)
+        OP_GET_FILE_SIZE => {
+            let Some(h) = sched::get_fd(regs.r10 as usize) else {
+                return -1;
+            };
+            let sz = vfs::fstat(&h).size;
+            if regs.rdx != 0 {
+                let _ = uaccess::write_u32(regs.rdx, (sz >> 32) as u32);
+            }
+            (sz & 0xFFFF_FFFF) as i64
+        }
+
+        OP_DELETE_FILE_A => {
+            let Some(path) = uaccess::read_cstr(regs.r10, 256) else { return 0; };
+            let cwd = sched::current_cwd();
+            if vfs::unlink(&cwd, &path).is_ok() { 1 } else { 0 }
+        }
+
+        OP_CREATE_DIR_A => {
+            let Some(path) = uaccess::read_cstr(regs.r10, 256) else { return 0; };
+            let cwd = sched::current_cwd();
+            if vfs::mkdir(&cwd, &path).is_ok() { 1 } else { 0 }
+        }
+
+        OP_REMOVE_DIR_A => {
+            let Some(path) = uaccess::read_cstr(regs.r10, 256) else { return 0; };
+            let cwd = sched::current_cwd();
+            if vfs::rmdir(&cwd, &path).is_ok() { 1 } else { 0 }
+        }
+
+        OP_GET_CURRENT_DIR_A => {
+            let max_len = regs.r10 as usize;
+            let dst = regs.rdx;
+            let cwd = sched::current_cwd();
+            let dos = vfs::components_to_dos(&vfs::normalize_components("/", &cwd));
+            if max_len == 0 || dst == 0 {
+                return (dos.len() + 1) as i64;
+            }
+            if max_len <= dos.len() {
+                return (dos.len() + 1) as i64;
+            }
+            let mut out = Vec::with_capacity(dos.len() + 1);
+            out.extend_from_slice(dos.as_bytes());
+            out.push(0);
+            if uaccess::write_bytes(dst, &out) { dos.len() as i64 } else { 0 }
+        }
+
+        OP_SET_CURRENT_DIR_A => {
+            let Some(path) = uaccess::read_cstr(regs.r10, 256) else { return 0; };
+            let cwd = sched::current_cwd();
+            match vfs::chdir(&cwd, &path) {
+                Ok(next) => {
+                    sched::set_current_cwd(next);
+                    1
+                }
+                Err(_) => 0,
+            }
+        }
+
+        OP_GET_CURRENT_PID => sched::current_pid() as i64,
         OP_GET_TICK_COUNT => (idt::ticks() * 10) as i64,
 
         OP_VIRTUAL_ALLOC => {
             let size = (regs.rdx as usize).max(4096).min(1024 * 1024);
-            let mut guard = CURRENT_WIN_PROC.lock();
-            let Some(proc) = guard.as_mut() else { return 0; };
-            let addr = proc.heap_cursor;
-            if vmm::map_user_range(addr, size, &mut proc.allocated_pages) {
-                proc.heap_cursor = (addr + size as u64 + 0xFFF) & !0xFFF;
+            let Some((cr3, addr)) = sched::with_current_mut(|p| (p.cr3_phys, p.brk_or_heap)) else {
+                return 0;
+            };
+            if let Some(added) = vmm::map_user_range_in_cr3(cr3, addr, size) {
+                let next_cursor = (addr + size as u64 + 0xFFF) & !0xFFF;
+                sched::with_current_mut(|p| {
+                    p.brk_or_heap = next_cursor;
+                    p.pages_mapped += added;
+                });
                 addr as i64
-            } else { 0 }
+            } else {
+                0
+            }
         }
 
         OP_VIRTUAL_FREE => 1,
@@ -302,101 +1074,89 @@ pub fn handle_win32_call(regs: &SyscallRegs) -> i64 {
             let dst = regs.r10;
             let len_ptr = regs.rdx;
             let name = b"YASMIN-PC\0";
-            if dst != 0 && dst + (name.len() as u64) < USER_ADDR_LIMIT {
-                unsafe { core::ptr::copy_nonoverlapping(name.as_ptr(), dst as *mut u8, name.len()); }
-                if len_ptr != 0 && len_ptr + 4 < USER_ADDR_LIMIT {
-                    unsafe { (len_ptr as *mut u32).write(9); }
+            if uaccess::write_bytes(dst, name) {
+                if len_ptr != 0 {
+                    let _ = uaccess::write_u32(len_ptr, 9);
                 }
                 1
-            } else { 0 }
+            } else {
+                0
+            }
         }
 
         OP_GET_VERSION => 0x1772_0006,
 
         OP_MESSAGE_BOX_A => {
-            let text_ptr = regs.rdx;
-            let title_ptr = regs.r8;
+            let text = uaccess::read_cstr(regs.rdx, 512).unwrap_or_else(|| String::from("(sem mensagem)"));
+            let title = uaccess::read_cstr(regs.r8, 128).unwrap_or_else(|| String::from("Mensagem Windows"));
             let flags = regs.r9 as u32;
-            let text = if text_ptr != 0 && text_ptr + 512 < USER_ADDR_LIMIT {
-                unsafe { read_cstr(text_ptr as *const u8, 512) }
-            } else { String::from("(sem mensagem)") };
-            let title = if title_ptr != 0 && title_ptr + 128 < USER_ADDR_LIMIT {
-                unsafe { read_cstr(title_ptr as *const u8, 128) }
-            } else { String::from("Mensagem Windows") };
-            if let Some(ref mut proc) = *CURRENT_WIN_PROC.lock() {
+            sched::with_current_mut(|proc| {
                 proc.message_box = Some(WinMessageBox { title, text, flags });
-            }
+            });
             1
         }
 
-        // USER32!CreateWindowExA -> abre janela Aero Glass real no Desktop!
         OP_CREATE_WINDOW_EX_A => {
-            let title_ptr = regs.r8;
-            let title = if title_ptr != 0 && title_ptr + 128 < USER_ADDR_LIMIT {
-                unsafe { read_cstr(title_ptr as *const u8, 128) }
-            } else { String::from("App Windows Ring 3") };
-
+            let title = uaccess::read_cstr(regs.r8, 128).unwrap_or_else(|| String::from("App Windows Ring 3"));
             let (mut w, mut h) = (300usize, 370usize);
-            if regs.user_rsp + 72 < USER_ADDR_LIMIT {
-                let req_w = unsafe { ((regs.user_rsp + 56) as *const i32).read() };
-                let req_h = unsafe { ((regs.user_rsp + 64) as *const i32).read() };
+            if let (Some(req_w), Some(req_h)) = (
+                uaccess::read_i32(regs.user_rsp + 56),
+                uaccess::read_i32(regs.user_rsp + 64),
+            ) {
                 if req_w > 120 && req_w < 800 { w = req_w as usize; }
                 if req_h > 100 && req_h < 600 { h = req_h as usize; }
             }
 
-            if let Some(ref mut proc) = *CURRENT_WIN_PROC.lock() {
-                proc.used_gui_window = true;
+            let pid = sched::current_pid();
+            if let Some(slot) = app_host::create_window_for_pid(pid, true, &title, w, h) {
+                sched::with_current_mut(|p| p.win_slot = Some(slot));
+                (slot as i64) + 1
+            } else {
+                0
             }
-            if app_host::open_window(&title, w, h) { 1 } else { 0 }
         }
 
-        // USER32!GetMessageA(&msg, hwnd, 0, 0) -> bombeia o Desktop Vista e entrega cliques/teclas ao .EXE!
         OP_GET_MESSAGE_A => {
             let msg_ptr = regs.r10;
-            if msg_ptr == 0 || msg_ptr + 48 >= USER_ADDR_LIMIT { return 0; }
-            let ev = app_host::pump_event();
-            let (msg_id, wparam, lparam, ret) = match ev {
-                AppEvent::Quit => (0x0012u32, 0u64, 0u64, 0i64), // WM_QUIT
-                AppEvent::MouseDown { x, y } => (0x0201u32, 1u64, ((y as u64) << 16) | (x as u64), 1i64), // WM_LBUTTONDOWN
-                AppEvent::MouseMove { x, y, left_down } => (0x0200u32, if left_down { 1 } else { 0 }, ((y as u64) << 16) | (x as u64), 1i64),
-                AppEvent::KeyChar(c) => (0x0102u32, c as u64, 0u64, 1i64), // WM_CHAR
-            };
-            unsafe {
-                let p = msg_ptr as *mut u8;
-                core::ptr::write_bytes(p, 0, 48);
-                (p as *mut u64).write(1);              // hwnd = 1
-                (p.add(8) as *mut u32).write(msg_id);  // message
-                (p.add(16) as *mut u64).write(wparam); // wParam
-                (p.add(24) as *mut u64).write(lparam); // lParam
-            }
-            ret
+            if !vmm::user_range_ok(msg_ptr, 48, true) { return 0; }
+            let ev = sched::wait_window_event_for_current();
+            write_win_msg(msg_ptr, ev)
+        }
+
+        OP_PEEK_MESSAGE_A => {
+            let msg_ptr = regs.r10;
+            if !vmm::user_range_ok(msg_ptr, 48, true) { return 0; }
+            let Some(ws) = sched::current_win_slot() else { return 0; };
+            let Some(ev) = app_host::pop_event(ws) else { return 0; };
+            let _ = write_win_msg(msg_ptr, ev);
+            1
         }
 
         OP_UPDATE_WINDOW => {
-            app_host::present();
+            if let Some(ws) = sched::current_win_slot() {
+                app_host::present(ws);
+            }
             1
         }
 
         OP_CREATE_SOLID_BRUSH => (0x5500_0000u64 | (regs.r10 & 0x00FF_FFFF)) as i64,
 
         OP_FILL_RECT => {
-            let rc_ptr = regs.rdx;
-            let brush = regs.r8 as u32;
-            if rc_ptr == 0 || rc_ptr + 16 >= USER_ADDR_LIMIT { return 0; }
-            let (l, t, r, b) = unsafe {
-                let p = rc_ptr as *const i32;
-                (p.add(0).read(), p.add(1).read(), p.add(2).read(), p.add(3).read())
-            };
-            let rgb = bgr_to_rgb(brush & 0x00FF_FFFF);
-            app_host::fill_rect(l, t, r - l, b - t, rgb);
+            let Some(rc_b) = uaccess::read_bytes(regs.rdx, 16) else { return 0; };
+            let l = i32::from_le_bytes(rc_b[0..4].try_into().unwrap());
+            let t = i32::from_le_bytes(rc_b[4..8].try_into().unwrap());
+            let r = i32::from_le_bytes(rc_b[8..12].try_into().unwrap());
+            let b = i32::from_le_bytes(rc_b[12..16].try_into().unwrap());
+            let rgb = bgr_to_rgb((regs.r8 as u32) & 0x00FF_FFFF);
+            if let Some(ws) = sched::current_win_slot() {
+                app_host::fill_rect(ws, l, t, r - l, b - t, rgb);
+            }
             1
         }
 
         OP_SET_TEXT_COLOR => {
             let rgb = bgr_to_rgb(regs.rdx as u32);
-            if let Some(ref mut proc) = *CURRENT_WIN_PROC.lock() {
-                proc.text_color_rgb = rgb;
-            }
+            sched::with_current_mut(|proc| proc.text_color_rgb = rgb);
             0
         }
 
@@ -404,20 +1164,156 @@ pub fn handle_win32_call(regs: &SyscallRegs) -> i64 {
             let x = regs.rdx as i32;
             let y = regs.r8 as i32;
             let s_ptr = regs.r9;
-            let len = if regs.user_rsp + 48 < USER_ADDR_LIMIT {
-                (unsafe { ((regs.user_rsp + 40) as *const i32).read() }).clamp(0, 128) as usize
-            } else { 0 };
-            if s_ptr == 0 || len == 0 || s_ptr + (len as u64) >= USER_ADDR_LIMIT { return 0; }
-            let slice = unsafe { core::slice::from_raw_parts(s_ptr as *const u8, len) };
-            let txt = String::from_utf8_lossy(slice);
-            let rgb = CURRENT_WIN_PROC.lock().as_ref().map_or(0x00102030, |p| p.text_color_rgb);
-            app_host::draw_text(x, y, &txt, 18, rgb);
+            let len = uaccess::read_i32(regs.user_rsp + 40).unwrap_or(0).clamp(0, 128) as usize;
+            if len == 0 { return 0; }
+            let Some(slice_vec) = uaccess::read_bytes(s_ptr, len) else { return 0; };
+            let txt = String::from_utf8_lossy(&slice_vec);
+            let rgb = sched::with_current_mut(|p| p.text_color_rgb).unwrap_or(0x00102030);
+            if let Some(ws) = sched::current_win_slot() {
+                app_host::draw_text(ws, x, y, &txt, 18, rgb);
+            }
             1
         }
 
         OP_SET_PIXEL => {
-            app_host::put_pixel(regs.rdx as i32, regs.r8 as i32, bgr_to_rgb(regs.r9 as u32));
+            if let Some(ws) = sched::current_win_slot() {
+                app_host::put_pixel(ws, regs.rdx as i32, regs.r8 as i32, bgr_to_rgb(regs.r9 as u32));
+            }
             1
+        }
+
+        // WS2_32.DLL (Winsock TCP/IP!)
+        OP_WSA_STARTUP | OP_WSA_CLEANUP => 0,
+        OP_HTONS => ((regs.r10 as u16).swap_bytes()) as i64,
+        OP_INET_ADDR => {
+            let Some(s) = uaccess::read_cstr(regs.r10, 64) else { return -1; };
+            match net::parse_ip(&s) {
+                Some(ip) => u32::from_le_bytes(ip) as i64,
+                None => -1,
+            }
+        }
+        OP_WINSOCK_SOCKET => net::socket::reserve_slot().map_or(-1, |id| id as i64),
+        OP_WINSOCK_CONNECT => {
+            let sid = regs.r10 as i32;
+            let Some(sa) = uaccess::read_bytes(regs.rdx, 8) else { return -1; };
+            let port = u16::from_be_bytes([sa[2], sa[3]]);
+            let ip = [sa[4], sa[5], sa[6], sa[7]];
+            if net::socket::connect_reserved(sid, ip, port).is_ok() { 0 } else { -1 }
+        }
+        OP_WINSOCK_SEND => {
+            let sid = regs.r10 as i32;
+            let len = (regs.r8 as usize).min(16384);
+            let Some(bytes) = uaccess::read_bytes(regs.rdx, len) else { return -1; };
+            net::socket::send(sid, &bytes).map_or(-1, |n| n as i64)
+        }
+        OP_WINSOCK_RECV => {
+            let sid = regs.r10 as i32;
+            let len = (regs.r8 as usize).min(16384);
+            if !vmm::user_range_ok(regs.rdx, len, true) { return -1; }
+            let mut buf = alloc::vec![0u8; len];
+            match net::socket::recv(sid, &mut buf) {
+                Ok(n) => {
+                    if n > 0 && !uaccess::write_bytes(regs.rdx, &buf[..n]) { return -1; }
+                    n as i64
+                }
+                Err(_) => -1,
+            }
+        }
+        OP_WINSOCK_CLOSE => {
+            net::socket::close(regs.r10 as i32);
+            0
+        }
+
+        // ADVAPI32.DLL (Registro do Windows persistente em C:\WINDOWS\REGISTRY.INI!)
+        OP_REG_OPEN_KEY => {
+            // RegOpenKeyExA(hKey, lpSubKey, ulOptions, samDesired, phkResult)
+            let phk = uaccess::read_u64(regs.user_rsp + 40).unwrap_or(0);
+            if phk != 0 {
+                let _ = uaccess::write_u64(phk, 0x5245_4701);
+            }
+            0 // ERROR_SUCCESS
+        }
+        OP_REG_CLOSE_KEY => 0,
+        OP_REG_SET_VALUE_A => {
+            // RegSetValueExA(hKey, lpValueName, Reserved, dwType, lpData, cbData)
+            let Some(kname) = uaccess::read_cstr(regs.rdx, 64) else { return 87; };
+            let data_ptr = uaccess::read_u64(regs.user_rsp + 40).unwrap_or(0);
+            let cb = (uaccess::read_i32(regs.user_rsp + 48).unwrap_or(0).max(0) as usize).min(256);
+            let val = if data_ptr != 0 && cb > 0 {
+                uaccess::read_cstr(data_ptr, cb).unwrap_or_default()
+            } else {
+                String::new()
+            };
+            let mut reg = WIN_REGISTRY.lock();
+            ensure_registry_loaded(&mut reg);
+            if let Some(e) = reg.iter_mut().find(|(ek, _)| ek.eq_ignore_ascii_case(&kname)) {
+                e.1 = val;
+            } else {
+                reg.push((kname, val));
+            }
+            save_registry_disk(&reg);
+            0 // ERROR_SUCCESS
+        }
+        OP_REG_QUERY_VALUE_A => {
+            // RegQueryValueExA(hKey, lpValueName, lpReserved, lpType, lpData, lpcbData)
+            let Some(kname) = uaccess::read_cstr(regs.rdx, 64) else { return 2; };
+            let data_ptr = uaccess::read_u64(regs.user_rsp + 40).unwrap_or(0);
+            let cb_ptr = uaccess::read_u64(regs.user_rsp + 48).unwrap_or(0);
+            let mut reg = WIN_REGISTRY.lock();
+            ensure_registry_loaded(&mut reg);
+            if let Some((_, val)) = reg.iter().find(|(ek, _)| ek.eq_ignore_ascii_case(&kname)) {
+                let mut bytes = val.as_bytes().to_vec();
+                bytes.push(0);
+                if data_ptr != 0 {
+                    let _ = uaccess::write_bytes(data_ptr, &bytes);
+                }
+                if cb_ptr != 0 {
+                    let _ = uaccess::write_u32(cb_ptr, bytes.len() as u32);
+                }
+                0 // ERROR_SUCCESS
+            } else {
+                2 // ERROR_FILE_NOT_FOUND
+            }
+        }
+
+        // USER32.DLL MessageBoxW (UTF-16 Unicode real!)
+        OP_MESSAGE_BOX_W => {
+            let text = read_utf16_user(regs.rdx, 256).unwrap_or_else(|| String::from("(vazio)"));
+            let title = read_utf16_user(regs.r8, 128).unwrap_or_else(|| String::from("Yasmin OS Win32"));
+            let flags = regs.r9 as u32;
+            sched::with_current_mut(|proc| {
+                proc.message_box = Some(WinMessageBox { title, text, flags });
+            });
+            1 // IDOK
+        }
+
+        // KERNEL32.DLL CreateFileW (UTF-16 -> VFS!)
+        OP_CREATE_FILE_W => {
+            let Some(path) = read_utf16_user(regs.r10, 256) else { return -1; };
+            let access = regs.rdx as u32;
+            let disp = uaccess::read_i32(regs.user_rsp + 40).unwrap_or(3) as u32;
+            let mut flags = if (access & 0x4000_0000) != 0 { O_RDWR } else { O_RDONLY };
+            if disp == 2 || disp == 4 { flags |= O_CREAT; }
+            if disp == 2 || disp == 5 { flags |= O_TRUNC; }
+            let cwd = sched::current_cwd();
+            match vfs::open(&cwd, &path, flags) {
+                Ok(h) => sched::alloc_fd(h).map_or(-1, |fd| (fd as i64) + 100),
+                Err(_) => -1,
+            }
+        }
+
+        // KERNEL32.DLL LoadLibraryA/W + GetProcAddress
+        OP_LOAD_LIBRARY => 0x6FFF_0000i64,
+        OP_GET_PROC_ADDRESS => {
+            if let Some(fname) = uaccess::read_cstr(regs.rdx, 64) {
+                let op = resolve_win32_op(&fname);
+                if op != OP_UNKNOWN_API {
+                    // Grava stub dinamico no slot 120 da pagina de stubs Win32!
+                    let addr = write_win32_stub(WIN_STUB_BASE, 120, op);
+                    return addr as i64;
+                }
+            }
+            0
         }
 
         _ => {
@@ -427,9 +1323,9 @@ pub fn handle_win32_call(regs: &SyscallRegs) -> i64 {
     }
 }
 
-pub fn format_exec_report(name: &str, res: &WinExecResult) -> String {
+pub fn format_reaped_report(res: &ReapedProc) -> String {
     format!(
-        "=== SUBSISTEMA WINDOWS PE64 (RING 3) ===\nExecutavel: {}  |  PID: {}  |  Exit: {}\nIAT Win32: {} funcoes  |  {} paginas liberadas\n----------------------------------------\n{}",
-        name, res.pid, res.exit_code, res.imports_resolved, res.pages_used, res.output
+        "=== SUBSISTEMA WINDOWS PE64 (RING 3 + VFS + CR3 ISOLADO) ===\nExecutavel: {}  |  PID: {}  |  Exit: {}\nIAT Win32: {} funcoes  |  {} paginas liberadas\n------------------------------------------------------------\n{}",
+        res.name, res.pid, res.exit_code, res.resolved_imports, res.pages_freed, res.output
     )
 }

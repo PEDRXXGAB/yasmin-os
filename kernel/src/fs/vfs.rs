@@ -1,0 +1,666 @@
+//! Virtual File System (VFS) do Yasmin OS v1.1:
+//! - Unifica caminhos estilo Unix (`/linux/ola.elf`, `/dev/null`) e Windows (`C:\WINDOWS\CALCWIN.EXE`)
+//! - Descritores de arquivo com contagem de referencia (`Arc<Mutex<OpenFile>>`) para `dup`/`dup2` e pipes
+//! - Leitura/escrita real persistente em SATA FAT32 com `lseek`, `mkdir`, `unlink`, `rmdir`, `stat` e `getdents64`
+//! - Pipes em memoria (`SYS_pipe` / `SYS_pipe2`) conectando processos Ring 3 concorrentes!
+
+use alloc::collections::VecDeque;
+use alloc::format;
+use alloc::string::{String, ToString};
+use alloc::sync::Arc;
+use alloc::vec::Vec;
+use spin::Mutex;
+
+use crate::fs::fat32::{self, DirEntry};
+
+// Constantes POSIX x86_64 para open() e lseek()
+pub const O_ACCMODE: u32 = 0o3;
+pub const O_RDONLY: u32 = 0o0;
+pub const O_WRONLY: u32 = 0o1;
+pub const O_RDWR: u32 = 0o2;
+pub const O_CREAT: u32 = 0o100;
+pub const O_EXCL: u32 = 0o200;
+pub const O_TRUNC: u32 = 0o1000;
+pub const O_APPEND: u32 = 0o2000;
+pub const O_DIRECTORY: u32 = 0o200000;
+
+pub const SEEK_SET: i32 = 0;
+pub const SEEK_CUR: i32 = 1;
+pub const SEEK_END: i32 = 2;
+
+// Codigos negativos errno Linux x86_64
+pub const ENOENT: i64 = -2;
+pub const EBADF: i64 = -9;
+pub const EAGAIN: i64 = -11;
+pub const EACCES: i64 = -13;
+pub const EFAULT: i64 = -14;
+pub const EEXIST: i64 = -17;
+pub const ENOTDIR: i64 = -20;
+pub const EISDIR: i64 = -21;
+pub const EINVAL: i64 = -22;
+pub const EMFILE: i64 = -24;
+pub const ENOSPC: i64 = -28;
+pub const ESPIPE: i64 = -29;
+pub const EPIPE: i64 = -32;
+pub const ENOTEMPTY: i64 = -39;
+
+pub const MAX_FDS: usize = 32;
+const MAX_VFS_FILE_SIZE: usize = 1024 * 1024; // 1 MB por arquivo em buffer VFS
+const PIPE_CAPACITY: usize = 16 * 1024;
+
+#[derive(Clone, Debug)]
+pub struct VfsStat {
+    pub is_dir: bool,
+    pub is_dev: bool,
+    pub size: u64,
+    pub ino: u64,
+}
+
+pub struct PipeState {
+    pub buf: VecDeque<u8>,
+    pub readers: usize,
+    pub writers: usize,
+}
+
+pub enum OpenFileKind {
+    ConsoleIn,
+    ConsoleOut,
+    DevNull,
+    DevZero,
+    Regular {
+        dir_cluster: u32,
+        filename: String,
+        data: Vec<u8>,
+        pos: usize,
+        readable: bool,
+        writable: bool,
+        append: bool,
+        dirty: bool,
+    },
+    Directory {
+        entries: Vec<DirEntry>,
+        pos: usize,
+    },
+    PipeRead(Arc<Mutex<PipeState>>),
+    PipeWrite(Arc<Mutex<PipeState>>),
+}
+
+pub struct OpenFile {
+    pub kind: OpenFileKind,
+}
+
+impl OpenFile {
+    pub fn flush(&mut self) -> Result<(), i64> {
+        if let OpenFileKind::Regular {
+            dir_cluster,
+            ref filename,
+            ref data,
+            dirty,
+            writable,
+            ..
+        } = self.kind
+        {
+            if dirty && writable {
+                fat32::save_file_exact(dir_cluster, filename, data).map_err(|_| ENOSPC)?;
+            }
+        }
+        if let OpenFileKind::Regular { ref mut dirty, .. } = self.kind {
+            *dirty = false;
+        }
+        Ok(())
+    }
+}
+
+impl Drop for OpenFile {
+    fn drop(&mut self) {
+        match &mut self.kind {
+            OpenFileKind::Regular {
+                dir_cluster,
+                filename,
+                data,
+                dirty,
+                writable,
+                ..
+            } => {
+                if *dirty && *writable {
+                    let _ = fat32::save_file_exact(*dir_cluster, filename, data);
+                    *dirty = false;
+                }
+            }
+            OpenFileKind::PipeRead(pipe) => {
+                let mut g = pipe.lock();
+                g.readers = g.readers.saturating_sub(1);
+            }
+            OpenFileKind::PipeWrite(pipe) => {
+                let mut g = pipe.lock();
+                g.writers = g.writers.saturating_sub(1);
+            }
+            _ => {}
+        }
+    }
+}
+
+pub type FileHandle = Arc<Mutex<OpenFile>>;
+
+pub enum ReadPoll {
+    Ready(usize),
+    WouldBlock,
+    ConsoleOutErr,
+}
+
+pub enum WritePoll {
+    Ready(usize),
+    ConsoleOut,
+    WouldBlock,
+    BrokenPipe,
+    NotWritable,
+}
+
+pub fn new_console_in() -> FileHandle {
+    Arc::new(Mutex::new(OpenFile { kind: OpenFileKind::ConsoleIn }))
+}
+
+pub fn new_console_out() -> FileHandle {
+    Arc::new(Mutex::new(OpenFile { kind: OpenFileKind::ConsoleOut }))
+}
+
+pub fn default_stdio_fds() -> [Option<FileHandle>; MAX_FDS] {
+    let mut table: [Option<FileHandle>; MAX_FDS] = [const { None }; MAX_FDS];
+    table[0] = Some(new_console_in());
+    table[1] = Some(new_console_out());
+    table[2] = Some(new_console_out());
+    table
+}
+
+/// Cria um pipe unidirecional `(leitor, escritor)` compartilhado entre processos!
+pub fn create_pipe() -> (FileHandle, FileHandle) {
+    let state = Arc::new(Mutex::new(PipeState {
+        buf: VecDeque::with_capacity(1024),
+        readers: 1,
+        writers: 1,
+    }));
+    let r = Arc::new(Mutex::new(OpenFile {
+        kind: OpenFileKind::PipeRead(Arc::clone(&state)),
+    }));
+    let w = Arc::new(Mutex::new(OpenFile {
+        kind: OpenFileKind::PipeWrite(state),
+    }));
+    (r, w)
+}
+
+/// Cria um pipe ja preenchido com bytes (util para injetar `stdin` a partir de `< arquivo`)!
+pub fn create_memory_input(bytes: &[u8]) -> FileHandle {
+    let mut q = VecDeque::with_capacity(bytes.len());
+    q.extend(bytes.iter().copied());
+    let state = Arc::new(Mutex::new(PipeState {
+        buf: q,
+        readers: 1,
+        writers: 0, // EOF imediato apos consumir todos os bytes!
+    }));
+    Arc::new(Mutex::new(OpenFile {
+        kind: OpenFileKind::PipeRead(state),
+    }))
+}
+
+/// Normaliza qualquer caminho Unix ou Windows (`C:\WINDOWS\..`, `./arq.txt`, `/linux/ola.elf`)
+/// para componentes canonicos a partir da raiz `/` (equivalente a `C:\`).
+pub fn normalize_components(cwd: &str, raw_path: &str) -> Vec<String> {
+    let p = raw_path.trim();
+    let (is_abs, rest) = if p.len() >= 2 && p.as_bytes()[1] == b':' {
+        let after = &p[2..];
+        (true, after)
+    } else if p.starts_with('/') || p.starts_with('\\') {
+        (true, p)
+    } else if p.eq_ignore_ascii_case("NUL") {
+        return alloc::vec![String::from("DEV"), String::from("NULL")];
+    } else {
+        (false, p)
+    };
+
+    let mut stack: Vec<String> = Vec::new();
+    if !is_abs {
+        let cwd_clean = if cwd.len() >= 2 && cwd.as_bytes()[1] == b':' {
+            &cwd[2..]
+        } else {
+            cwd
+        };
+        for seg in cwd_clean.split(|c| c == '/' || c == '\\') {
+            if !seg.is_empty() && seg != "." {
+                stack.push(seg.to_ascii_uppercase());
+            }
+        }
+    }
+
+    for seg in rest.split(|c| c == '/' || c == '\\') {
+        if seg.is_empty() || seg == "." {
+            continue;
+        }
+        if seg == ".." {
+            stack.pop();
+        } else {
+            stack.push(seg.to_ascii_uppercase());
+        }
+    }
+    stack
+}
+
+pub fn components_to_unix(comps: &[String]) -> String {
+    if comps.is_empty() {
+        String::from("/")
+    } else {
+        format!("/{}", comps.join("/"))
+    }
+}
+
+pub fn components_to_dos(comps: &[String]) -> String {
+    if comps.is_empty() {
+        String::from("C:\\")
+    } else {
+        format!("C:\\{}", comps.join("\\"))
+    }
+}
+
+enum VirtualDev {
+    Null,
+    Zero,
+    Console,
+}
+
+fn check_virtual_dev(comps: &[String]) -> Option<VirtualDev> {
+    if comps.len() == 2 && comps[0] == "DEV" {
+        match comps[1].as_str() {
+            "NULL" => return Some(VirtualDev::Null),
+            "ZERO" => return Some(VirtualDev::Zero),
+            "TTY" | "CONSOLE" | "STDOUT" => return Some(VirtualDev::Console),
+            _ => {}
+        }
+    }
+    None
+}
+
+/// Resolve o cluster do diretorio pai e o nome final do componente.
+fn resolve_parent_cluster(comps: &[String]) -> Result<(u32, Option<&str>), i64> {
+    if !fat32::is_mounted() {
+        return Err(ENOENT);
+    }
+    let mut cur = fat32::root_cluster();
+    if comps.is_empty() {
+        return Ok((cur, None));
+    }
+    for seg in &comps[..comps.len() - 1] {
+        let ent = fat32::find_entry(cur, seg).ok_or(ENOENT)?;
+        if !ent.is_dir {
+            return Err(ENOTDIR);
+        }
+        cur = ent.first_cluster;
+    }
+    Ok((cur, Some(comps[comps.len() - 1].as_str())))
+}
+
+pub fn stat(cwd: &str, raw_path: &str) -> Result<VfsStat, i64> {
+    let comps = normalize_components(cwd, raw_path);
+    if check_virtual_dev(&comps).is_some() {
+        return Ok(VfsStat {
+            is_dir: false,
+            is_dev: true,
+            size: 0,
+            ino: 9999,
+        });
+    }
+    if comps.len() == 1 && comps[0] == "DEV" {
+        return Ok(VfsStat {
+            is_dir: true,
+            is_dev: true,
+            size: 0,
+            ino: 9998,
+        });
+    }
+
+    let (parent, leaf) = resolve_parent_cluster(&comps)?;
+    match leaf {
+        None => Ok(VfsStat {
+            is_dir: true,
+            is_dev: false,
+            size: 4096,
+            ino: parent as u64,
+        }),
+        Some(name) => {
+            let ent = fat32::find_entry(parent, name).ok_or(ENOENT)?;
+            Ok(VfsStat {
+                is_dir: ent.is_dir,
+                is_dev: false,
+                size: if ent.is_dir { 4096 } else { ent.size as u64 },
+                ino: ent.first_cluster as u64,
+            })
+        }
+    }
+}
+
+pub fn chdir(cwd: &str, raw_path: &str) -> Result<String, i64> {
+    let comps = normalize_components(cwd, raw_path);
+    let st = stat("/", &components_to_unix(&comps))?;
+    if !st.is_dir {
+        return Err(ENOTDIR);
+    }
+    Ok(components_to_unix(&comps))
+}
+
+pub fn mkdir(cwd: &str, raw_path: &str) -> Result<(), i64> {
+    let comps = normalize_components(cwd, raw_path);
+    let (parent, Some(name)) = resolve_parent_cluster(&comps)? else {
+        return Err(EEXIST);
+    };
+    fat32::create_dir(parent, name).map(|_| ()).map_err(|e| match e {
+        "JA EXISTE" => EEXIST,
+        "DISCO FAT32 CHEIO" => ENOSPC,
+        _ => EINVAL,
+    })
+}
+
+pub fn unlink(cwd: &str, raw_path: &str) -> Result<(), i64> {
+    let comps = normalize_components(cwd, raw_path);
+    let (parent, Some(name)) = resolve_parent_cluster(&comps)? else {
+        return Err(EISDIR);
+    };
+    fat32::remove(parent, name, false).map_err(|e| match e {
+        "NAO ENCONTRADO" => ENOENT,
+        "E UMA PASTA" => EISDIR,
+        _ => EINVAL,
+    })
+}
+
+pub fn rmdir(cwd: &str, raw_path: &str) -> Result<(), i64> {
+    let comps = normalize_components(cwd, raw_path);
+    let (parent, Some(name)) = resolve_parent_cluster(&comps)? else {
+        return Err(EBADF);
+    };
+    fat32::remove(parent, name, true).map_err(|e| match e {
+        "NAO ENCONTRADO" => ENOENT,
+        "NAO E UMA PASTA" => ENOTDIR,
+        "PASTA NAO ESTA VAZIA" => ENOTEMPTY,
+        _ => EINVAL,
+    })
+}
+
+pub fn open(cwd: &str, raw_path: &str, flags: u32) -> Result<FileHandle, i64> {
+    let comps = normalize_components(cwd, raw_path);
+
+    if let Some(vdev) = check_virtual_dev(&comps) {
+        let kind = match vdev {
+            VirtualDev::Null => OpenFileKind::DevNull,
+            VirtualDev::Zero => OpenFileKind::DevZero,
+            VirtualDev::Console => OpenFileKind::ConsoleOut,
+        };
+        return Ok(Arc::new(Mutex::new(OpenFile { kind })));
+    }
+
+    if comps.len() == 1 && comps[0] == "DEV" {
+        let fake = alloc::vec![
+            DirEntry { name: String::from("NULL"), is_dir: false, size: 0, first_cluster: 9001 },
+            DirEntry { name: String::from("ZERO"), is_dir: false, size: 0, first_cluster: 9002 },
+            DirEntry { name: String::from("CONSOLE"), is_dir: false, size: 0, first_cluster: 9003 },
+        ];
+        return Ok(Arc::new(Mutex::new(OpenFile {
+            kind: OpenFileKind::Directory { entries: fake, pos: 0 },
+        })));
+    }
+
+    let acc = flags & O_ACCMODE;
+    let readable = acc == O_RDONLY || acc == O_RDWR;
+    let writable = acc == O_WRONLY || acc == O_RDWR;
+    let want_dir = (flags & O_DIRECTORY) != 0;
+
+    let (parent, leaf) = resolve_parent_cluster(&comps)?;
+    let Some(name) = leaf else {
+        // Raiz `/` (`C:\`)
+        if writable {
+            return Err(EISDIR);
+        }
+        let entries = fat32::list_dir(parent).ok_or(ENOENT)?;
+        return Ok(Arc::new(Mutex::new(OpenFile {
+            kind: OpenFileKind::Directory { entries, pos: 0 },
+        })));
+    };
+
+    match fat32::find_entry(parent, name) {
+        Some(ent) if ent.is_dir => {
+            if writable {
+                return Err(EISDIR);
+            }
+            let entries = fat32::list_dir(ent.first_cluster).ok_or(ENOENT)?;
+            Ok(Arc::new(Mutex::new(OpenFile {
+                kind: OpenFileKind::Directory { entries, pos: 0 },
+            })))
+        }
+        Some(ent) => {
+            if want_dir {
+                return Err(ENOTDIR);
+            }
+            if (flags & O_CREAT) != 0 && (flags & O_EXCL) != 0 {
+                return Err(EEXIST);
+            }
+            let truncate = writable && (flags & O_TRUNC) != 0;
+            let data = if truncate {
+                Vec::new()
+            } else {
+                fat32::read_file(&ent, MAX_VFS_FILE_SIZE).map_err(|_| EACCES)?
+            };
+            let append = (flags & O_APPEND) != 0;
+            let pos = if append { data.len() } else { 0 };
+            Ok(Arc::new(Mutex::new(OpenFile {
+                kind: OpenFileKind::Regular {
+                    dir_cluster: parent,
+                    filename: ent.name,
+                    data,
+                    pos,
+                    readable,
+                    writable,
+                    append,
+                    dirty: truncate,
+                },
+            })))
+        }
+        None => {
+            if want_dir || (flags & O_CREAT) == 0 || !writable {
+                return Err(ENOENT);
+            }
+            // Cria o arquivo imediatamente no FAT32 para garantir validade do nome 8.3 e espaco
+            let saved_name = fat32::save_file_exact(parent, name, &[]).map_err(|_| ENOSPC)?;
+            Ok(Arc::new(Mutex::new(OpenFile {
+                kind: OpenFileKind::Regular {
+                    dir_cluster: parent,
+                    filename: saved_name,
+                    data: Vec::new(),
+                    pos: 0,
+                    readable,
+                    writable: true,
+                    append: (flags & O_APPEND) != 0,
+                    dirty: false,
+                },
+            })))
+        }
+    }
+}
+
+pub fn poll_read(handle: &FileHandle, dst: &mut [u8]) -> ReadPoll {
+    let mut file = handle.lock();
+    match &mut file.kind {
+        OpenFileKind::ConsoleIn => ReadPoll::Ready(0), // Sem TTY interativo em Ring 3 ainda => EOF
+        OpenFileKind::ConsoleOut => ReadPoll::ConsoleOutErr,
+        OpenFileKind::DevNull => ReadPoll::Ready(0),
+        OpenFileKind::DevZero => {
+            dst.fill(0);
+            ReadPoll::Ready(dst.len())
+        }
+        OpenFileKind::Regular { data, pos, readable, .. } => {
+            if !*readable {
+                return ReadPoll::ConsoleOutErr;
+            }
+            if *pos >= data.len() || dst.is_empty() {
+                return ReadPoll::Ready(0);
+            }
+            let avail = (data.len() - *pos).min(dst.len());
+            dst[..avail].copy_from_slice(&data[*pos..*pos + avail]);
+            *pos += avail;
+            ReadPoll::Ready(avail)
+        }
+        OpenFileKind::Directory { .. } => ReadPoll::ConsoleOutErr,
+        OpenFileKind::PipeRead(pipe) => {
+            if dst.is_empty() {
+                return ReadPoll::Ready(0);
+            }
+            let mut p = pipe.lock();
+            if !p.buf.is_empty() {
+                let n = p.buf.len().min(dst.len());
+                for slot in &mut dst[..n] {
+                    *slot = p.buf.pop_front().unwrap_or(0);
+                }
+                ReadPoll::Ready(n)
+            } else if p.writers == 0 {
+                ReadPoll::Ready(0) // EOF!
+            } else {
+                ReadPoll::WouldBlock
+            }
+        }
+        OpenFileKind::PipeWrite(_) => ReadPoll::ConsoleOutErr,
+    }
+}
+
+pub fn poll_write(handle: &FileHandle, src: &[u8]) -> WritePoll {
+    let mut file = handle.lock();
+    match &mut file.kind {
+        OpenFileKind::ConsoleOut => WritePoll::ConsoleOut,
+        OpenFileKind::ConsoleIn => WritePoll::NotWritable,
+        OpenFileKind::DevNull | OpenFileKind::DevZero => WritePoll::Ready(src.len()),
+        OpenFileKind::Regular {
+            data,
+            pos,
+            writable,
+            append,
+            dirty,
+            ..
+        } => {
+            if !*writable {
+                return WritePoll::NotWritable;
+            }
+            if src.is_empty() {
+                return WritePoll::Ready(0);
+            }
+            if *append {
+                *pos = data.len();
+            }
+            let end = (*pos).saturating_add(src.len()).min(MAX_VFS_FILE_SIZE);
+            if end <= *pos {
+                return WritePoll::Ready(0);
+            }
+            let write_len = end - *pos;
+            if end > data.len() {
+                data.resize(end, 0);
+            }
+            data[*pos..end].copy_from_slice(&src[..write_len]);
+            *pos = end;
+            *dirty = true;
+            WritePoll::Ready(write_len)
+        }
+        OpenFileKind::Directory { .. } => WritePoll::NotWritable,
+        OpenFileKind::PipeWrite(pipe) => {
+            if src.is_empty() {
+                return WritePoll::Ready(0);
+            }
+            let mut p = pipe.lock();
+            if p.readers == 0 {
+                return WritePoll::BrokenPipe;
+            }
+            let space = PIPE_CAPACITY.saturating_sub(p.buf.len());
+            if space == 0 {
+                return WritePoll::WouldBlock;
+            }
+            let n = space.min(src.len());
+            p.buf.extend(src[..n].iter().copied());
+            WritePoll::Ready(n)
+        }
+        OpenFileKind::PipeRead(_) => WritePoll::NotWritable,
+    }
+}
+
+pub fn lseek(handle: &FileHandle, offset: i64, whence: i32) -> Result<u64, i64> {
+    let mut file = handle.lock();
+    match &mut file.kind {
+        OpenFileKind::Regular { data, pos, .. } => {
+            let base: i64 = match whence {
+                SEEK_SET => 0,
+                SEEK_CUR => *pos as i64,
+                SEEK_END => data.len() as i64,
+                _ => return Err(EINVAL),
+            };
+            let next = base.checked_add(offset).ok_or(EINVAL)?;
+            if next < 0 || (next as usize) > MAX_VFS_FILE_SIZE {
+                return Err(EINVAL);
+            }
+            *pos = next as usize;
+            Ok(*pos as u64)
+        }
+        OpenFileKind::PipeRead(_) | OpenFileKind::PipeWrite(_) | OpenFileKind::ConsoleIn | OpenFileKind::ConsoleOut => {
+            Err(ESPIPE)
+        }
+        _ => Ok(0),
+    }
+}
+
+pub fn fstat(handle: &FileHandle) -> VfsStat {
+    let file = handle.lock();
+    match &file.kind {
+        OpenFileKind::Regular { data, .. } => VfsStat {
+            is_dir: false,
+            is_dev: false,
+            size: data.len() as u64,
+            ino: 100,
+        },
+        OpenFileKind::Directory { entries, .. } => VfsStat {
+            is_dir: true,
+            is_dev: false,
+            size: (entries.len() * 32) as u64,
+            ino: 2,
+        },
+        _ => VfsStat {
+            is_dir: false,
+            is_dev: true,
+            size: 0,
+            ino: 1,
+        },
+    }
+}
+
+/// Serializa entradas de diretorio no formato `struct linux_dirent64` para `SYS_getdents64` (217):
+/// `[d_ino: u64, d_off: i64, d_reclen: u16, d_type: u8, d_name: cstr\0, padding 8-byte]`
+pub fn getdents64(handle: &FileHandle, max_len: usize) -> Result<Vec<u8>, i64> {
+    let mut file = handle.lock();
+    let OpenFileKind::Directory { entries, pos } = &mut file.kind else {
+        return Err(ENOTDIR);
+    };
+    let mut out = Vec::new();
+    while *pos < entries.len() {
+        let e = &entries[*pos];
+        let name_bytes = e.name.as_bytes();
+        let raw_len = 19 + name_bytes.len() + 1;
+        let reclen = (raw_len + 7) & !7;
+        if out.len() + reclen > max_len {
+            break;
+        }
+        let ino = (e.first_cluster as u64).max(2);
+        let next_off = (*pos + 1) as i64;
+        let dtype: u8 = if e.is_dir { 4 } else { 8 }; // DT_DIR=4, DT_REG=8
+
+        out.extend_from_slice(&ino.to_le_bytes());
+        out.extend_from_slice(&next_off.to_le_bytes());
+        out.extend_from_slice(&(reclen as u16).to_le_bytes());
+        out.push(dtype);
+        out.extend_from_slice(name_bytes);
+        out.push(0);
+        while out.len() % 8 != 0 {
+            out.push(0);
+        }
+        *pos += 1;
+    }
+    Ok(out)
+}

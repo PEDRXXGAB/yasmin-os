@@ -1,8 +1,8 @@
 use linked_list_allocator::LockedHeap;
 use crate::memory::pmm::{PAGE_SIZE, PMM};
 
-/// Heap enxuto de 512 KB (128 paginas) para manter o consumo total abaixo de 1 MB!
-pub const HEAP_SIZE: usize = 2 * 1024 * 1024;
+/// Heap de 8 MB para suportar multitarefa preemptiva e multiplas janelas Aero simultaneas
+pub const HEAP_SIZE: usize = 8 * 1024 * 1024;
 
 #[global_allocator]
 static ALLOCATOR: LockedHeap = LockedHeap::empty();

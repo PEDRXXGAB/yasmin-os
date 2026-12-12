@@ -1,0 +1,82 @@
+//! Acesso seguro a memoria de usuario (Ring 3) a partir das syscalls.
+//! Todo ponteiro vindo de um processo e validado contra a tabela CR3 ativa
+//! antes de ser lido/escrito, evitando #PF dentro do kernel.
+
+use alloc::string::String;
+use alloc::vec::Vec;
+
+use crate::memory::vmm;
+
+pub fn read_bytes(ptr: u64, len: usize) -> Option<Vec<u8>> {
+    if len == 0 {
+        return Some(Vec::new());
+    }
+    if !vmm::user_range_ok(ptr, len, false) {
+        return None;
+    }
+    let mut out = Vec::with_capacity(len);
+    unsafe {
+        out.extend_from_slice(core::slice::from_raw_parts(ptr as *const u8, len));
+    }
+    Some(out)
+}
+
+pub fn write_bytes(ptr: u64, data: &[u8]) -> bool {
+    if data.is_empty() {
+        return true;
+    }
+    if !vmm::user_range_ok(ptr, data.len(), true) {
+        return false;
+    }
+    unsafe {
+        core::ptr::copy_nonoverlapping(data.as_ptr(), ptr as *mut u8, data.len());
+    }
+    true
+}
+
+/// Le string C terminada em NUL (no maximo `max` bytes), validando pagina a pagina.
+pub fn read_cstr(ptr: u64, max: usize) -> Option<String> {
+    if ptr == 0 {
+        return None;
+    }
+    let mut bytes = Vec::new();
+    let mut checked_page = u64::MAX;
+    for i in 0..max as u64 {
+        let addr = ptr.checked_add(i)?;
+        let page = addr & !0xFFF;
+        if page != checked_page {
+            if !vmm::user_range_ok(addr, 1, false) {
+                return None;
+            }
+            checked_page = page;
+        }
+        let c = unsafe { (addr as *const u8).read() };
+        if c == 0 {
+            return Some(String::from_utf8_lossy(&bytes).into_owned());
+        }
+        bytes.push(c);
+    }
+    Some(String::from_utf8_lossy(&bytes).into_owned())
+}
+
+pub fn read_u64(ptr: u64) -> Option<u64> {
+    let b = read_bytes(ptr, 8)?;
+    Some(u64::from_le_bytes([b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7]]))
+}
+
+pub fn read_i32(ptr: u64) -> Option<i32> {
+    let b = read_bytes(ptr, 4)?;
+    Some(i32::from_le_bytes([b[0], b[1], b[2], b[3]]))
+}
+
+pub fn write_u32(ptr: u64, v: u32) -> bool {
+    write_bytes(ptr, &v.to_le_bytes())
+}
+
+pub fn write_u64(ptr: u64, v: u64) -> bool {
+    write_bytes(ptr, &v.to_le_bytes())
+}
+
+pub fn write_i32(ptr: u64, v: i32) -> bool {
+    write_bytes(ptr, &v.to_le_bytes())
+}

@@ -1,0 +1,1007 @@
+//! Pilha TCP/IP Nativa do Yasmin OS v1.5:
+//! Ethernet II + ARP + IPv4 + ICMP (ping) + UDP/DHCP + DNS + TCP Stream + TLS 1.3 HTTPS
+
+pub mod socket;
+
+use alloc::collections::VecDeque;
+use alloc::format;
+use alloc::string::{String, ToString};
+use alloc::vec;
+use alloc::vec::Vec;
+use embedded_io::{ErrorKind, ErrorType, Read, Write};
+use spin::Mutex;
+use x86_64::instructions::interrupts;
+
+use crate::arch::idt;
+use crate::drivers::{e1000, virtio_net};
+use crate::serial_println;
+
+fn nic_send_frame(frame: &[u8]) -> Result<(), &'static str> {
+    if e1000::mac_address().is_some() {
+        e1000::send_frame(frame)
+    } else if virtio_net::is_active() {
+        virtio_net::send_frame(frame)
+    } else {
+        Err("Nenhuma placa de rede ativa")
+    }
+}
+
+fn nic_recv_frame() -> Option<Vec<u8>> {
+    if e1000::mac_address().is_some() {
+        e1000::recv_frame()
+    } else if virtio_net::is_active() {
+        virtio_net::recv_frame()
+    } else {
+        None
+    }
+}
+
+const ETH_TYPE_ARP: u16 = 0x0806;
+const ETH_TYPE_IPV4: u16 = 0x0800;
+const IP_PROTO_ICMP: u8 = 1;
+const IP_PROTO_TCP: u8 = 6;
+const IP_PROTO_UDP: u8 = 17;
+
+#[derive(Clone)]
+pub struct NetStatus {
+    pub link_up: bool,
+    pub dhcp_ok: bool,
+    pub mac: [u8; 6],
+    pub ip: [u8; 4],
+    pub mask: [u8; 4],
+    pub gateway: [u8; 4],
+    pub dns: [u8; 4],
+    pub rx_packets: u64,
+    pub tx_packets: u64,
+}
+
+struct NetStack {
+    mac: [u8; 6],
+    ip: [u8; 4],
+    mask: [u8; 4],
+    gateway: [u8; 4],
+    dns: [u8; 4],
+    dhcp_ok: bool,
+    arp_cache: Vec<([u8; 4], [u8; 6])>,
+    rx_packets: u64,
+    tx_packets: u64,
+    next_ephemeral_port: u16,
+}
+
+static NET: Mutex<Option<NetStack>> = Mutex::new(None);
+
+fn be16(b: &[u8], off: usize) -> u16 {
+    u16::from_be_bytes([b[off], b[off + 1]])
+}
+
+fn be32(b: &[u8], off: usize) -> u32 {
+    u32::from_be_bytes([b[off], b[off + 1], b[off + 2], b[off + 3]])
+}
+
+fn checksum(data: &[u8]) -> u16 {
+    let mut sum: u32 = 0;
+    let mut i = 0;
+    while i + 1 < data.len() {
+        sum += u16::from_be_bytes([data[i], data[i + 1]]) as u32;
+        i += 2;
+    }
+    if i < data.len() {
+        sum += (data[i] as u32) << 8;
+    }
+    while (sum >> 16) != 0 {
+        sum = (sum & 0xFFFF) + (sum >> 16);
+    }
+    !(sum as u16)
+}
+
+fn transport_checksum(src_ip: [u8; 4], dst_ip: [u8; 4], proto: u8, payload: &[u8]) -> u16 {
+    let mut sum: u32 = 0;
+    for chunk in [src_ip, dst_ip] {
+        sum += u16::from_be_bytes([chunk[0], chunk[1]]) as u32;
+        sum += u16::from_be_bytes([chunk[2], chunk[3]]) as u32;
+    }
+    sum += proto as u32;
+    sum += payload.len() as u32;
+
+    let mut i = 0;
+    while i + 1 < payload.len() {
+        sum += u16::from_be_bytes([payload[i], payload[i + 1]]) as u32;
+        i += 2;
+    }
+    if i < payload.len() {
+        sum += (payload[i] as u32) << 8;
+    }
+    while (sum >> 16) != 0 {
+        sum = (sum & 0xFFFF) + (sum >> 16);
+    }
+    !(sum as u16)
+}
+
+pub fn format_ip(ip: [u8; 4]) -> String {
+    format!("{}.{}.{}.{}", ip[0], ip[1], ip[2], ip[3])
+}
+
+pub fn parse_ip(s: &str) -> Option<[u8; 4]> {
+    let mut out = [0u8; 4];
+    let mut idx = 0usize;
+    for part in s.trim().split('.') {
+        if idx >= 4 {
+            return None;
+        }
+        out[idx] = part.parse::<u8>().ok()?;
+        idx += 1;
+    }
+    if idx == 4 { Some(out) } else { None }
+}
+
+fn wait_ticks(ticks_to_wait: u64) {
+    let target = idt::ticks() + ticks_to_wait;
+    let was_en = interrupts::are_enabled();
+    interrupts::enable();
+    while idt::ticks() < target {
+        x86_64::instructions::hlt();
+    }
+    if !was_en {
+        interrupts::disable();
+    }
+}
+
+impl NetStack {
+    fn send_eth(&mut self, dst_mac: [u8; 6], eth_type: u16, payload: &[u8]) -> Result<(), &'static str> {
+        let mut frame = Vec::with_capacity((14 + payload.len()).max(60));
+        frame.extend_from_slice(&dst_mac);
+        frame.extend_from_slice(&self.mac);
+        frame.extend_from_slice(&eth_type.to_be_bytes());
+        frame.extend_from_slice(payload);
+        while frame.len() < 60 {
+            frame.push(0);
+        }
+        nic_send_frame(&frame)?;
+        self.tx_packets += 1;
+        Ok(())
+    }
+
+    fn send_arp_request(&mut self, target_ip: [u8; 4]) -> Result<(), &'static str> {
+        let mut pkt = [0u8; 28];
+        pkt[0..2].copy_from_slice(&1u16.to_be_bytes()); // HTYPE Ethernet
+        pkt[2..4].copy_from_slice(&ETH_TYPE_IPV4.to_be_bytes());
+        pkt[4] = 6;
+        pkt[5] = 4;
+        pkt[6..8].copy_from_slice(&1u16.to_be_bytes()); // Opcode Request
+        pkt[8..14].copy_from_slice(&self.mac);
+        pkt[14..18].copy_from_slice(&self.ip);
+        pkt[18..24].copy_from_slice(&[0; 6]);
+        pkt[24..28].copy_from_slice(&target_ip);
+        self.send_eth([0xFF; 6], ETH_TYPE_ARP, &pkt)
+    }
+
+    fn send_arp_reply(&mut self, dst_mac: [u8; 6], dst_ip: [u8; 4]) -> Result<(), &'static str> {
+        let mut pkt = [0u8; 28];
+        pkt[0..2].copy_from_slice(&1u16.to_be_bytes());
+        pkt[2..4].copy_from_slice(&ETH_TYPE_IPV4.to_be_bytes());
+        pkt[4] = 6;
+        pkt[5] = 4;
+        pkt[6..8].copy_from_slice(&2u16.to_be_bytes()); // Opcode Reply
+        pkt[8..14].copy_from_slice(&self.mac);
+        pkt[14..18].copy_from_slice(&self.ip);
+        pkt[18..24].copy_from_slice(&dst_mac);
+        pkt[24..28].copy_from_slice(&dst_ip);
+        self.send_eth(dst_mac, ETH_TYPE_ARP, &pkt)
+    }
+
+    fn update_arp(&mut self, ip: [u8; 4], mac: [u8; 6]) {
+        if ip == [0; 4] {
+            return;
+        }
+        if let Some(entry) = self.arp_cache.iter_mut().find(|(eip, _)| *eip == ip) {
+            entry.1 = mac;
+        } else {
+            if self.arp_cache.len() >= 32 {
+                self.arp_cache.remove(0);
+            }
+            self.arp_cache.push((ip, mac));
+        }
+    }
+
+    fn next_hop_ip(&self, dst_ip: [u8; 4]) -> [u8; 4] {
+        let same_subnet = (0..4).all(|i| (dst_ip[i] & self.mask[i]) == (self.ip[i] & self.mask[i]));
+        if same_subnet || self.gateway == [0; 4] {
+            dst_ip
+        } else {
+            self.gateway
+        }
+    }
+
+    fn handle_arp(&mut self, pkt: &[u8]) {
+        if pkt.len() < 28 {
+            return;
+        }
+        let op = be16(pkt, 6);
+        let mut src_mac = [0u8; 6];
+        let mut src_ip = [0u8; 4];
+        let mut dst_ip = [0u8; 4];
+        src_mac.copy_from_slice(&pkt[8..14]);
+        src_ip.copy_from_slice(&pkt[14..18]);
+        dst_ip.copy_from_slice(&pkt[24..28]);
+        self.update_arp(src_ip, src_mac);
+        if op == 1 && self.ip != [0; 4] && dst_ip == self.ip {
+            let _ = self.send_arp_reply(src_mac, src_ip);
+        }
+    }
+
+    fn build_ipv4(&mut self, dst_mac: [u8; 6], dst_ip: [u8; 4], proto: u8, payload: &[u8]) -> Result<(), &'static str> {
+        let total_len = (20 + payload.len()) as u16;
+        let mut pkt = Vec::with_capacity(total_len as usize);
+        pkt.push(0x45); // Version 4, IHL 5
+        pkt.push(0x00);
+        pkt.extend_from_slice(&total_len.to_be_bytes());
+        pkt.extend_from_slice(&0x1234u16.to_be_bytes());
+        pkt.extend_from_slice(&0x4000u16.to_be_bytes()); // Don't Fragment
+        pkt.push(64); // TTL
+        pkt.push(proto);
+        pkt.extend_from_slice(&[0, 0]); // Checksum placeholder
+        pkt.extend_from_slice(&self.ip);
+        pkt.extend_from_slice(&dst_ip);
+        let csum = checksum(&pkt[0..20]);
+        pkt[10..12].copy_from_slice(&csum.to_be_bytes());
+        pkt.extend_from_slice(payload);
+        self.send_eth(dst_mac, ETH_TYPE_IPV4, &pkt)
+    }
+
+    fn build_udp(
+        &mut self,
+        dst_mac: [u8; 6],
+        dst_ip: [u8; 4],
+        src_port: u16,
+        dst_port: u16,
+        data: &[u8],
+    ) -> Result<(), &'static str> {
+        let udp_len = (8 + data.len()) as u16;
+        let mut udp = Vec::with_capacity(udp_len as usize);
+        udp.extend_from_slice(&src_port.to_be_bytes());
+        udp.extend_from_slice(&dst_port.to_be_bytes());
+        udp.extend_from_slice(&udp_len.to_be_bytes());
+        udp.extend_from_slice(&[0, 0]);
+        udp.extend_from_slice(data);
+        let csum = transport_checksum(self.ip, dst_ip, IP_PROTO_UDP, &udp);
+        let final_csum = if csum == 0 { 0xFFFF } else { csum };
+        udp[6..8].copy_from_slice(&final_csum.to_be_bytes());
+        self.build_ipv4(dst_mac, dst_ip, IP_PROTO_UDP, &udp)
+    }
+
+    fn resolve_mac(&mut self, target_ip: [u8; 4]) -> Option<[u8; 6]> {
+        if let Some((_, mac)) = self.arp_cache.iter().find(|(ip, _)| *ip == target_ip) {
+            return Some(*mac);
+        }
+        for _ in 0..3 {
+            let _ = self.send_arp_request(target_ip);
+            let deadline = idt::ticks() + 30;
+            while idt::ticks() < deadline {
+                while let Some(frame) = nic_recv_frame() {
+                    self.rx_packets += 1;
+                    if frame.len() >= 14 && be16(&frame, 12) == ETH_TYPE_ARP {
+                        self.handle_arp(&frame[14..]);
+                    }
+                }
+                if let Some((_, mac)) = self.arp_cache.iter().find(|(ip, _)| *ip == target_ip) {
+                    return Some(*mac);
+                }
+                wait_ticks(1);
+            }
+        }
+        None
+    }
+
+    /// Drena frames recebidos e responde ARP / ICMP Echo Request automaticamente
+    fn poll_rx_once(&mut self) -> Option<Vec<u8>> {
+        let frame = nic_recv_frame()?;
+        self.rx_packets += 1;
+        if frame.len() < 14 {
+            return None;
+        }
+        let etype = be16(&frame, 12);
+        if etype == ETH_TYPE_ARP {
+            self.handle_arp(&frame[14..]);
+            return None;
+        }
+        if etype == ETH_TYPE_IPV4 && frame.len() >= 34 {
+            let ip = &frame[14..];
+            let ihl = ((ip[0] & 0x0F) as usize) * 4;
+            if ip.len() >= ihl && ip[9] == IP_PROTO_ICMP {
+                let icmp = &ip[ihl..];
+                if icmp.len() >= 8 && icmp[0] == 8 && self.ip != [0; 4] && ip[16..20] == self.ip {
+                    // Responde a ping recebido de fora!
+                    let mut src_mac = [0u8; 6];
+                    src_mac.copy_from_slice(&frame[6..12]);
+                    let mut src_ip = [0u8; 4];
+                    src_ip.copy_from_slice(&ip[12..16]);
+                    let mut reply = icmp.to_vec();
+                    reply[0] = 0; // Echo Reply
+                    reply[2] = 0;
+                    reply[3] = 0;
+                    let c = checksum(&reply);
+                    reply[2..4].copy_from_slice(&c.to_be_bytes());
+                    let _ = self.build_ipv4(src_mac, src_ip, IP_PROTO_ICMP, &reply);
+                }
+            }
+        }
+        Some(frame)
+    }
+
+    fn alloc_port(&mut self) -> u16 {
+        let p = self.next_ephemeral_port;
+        self.next_ephemeral_port = if p >= 60000 { 49152 } else { p + 1 };
+        p
+    }
+}
+
+pub fn init() {
+    let mac = if e1000::init() {
+        let Some(m) = e1000::mac_address() else { return; };
+        m
+    } else if virtio_net::init() {
+        let Some(m) = virtio_net::mac_address() else { return; };
+        m
+    } else {
+        return;
+    };
+    *NET.lock() = Some(NetStack {
+        mac,
+        ip: [0; 4],
+        mask: [255, 255, 255, 0],
+        gateway: [0; 4],
+        dns: [8, 8, 8, 8],
+        dhcp_ok: false,
+        arp_cache: Vec::new(),
+        rx_packets: 0,
+        tx_packets: 0,
+        next_ephemeral_port: 49152,
+    });
+    // Tenta obter IP automaticamente via DHCP na inicializacao (rapido: <= 1.2s)
+    match dhcp_discover() {
+        Ok(st) => {
+            serial_println!(
+                "[DHCP] IP={} | Mask={} | GW={} | DNS={}",
+                format_ip(st.ip), format_ip(st.mask), format_ip(st.gateway), format_ip(st.dns)
+            );
+        }
+        Err(e) => {
+            serial_println!("[DHCP] Sem resposta automatica ({}); use 'dhcp' no Prompt.", e);
+        }
+    }
+}
+
+pub fn is_available() -> bool {
+    NET.lock().is_some()
+}
+
+pub fn status() -> Option<NetStatus> {
+    let g = NET.lock();
+    let s = g.as_ref()?;
+    Some(NetStatus {
+        link_up: e1000::is_link_up(),
+        dhcp_ok: s.dhcp_ok,
+        mac: s.mac,
+        ip: s.ip,
+        mask: s.mask,
+        gateway: s.gateway,
+        dns: s.dns,
+        rx_packets: s.rx_packets,
+        tx_packets: s.tx_packets,
+    })
+}
+
+pub fn poll_background() {
+    if let Some(mut g) = NET.try_lock() {
+        if let Some(ref mut net) = *g {
+            for _ in 0..8 {
+                if net.poll_rx_once().is_none() && e1000::recv_frame().is_none() {
+                    break;
+                }
+            }
+        }
+    }
+}
+
+fn build_dhcp_packet(mac: [u8; 6], xid: u32, msg_type: u8, offered_ip: Option<[u8; 4]>, server_ip: Option<[u8; 4]>) -> Vec<u8> {
+    let mut p = vec![0u8; 240];
+    p[0] = 1; // BOOTREQUEST
+    p[1] = 1; // Ethernet
+    p[2] = 6;
+    p[4..8].copy_from_slice(&xid.to_be_bytes());
+    p[10..12].copy_from_slice(&0x8000u16.to_be_bytes()); // Broadcast flag
+    p[28..34].copy_from_slice(&mac);
+    p[236..240].copy_from_slice(&[99, 130, 83, 99]); // Magic cookie
+
+    // Option 53: DHCP Message Type
+    p.extend_from_slice(&[53, 1, msg_type]);
+    if let Some(req_ip) = offered_ip {
+        p.extend_from_slice(&[50, 4]);
+        p.extend_from_slice(&req_ip);
+    }
+    if let Some(srv) = server_ip {
+        p.extend_from_slice(&[54, 4]);
+        p.extend_from_slice(&srv);
+    }
+    // Option 55: Parameter Request List (Subnet, Router, DNS)
+    p.extend_from_slice(&[55, 3, 1, 3, 6]);
+    p.push(255); // End
+    p
+}
+
+fn parse_dhcp_options(opts: &[u8]) -> (u8, [u8; 4], [u8; 4], [u8; 4], [u8; 4]) {
+    let mut msg_type = 0u8;
+    let mut mask = [255, 255, 255, 0];
+    let mut gw = [0u8; 4];
+    let mut dns = [8, 8, 8, 8];
+    let mut server_id = [0u8; 4];
+    let mut i = 0;
+    while i < opts.len() {
+        let code = opts[i];
+        if code == 255 { break; }
+        if code == 0 { i += 1; continue; }
+        if i + 1 >= opts.len() { break; }
+        let len = opts[i + 1] as usize;
+        if i + 2 + len > opts.len() { break; }
+        let val = &opts[i + 2..i + 2 + len];
+        match code {
+            53 if len >= 1 => msg_type = val[0],
+            1 if len >= 4 => mask.copy_from_slice(&val[0..4]),
+            3 if len >= 4 => gw.copy_from_slice(&val[0..4]),
+            6 if len >= 4 => dns.copy_from_slice(&val[0..4]),
+            54 if len >= 4 => server_id.copy_from_slice(&val[0..4]),
+            _ => {}
+        }
+        i += 2 + len;
+    }
+    (msg_type, mask, gw, dns, server_id)
+}
+
+pub fn dhcp_discover() -> Result<NetStatus, &'static str> {
+    let mut guard = NET.lock();
+    let net = guard.as_mut().ok_or("PLACA DE REDE NAO INICIALIZADA")?;
+    let xid = 0x5941_534Du32 ^ (idt::ticks() as u32);
+    net.ip = [0; 4];
+
+    // 1. Envia DHCP DISCOVER
+    let discover = build_dhcp_packet(net.mac, xid, 1, None, None);
+    net.build_udp([0xFF; 6], [255, 255, 255, 255], 68, 67, &discover)?;
+
+    let mut offered_ip = None;
+    let mut srv_ip = None;
+
+    let deadline = idt::ticks() + 120; // 1.2s
+    while idt::ticks() < deadline {
+        while let Some(frame) = net.poll_rx_once() {
+            if frame.len() < 14 + 20 + 8 + 240 || be16(&frame, 12) != ETH_TYPE_IPV4 {
+                continue;
+            }
+            let ip = &frame[14..];
+            let ihl = ((ip[0] & 0x0F) as usize) * 4;
+            if ip.len() < ihl + 8 + 240 || ip[9] != IP_PROTO_UDP {
+                continue;
+            }
+            let udp = &ip[ihl..];
+            if be16(udp, 0) != 67 || be16(udp, 2) != 68 {
+                continue;
+            }
+            let bootp = &udp[8..];
+            if bootp[0] != 2 || be32(bootp, 4) != xid || bootp[236..240] != [99, 130, 83, 99] {
+                continue;
+            }
+            let yiaddr = [bootp[16], bootp[17], bootp[18], bootp[19]];
+            let (mtype, _m, _g, _d, sid) = parse_dhcp_options(&bootp[240..]);
+            if mtype == 2 {
+                // DHCPOFFER
+                offered_ip = Some(yiaddr);
+                srv_ip = Some(if sid == [0; 4] { [ip[12], ip[13], ip[14], ip[15]] } else { sid });
+                break;
+            }
+        }
+        if offered_ip.is_some() { break; }
+        wait_ticks(1);
+    }
+
+    let yiaddr = offered_ip.ok_or("TIMEOUT NO DHCP OFFER")?;
+    let sid = srv_ip.unwrap_or([0; 4]);
+
+    // 2. Envia DHCP REQUEST
+    let req = build_dhcp_packet(net.mac, xid, 3, Some(yiaddr), Some(sid));
+    net.build_udp([0xFF; 6], [255, 255, 255, 255], 68, 67, &req)?;
+
+    let deadline2 = idt::ticks() + 120;
+    while idt::ticks() < deadline2 {
+        while let Some(frame) = net.poll_rx_once() {
+            if frame.len() < 14 + 20 + 8 + 240 || be16(&frame, 12) != ETH_TYPE_IPV4 {
+                continue;
+            }
+            let ip = &frame[14..];
+            let ihl = ((ip[0] & 0x0F) as usize) * 4;
+            if ip.len() < ihl + 8 + 240 || ip[9] != IP_PROTO_UDP {
+                continue;
+            }
+            let udp = &ip[ihl..];
+            if be16(udp, 0) != 67 || be16(udp, 2) != 68 {
+                continue;
+            }
+            let bootp = &udp[8..];
+            if bootp[0] != 2 || be32(bootp, 4) != xid {
+                continue;
+            }
+            let (mtype, mask, gw, dns, _) = parse_dhcp_options(&bootp[240..]);
+            if mtype == 5 {
+                // DHCPACK
+                net.ip = [bootp[16], bootp[17], bootp[18], bootp[19]];
+                net.mask = mask;
+                net.gateway = gw;
+                net.dns = dns;
+                net.dhcp_ok = true;
+                let mut src_mac = [0u8; 6];
+                src_mac.copy_from_slice(&frame[6..12]);
+                if gw != [0; 4] {
+                    net.update_arp(gw, src_mac);
+                }
+                return Ok(NetStatus {
+                    link_up: e1000::is_link_up(),
+                    dhcp_ok: true,
+                    mac: net.mac,
+                    ip: net.ip,
+                    mask: net.mask,
+                    gateway: net.gateway,
+                    dns: net.dns,
+                    rx_packets: net.rx_packets,
+                    tx_packets: net.tx_packets,
+                });
+            }
+        }
+        wait_ticks(1);
+    }
+    Err("TIMEOUT NO DHCP ACK")
+}
+
+pub fn resolve_dns(host: &str) -> Result<[u8; 4], &'static str> {
+    if let Some(ip) = parse_ip(host) {
+        return Ok(ip);
+    }
+    let mut guard = NET.lock();
+    let net = guard.as_mut().ok_or("REDE INDISPONIVEL")?;
+    let dns_ip = if net.dns == [0; 4] { [10, 0, 2, 3] } else { net.dns };
+    let hop = net.next_hop_ip(dns_ip);
+    let dst_mac = net.resolve_mac(hop).ok_or("FALHA ARP PARA DNS")?;
+    let src_port = net.alloc_port();
+    let txid = 0x5953u16;
+
+    let mut q = Vec::with_capacity(64);
+    q.extend_from_slice(&txid.to_be_bytes());
+    q.extend_from_slice(&0x0100u16.to_be_bytes()); // RD=1
+    q.extend_from_slice(&1u16.to_be_bytes()); // QDCOUNT=1
+    q.extend_from_slice(&[0; 6]);
+    for label in host.trim().split('.') {
+        if label.is_empty() { continue; }
+        q.push(label.len() as u8);
+        q.extend_from_slice(label.as_bytes());
+    }
+    q.push(0);
+    q.extend_from_slice(&1u16.to_be_bytes()); // QTYPE=A
+    q.extend_from_slice(&1u16.to_be_bytes()); // QCLASS=IN
+
+    net.build_udp(dst_mac, dns_ip, src_port, 53, &q)?;
+
+    let deadline = idt::ticks() + 200;
+    while idt::ticks() < deadline {
+        while let Some(frame) = net.poll_rx_once() {
+            if frame.len() < 14 + 20 + 8 + 12 || be16(&frame, 12) != ETH_TYPE_IPV4 { continue; }
+            let ip = &frame[14..];
+            let ihl = ((ip[0] & 0x0F) as usize) * 4;
+            if ip.len() < ihl + 8 + 12 || ip[9] != IP_PROTO_UDP { continue; }
+            let udp = &ip[ihl..];
+            if be16(udp, 0) != 53 || be16(udp, 2) != src_port { continue; }
+            let dns = &udp[8..];
+            if dns.len() < 12 || be16(dns, 0) != txid { continue; }
+            let ancount = be16(dns, 6);
+            if ancount == 0 { return Err("DOMINIO NAO ENCONTRADO (DNS)"); }
+            // Pula secao de perguntas
+            let mut off = 12usize;
+            while off < dns.len() && dns[off] != 0 {
+                if (dns[off] & 0xC0) == 0xC0 { off += 2; break; }
+                off += 1 + dns[off] as usize;
+            }
+            if off < dns.len() && dns[off] == 0 { off += 1; }
+            off += 4; // QTYPE + QCLASS
+            for _ in 0..ancount {
+                if off + 12 > dns.len() { break; }
+                if (dns[off] & 0xC0) == 0xC0 {
+                    off += 2;
+                } else {
+                    while off < dns.len() && dns[off] != 0 { off += 1 + dns[off] as usize; }
+                    off += 1;
+                }
+                if off + 10 > dns.len() { break; }
+                let rtype = be16(dns, off);
+                let rdlen = be16(dns, off + 8) as usize;
+                off += 10;
+                if rtype == 1 && rdlen == 4 && off + 4 <= dns.len() {
+                    return Ok([dns[off], dns[off + 1], dns[off + 2], dns[off + 3]]);
+                }
+                off += rdlen;
+            }
+        }
+        wait_ticks(1);
+    }
+    Err("TIMEOUT DNS")
+}
+
+/// Envia `count` pacotes ICMP Echo Request e retorna `(target_ip, respostas, rtts_ms)`.
+pub fn ping(host_or_ip: &str, count: usize) -> Result<([u8; 4], Vec<Option<u64>>), &'static str> {
+    let dst_ip = resolve_dns(host_or_ip)?;
+    let mut guard = NET.lock();
+    let net = guard.as_mut().ok_or("REDE INDISPONIVEL")?;
+    if net.ip == [0; 4] {
+        return Err("SEM IP CONFIGURADO (RODE 'dhcp' ANTES)");
+    }
+    let hop = net.next_hop_ip(dst_ip);
+    let dst_mac = net.resolve_mac(hop).ok_or("FALHA ARP PARA DESTINO/GATEWAY")?;
+
+    let mut rtts = Vec::with_capacity(count);
+    for seq in 1..=count {
+        let mut icmp = [0u8; 32];
+        icmp[0] = 8; // Echo Request
+        icmp[4..6].copy_from_slice(&0x594Fu16.to_be_bytes());
+        icmp[6..8].copy_from_slice(&(seq as u16).to_be_bytes());
+        for i in 8..32 {
+            icmp[i] = b'Y';
+        }
+        let csum = checksum(&icmp);
+        icmp[2..4].copy_from_slice(&csum.to_be_bytes());
+
+        let t0 = idt::ticks();
+        net.build_ipv4(dst_mac, dst_ip, IP_PROTO_ICMP, &icmp)?;
+
+        let mut got_ms = None;
+        let deadline = t0 + 100; // 1s por ping
+        while idt::ticks() < deadline {
+            while let Some(frame) = net.poll_rx_once() {
+                if frame.len() < 14 + 20 + 8 || be16(&frame, 12) != ETH_TYPE_IPV4 { continue; }
+                let ip = &frame[14..];
+                let ihl = ((ip[0] & 0x0F) as usize) * 4;
+                if ip.len() < ihl + 8 || ip[9] != IP_PROTO_ICMP { continue; }
+                if ip[12..16] != dst_ip { continue; }
+                let r = &ip[ihl..];
+                if r[0] == 0 && be16(r, 4) == 0x594F && be16(r, 6) == seq as u16 {
+                    let ms = (idt::ticks().saturating_sub(t0)) * 10;
+                    got_ms = Some(ms.max(1));
+                    break;
+                }
+            }
+            if got_ms.is_some() { break; }
+            wait_ticks(1);
+        }
+        rtts.push(got_ms);
+    }
+    Ok((dst_ip, rtts))
+}
+
+fn build_tcp_segment(
+    src_ip: [u8; 4],
+    dst_ip: [u8; 4],
+    src_port: u16,
+    dst_port: u16,
+    seq: u32,
+    ack: u32,
+    flags: u8,
+    payload: &[u8],
+) -> Vec<u8> {
+    let mut seg = Vec::with_capacity(20 + payload.len());
+    seg.extend_from_slice(&src_port.to_be_bytes());
+    seg.extend_from_slice(&dst_port.to_be_bytes());
+    seg.extend_from_slice(&seq.to_be_bytes());
+    seg.extend_from_slice(&ack.to_be_bytes());
+    seg.push(0x50); // Data offset = 5 (20 bytes)
+    seg.push(flags);
+    seg.extend_from_slice(&8192u16.to_be_bytes()); // Window
+    seg.extend_from_slice(&[0, 0]); // Checksum
+    seg.extend_from_slice(&[0, 0]); // Urgent
+    seg.extend_from_slice(payload);
+    let csum = transport_checksum(src_ip, dst_ip, IP_PROTO_TCP, &seg);
+    seg[16..18].copy_from_slice(&csum.to_be_bytes());
+    seg
+}
+
+/// Realiza uma requisicao TCP HTTP/1.0 GET real e retorna a resposta textual!
+pub fn http_get(host_or_ip: &str, port: u16, path: &str) -> Result<String, &'static str> {
+    let dst_ip = resolve_dns(host_or_ip)?;
+    let mut guard = NET.lock();
+    let net = guard.as_mut().ok_or("REDE INDISPONIVEL")?;
+    if net.ip == [0; 4] {
+        return Err("SEM IP CONFIGURADO (RODE 'dhcp' ANTES)");
+    }
+    let hop = net.next_hop_ip(dst_ip);
+    let dst_mac = net.resolve_mac(hop).ok_or("FALHA ARP PARA SERVIDOR/GATEWAY")?;
+    let src_port = net.alloc_port();
+    let mut my_seq = 0x1020_3000u32 ^ (idt::ticks() as u32);
+
+    // 1. TCP SYN
+    let syn = build_tcp_segment(net.ip, dst_ip, src_port, port, my_seq, 0, 0x02, &[]);
+    net.build_ipv4(dst_mac, dst_ip, IP_PROTO_TCP, &syn)?;
+    my_seq = my_seq.wrapping_add(1);
+
+    let mut srv_ack = None;
+    let deadline_syn = idt::ticks() + 200;
+    while idt::ticks() < deadline_syn {
+        while let Some(frame) = net.poll_rx_once() {
+            if frame.len() < 14 + 20 + 20 || be16(&frame, 12) != ETH_TYPE_IPV4 { continue; }
+            let ip = &frame[14..];
+            let ihl = ((ip[0] & 0x0F) as usize) * 4;
+            if ip.len() < ihl + 20 || ip[9] != IP_PROTO_TCP || ip[12..16] != dst_ip { continue; }
+            let tcp = &ip[ihl..];
+            if be16(tcp, 0) != port || be16(tcp, 2) != src_port { continue; }
+            let flags = tcp[13];
+            if (flags & 0x12) == 0x12 {
+                // SYN-ACK
+                srv_ack = Some(be32(tcp, 4).wrapping_add(1));
+                break;
+            }
+            if (flags & 0x04) != 0 {
+                return Err("CONEXAO RECUSADA (TCP RST)");
+            }
+        }
+        if srv_ack.is_some() { break; }
+        wait_ticks(1);
+    }
+
+    let mut peer_seq = srv_ack.ok_or("TIMEOUT NO TCP SYN-ACK")?;
+
+    // 2. TCP ACK + HTTP/1.0 GET
+    let clean_path = if path.starts_with('/') { path.to_string() } else { format!("/{}", path) };
+    let req_str = format!(
+        "GET {} HTTP/1.0\r\nHost: {}\r\nUser-Agent: YasminOS/1.3\r\nConnection: close\r\n\r\n",
+        clean_path, host_or_ip
+    );
+    let req_bytes = req_str.as_bytes();
+    let get_seg = build_tcp_segment(net.ip, dst_ip, src_port, port, my_seq, peer_seq, 0x18, req_bytes);
+    net.build_ipv4(dst_mac, dst_ip, IP_PROTO_TCP, &get_seg)?;
+    my_seq = my_seq.wrapping_add(req_bytes.len() as u32);
+
+    // 3. Recebe resposta HTTP ate FIN/RST ou timeout
+    let mut body = Vec::new();
+    let deadline_data = idt::ticks() + 250;
+    while idt::ticks() < deadline_data {
+        let mut got_fin = false;
+        while let Some(frame) = net.poll_rx_once() {
+            if frame.len() < 14 + 20 + 20 || be16(&frame, 12) != ETH_TYPE_IPV4 { continue; }
+            let ip = &frame[14..];
+            let ihl = ((ip[0] & 0x0F) as usize) * 4;
+            let total_ip = be16(ip, 2) as usize;
+            if ip.len() < total_ip || total_ip < ihl + 20 || ip[9] != IP_PROTO_TCP || ip[12..16] != dst_ip {
+                continue;
+            }
+            let tcp = &ip[ihl..total_ip];
+            if be16(tcp, 0) != port || be16(tcp, 2) != src_port { continue; }
+            let doff = ((tcp[12] >> 4) as usize) * 4;
+            if tcp.len() < doff { continue; }
+            let seg_seq = be32(tcp, 4);
+            let flags = tcp[13];
+            let payload = &tcp[doff..];
+            if !payload.is_empty() && seg_seq == peer_seq {
+                if body.len() < 16384 {
+                    let take = payload.len().min(16384 - body.len());
+                    body.extend_from_slice(&payload[..take]);
+                }
+                peer_seq = peer_seq.wrapping_add(payload.len() as u32);
+                let ack_seg = build_tcp_segment(net.ip, dst_ip, src_port, port, my_seq, peer_seq, 0x10, &[]);
+                let _ = net.build_ipv4(dst_mac, dst_ip, IP_PROTO_TCP, &ack_seg);
+            }
+            if (flags & 0x01) != 0 {
+                // FIN
+                peer_seq = peer_seq.wrapping_add(1);
+                let fin_ack = build_tcp_segment(net.ip, dst_ip, src_port, port, my_seq, peer_seq, 0x11, &[]);
+                let _ = net.build_ipv4(dst_mac, dst_ip, IP_PROTO_TCP, &fin_ack);
+                got_fin = true;
+                break;
+            }
+            if (flags & 0x04) != 0 {
+                got_fin = true;
+                break;
+            }
+        }
+        if got_fin { break; }
+        wait_ticks(1);
+    }
+
+    if body.is_empty() {
+        Err("SERVIDOR NAO ENVIOU DADOS HTTP")
+    } else {
+        Ok(String::from_utf8_lossy(&body).into_owned())
+    }
+}
+
+#[derive(Debug)]
+pub struct NetIoErr;
+
+impl core::fmt::Display for NetIoErr {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.write_str("NetIoErr")
+    }
+}
+
+impl core::error::Error for NetIoErr {}
+
+impl embedded_io::Error for NetIoErr {
+    fn kind(&self) -> ErrorKind {
+        ErrorKind::Other
+    }
+}
+
+/// Fluxo TCP persistente compatível com `embedded_io::{Read, Write}` (usado por `embedded-tls` e Sockets Ring 3!)
+pub struct TcpStream {
+    dst_ip: [u8; 4],
+    dst_mac: [u8; 6],
+    src_port: u16,
+    dst_port: u16,
+    my_seq: u32,
+    peer_seq: u32,
+    rx_buf: VecDeque<u8>,
+    closed: bool,
+}
+
+impl ErrorType for TcpStream {
+    type Error = NetIoErr;
+}
+
+impl TcpStream {
+    pub fn connect(dst_ip: [u8; 4], dst_port: u16) -> Result<Self, &'static str> {
+        let mut guard = NET.lock();
+        let net = guard.as_mut().ok_or("REDE INDISPONIVEL")?;
+        if net.ip == [0; 4] {
+            return Err("SEM IP CONFIGURADO");
+        }
+        let hop = net.next_hop_ip(dst_ip);
+        let dst_mac = net.resolve_mac(hop).ok_or("FALHA ARP PARA DESTINO")?;
+        let src_port = net.alloc_port();
+        let mut my_seq = 0x2040_6000u32 ^ (idt::ticks() as u32);
+
+        let syn = build_tcp_segment(net.ip, dst_ip, src_port, dst_port, my_seq, 0, 0x02, &[]);
+        net.build_ipv4(dst_mac, dst_ip, IP_PROTO_TCP, &syn)?;
+        my_seq = my_seq.wrapping_add(1);
+
+        let mut srv_ack = None;
+        let deadline = idt::ticks() + 200;
+        while idt::ticks() < deadline {
+            while let Some(frame) = net.poll_rx_once() {
+                if frame.len() < 14 + 20 + 20 || be16(&frame, 12) != ETH_TYPE_IPV4 { continue; }
+                let ip = &frame[14..];
+                let ihl = ((ip[0] & 0x0F) as usize) * 4;
+                if ip.len() < ihl + 20 || ip[9] != IP_PROTO_TCP || ip[12..16] != dst_ip { continue; }
+                let tcp = &ip[ihl..];
+                if be16(tcp, 0) != dst_port || be16(tcp, 2) != src_port { continue; }
+                let flags = tcp[13];
+                if (flags & 0x12) == 0x12 {
+                    srv_ack = Some(be32(tcp, 4).wrapping_add(1));
+                    break;
+                }
+                if (flags & 0x04) != 0 {
+                    return Err("CONEXAO RECUSADA (TCP RST)");
+                }
+            }
+            if srv_ack.is_some() { break; }
+            wait_ticks(1);
+        }
+
+        let peer_seq = srv_ack.ok_or("TIMEOUT NO HANDSHAKE TCP")?;
+        let ack_seg = build_tcp_segment(net.ip, dst_ip, src_port, dst_port, my_seq, peer_seq, 0x10, &[]);
+        net.build_ipv4(dst_mac, dst_ip, IP_PROTO_TCP, &ack_seg)?;
+
+        Ok(Self {
+            dst_ip,
+            dst_mac,
+            src_port,
+            dst_port,
+            my_seq,
+            peer_seq,
+            rx_buf: VecDeque::with_capacity(4096),
+            closed: false,
+        })
+    }
+
+    fn pump_rx(&mut self, wait_limit_ticks: u64) {
+        let mut guard = NET.lock();
+        let Some(net) = guard.as_mut() else { return; };
+        let deadline = idt::ticks() + wait_limit_ticks;
+        loop {
+            while let Some(frame) = net.poll_rx_once() {
+                if frame.len() < 14 + 20 + 20 || be16(&frame, 12) != ETH_TYPE_IPV4 { continue; }
+                let ip = &frame[14..];
+                let ihl = ((ip[0] & 0x0F) as usize) * 4;
+                let total_ip = be16(ip, 2) as usize;
+                if ip.len() < total_ip || total_ip < ihl + 20 || ip[9] != IP_PROTO_TCP || ip[12..16] != self.dst_ip {
+                    continue;
+                }
+                let tcp = &ip[ihl..total_ip];
+                if be16(tcp, 0) != self.dst_port || be16(tcp, 2) != self.src_port { continue; }
+                let doff = ((tcp[12] >> 4) as usize) * 4;
+                if tcp.len() < doff { continue; }
+                let seg_seq = be32(tcp, 4);
+                let flags = tcp[13];
+                let payload = &tcp[doff..];
+                if !payload.is_empty() && seg_seq == self.peer_seq {
+                    self.rx_buf.extend(payload.iter().copied());
+                    self.peer_seq = self.peer_seq.wrapping_add(payload.len() as u32);
+                    let ack_seg = build_tcp_segment(net.ip, self.dst_ip, self.src_port, self.dst_port, self.my_seq, self.peer_seq, 0x10, &[]);
+                    let _ = net.build_ipv4(self.dst_mac, self.dst_ip, IP_PROTO_TCP, &ack_seg);
+                }
+                if (flags & 0x01) != 0 {
+                    self.peer_seq = self.peer_seq.wrapping_add(1);
+                    let fin_ack = build_tcp_segment(net.ip, self.dst_ip, self.src_port, self.dst_port, self.my_seq, self.peer_seq, 0x10, &[]);
+                    let _ = net.build_ipv4(self.dst_mac, self.dst_ip, IP_PROTO_TCP, &fin_ack);
+                    self.closed = true;
+                }
+                if (flags & 0x04) != 0 {
+                    self.closed = true;
+                }
+            }
+            if !self.rx_buf.is_empty() || self.closed || idt::ticks() >= deadline {
+                break;
+            }
+            wait_ticks(1);
+        }
+    }
+
+    pub fn close(&mut self) {
+        if self.closed {
+            return;
+        }
+        self.closed = true;
+        if let Some(net) = NET.lock().as_mut() {
+            let fin = build_tcp_segment(net.ip, self.dst_ip, self.src_port, self.dst_port, self.my_seq, self.peer_seq, 0x11, &[]);
+            let _ = net.build_ipv4(self.dst_mac, self.dst_ip, IP_PROTO_TCP, &fin);
+        }
+    }
+}
+
+impl Read for TcpStream {
+    fn read(&mut self, buf: &mut [u8]) -> Result<usize, Self::Error> {
+        if buf.is_empty() {
+            return Ok(0);
+        }
+        if self.rx_buf.is_empty() && !self.closed {
+            self.pump_rx(200);
+        }
+        let n = self.rx_buf.len().min(buf.len());
+        for slot in &mut buf[..n] {
+            *slot = self.rx_buf.pop_front().unwrap_or(0);
+        }
+        Ok(n)
+    }
+}
+
+impl Write for TcpStream {
+    fn write(&mut self, buf: &[u8]) -> Result<usize, Self::Error> {
+        if self.closed {
+            return Err(NetIoErr);
+        }
+        let mut guard = NET.lock();
+        let net = guard.as_mut().ok_or(NetIoErr)?;
+        let mut sent = 0usize;
+        while sent < buf.len() {
+            let chunk = (buf.len() - sent).min(1400);
+            let seg = build_tcp_segment(
+                net.ip,
+                self.dst_ip,
+                self.src_port,
+                self.dst_port,
+                self.my_seq,
+                self.peer_seq,
+                0x18,
+                &buf[sent..sent + chunk],
+            );
+            net.build_ipv4(self.dst_mac, self.dst_ip, IP_PROTO_TCP, &seg).map_err(|_| NetIoErr)?;
+            self.my_seq = self.my_seq.wrapping_add(chunk as u32);
+            sent += chunk;
+        }
+        Ok(sent)
+    }
+
+    fn flush(&mut self) -> Result<(), Self::Error> {
+        Ok(())
+    }
+}

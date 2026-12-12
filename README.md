@@ -1,15 +1,36 @@
-# Yasmin OS (v0.9)
+# Yasmin OS (v3.0)
 
-> **Sistema operacional AMD64 independente escrito do zero em Rust — sem kernel Linux, sem Windows NT e sem Unix — com compositor estilo Windows Vista Aero ultra-otimizado (~9 MB RAM) e execução real em Ring 3 de programas Linux (`.ELF`) e Windows (`.EXE`).**
+> **Sistema operacional AMD64 independente escrito do zero em Rust — sem kernel Linux, sem Windows NT e sem Unix — com multitarefa preemptiva real (`CR3` isolado), SMP multi-core, NVMe/AHCI, USB xHCI, Áudio AC'97/HDA, VFS + Pipes + GPT, tema autêntico Windows Vista Aero (WinFlip 3D, Aero Snap, Aero Peek, Bolhas Aero, Cores do Vidro, Toast, OOBE, Tela de Login Multi-Usuário), TCP/IP + TLS 1.3 + VirtIO-Net/e1000e, Yasmin Store, Yasmin Update OTA UEFI, Gerenciador de Tarefas (`Ctrl+Shift+Esc`), Yasmin Media Player 11, Yasmin BASIC, Emulador CHIP-8 e execução simultânea em Ring 3 de programas Linux (`.ELF`) e Windows (`.EXE`/`.DLL`).**
 
-*An independent 64-bit (`x86_64`) hybrid-kernel operating system written from scratch in Rust featuring a lightweight Windows Vista Aero compositor (real 2-pass frosted glass blur, TrueType Arial font) and Ring 3 subsystems running real Linux ELF64 and Windows PE32+ (`.exe`) programs.*
+## Destaques da v3.0 (Novidades Recentes)
 
-## Destaques da v0.9
+- **Gerenciador de Tarefas Estilo Windows Vista (`Ctrl+Shift+Esc`):** Lista de processos Ring 3 ativos (`PID`, subsistema, RAM), gráfico histórico de CPU em tempo real, contagem de núcleos SMP e botão **Finalizar Tarefa**.
+- **Yasmin Media Player 11:** Player nativo estilo WMP 11 (Vista) com equalizador colorido de 16 barras, reprodução de `.WAV` via Intel AC'97 DMA e controles de volume/mudo.
+- **Yasmin Explorer v4 (`BROWSER.ELF`):** Navegador HTTP/HTTPS (TLS 1.3) com **2 Abas**, parser HTML/CSS limpo (ignora `<style>`/`<script>`, destaca `<h1>`/`<h2>` e parágrafos), extrator de links `<a href>` clicáveis, downloads e favoritos.
+- **Yasmin Store, Emulador CHIP-8 & Jogos Ring 3:** Loja nativa com instalação/execução em 1 clique para **Emulador CHIP-8 (`CHIP8.ELF`)**, **Pong Win32 (`PONGWIN.EXE`)**, **Snake Aero (`SNAKE.ELF`)**, **Campo Minado (`MINAS.EXE`)**, **Yasmin Paint v2 (`PAINT.ELF` salvando `.BMP`)**, **Calculadora Win32 (`CALCWIN.EXE`)** e **Servidor HTTP Local (`HTTPD.ELF`)**.
+- **Tela de Login Multi-Usuário (`Win+L`) & OOBE:** Alternância entre **Pedro (Admin)** e **Convidado** com pastas individuais em `C:\USERS\<USUARIO>`, OOBE de primeira inicialização estilo Ubuntu/Windows e Central de Boas-Vindas automática nos 5 primeiros boots.
+- **Yasmin Update OTA UEFI:** Verifica commits no GitHub via HTTPS/TLS 1.3 e grava o bootloader/kernel atualizado diretamente na partição `EFI_SYSTEM` do disco.
+- **Yasmin BASIC, Scripts `.BAT`/`.SH` & Diagnóstico de PC Real:** Interpretador integrado para arquivos `.BAS` (`demo.bas`, com `PRINT`, `LET`, `FOR/NEXT` e `BEEP`), scripts `.BAT`/`.SH` (`demo.bat`), comando `hwcheck` de auditoria de hardware e script [`scripts/flash-usb.sh`](scripts/flash-usb.sh) para gravar pendrive UEFI real.
+- **Drivers Bare-Metal Completos:** `NVMe` SSD, `SATA AHCI`, `USB xHCI` (HID + Mass Storage `D:\`), `ext2`/`exFAT`, `Intel AC'97 DMA` + `Intel HDA` + PC Speaker, `Intel e1000/e1000e` + `VirtIO-Net`, `ImPS/2` Scroll Wheel e `ACPI S5` Poweroff.
 
-- **Consumo Ultra-Baixo:** Desktop gráfico completo com vidro fosco real consumindo apenas **~9 MB de RAM**.
-- **Compositor Windows Vista Aero:** Desfoque real em 2 passagens, fonte **Arial TrueType**, janelas arrastáveis `[ - ] [ [] ] [ x ]`, Menu Iniciar em 2 colunas com logo espiral roxo, Vista Sidebar com **Relógio Analógico**, **Calendário** e **Medidor de CPU % + RAM ao vivo**.
-- **Subsistema Linux (`ELF64` em Ring 3):** Executa binários ELF64 via `SYSCALL`/`SYSRET` (`write`, `brk`, `getpid`, `uname`, `clock_gettime`, `exit_group` + GUI). Inclui `OLA.ELF`, `CALC.ELF` e `PAINT.ELF`.
-- **Subsistema Windows (`PE32+ .EXE` em Ring 3):** Carrega `.EXE` 64-bit e resolve a **IAT** de `KERNEL32.dll`, `USER32.dll` e `GDI32.dll` com trampolins Win64 de 11 bytes. Inclui `OLAWIN.EXE`, `WININFO.EXE`, `MENSAGEM.EXE` (`MessageBoxA`) e `CALCWIN.EXE` (Calculadora Gráfica!).
+## Destaques da Base (v1.5–v2.1)
+
+- **Sockets Ring 3 + TLS 1.3 (`embedded-tls` `no_std`) + Navegador Gráfico (`BROWSER.ELF`) & `WS2_32.DLL`:** Syscalls de rede para aplicativos Ring 3 (`510..515`: DNS, `connect` TCP/TLS, `send`, `recv`, `close`, `ping`) e biblioteca Winsock **`WS2_32.DLL`** (`WSAStartup`, `socket`, `connect`, `send`, `recv`, `closesocket`, `htons`, `inet_addr`) para `.EXE`s Windows, comando `https` no Shell e o navegador gráfico **Yasmin Explorer (`BROWSER.ELF`)** com barra de endereços, parser HTML básico e suporte HTTP/HTTPS.
+
+- **Instalador Gráfico Completo de Boot UEFI + Limine em SSD/HD (`SETUP.ELF` & `install`):** Grava `BOOTX64.EFI`, `YASMIN.ELF` (`yasmin-kernel`) e `limine.conf` (com LFN FAT32) diretamente na partição **`EFI_SYSTEM` (GPT #1)** além de estruturar `C:\YASMIN`, `C:\WINDOWS\SYSTEM32`, `C:\LINUX`, `C:\USERS\PEDRO` e `C:\ETC` na partição **`YASMIN_OS_C` (GPT #2)** — permitindo **boot UEFI nativo direto do SSD/HD sem pendrive ou ISO**.
+
+- **Carregador Dinâmico de `.DLL`s & SDK `libc` (Fase 5):** Suporte real a `.DLL`s PE32+ em `C:\WINDOWS\SYSTEM32` com **Base Relocations (`.reloc` `DIR64`)**, **Export Directory**, resolução recursiva de IAT e execução de `DllMain(DLL_PROCESS_ATTACH)` (`YASMINRT.DLL` + `DLLTEST.EXE`), além do SDK `sdk/yasmin_libc.h` (`malloc`, `printf`, `fopen`/`fread`/`fwrite`/`fclose`) para apps C Linux (`SYSDEMO.ELF`).
+
+- **Rede Real & Pilha TCP/IP (Fase 4):** Driver DMA bare-metal para placas **Intel `e1000`/`e1000e`** (`8086:100E`, `8086:10D3`) + pilha TCP/IP nativa (`Ethernet`, `ARP`, `IPv4`, `ICMP/ping`, `UDP/DHCP` automático, `DNS` e cliente `TCP/HTTP`), comandos `ipconfig`, `dhcp`, `ping` e `http`, indicador verde na bandeja e teclado **ABNT2** (com `ç`, dead keys e acentos).
+
+- **Desktop Aero Interativo (Fase 3):** Redimensionamento suave de janelas pelas bordas e cantos, menus de contexto com botão direito estilo Windows Vista (Área de Trabalho, Explorador e Barra de Tarefas), seletor **Alt+Tab** com vidro fosco Aero, tecla **Windows** abrindo o Menu Iniciar e **Bloco de Notas (`NOTEPAD.ELF`)** rodando como processo isolado em Ring 3 conectado ao VFS.
+
+- **VFS Completo, Pipes & Partições UEFI GPT:** Camada VFS unificando caminhos Unix (`/linux/ls.elf`, `/dev/null`) e Windows (`C:\DADOS\WIN32VFS.TXT`), tabela de File Descriptors por processo (`open`, `read`, `write`, `close`, `lseek`, `stat`, `getdents64`, `mkdir`, `unlink`, `rmdir`, `dup2`, `pipe`), passagem real de `argc`/`argv`, redirecionamento `>`/`>>`/`<`, pipelines `cmd1 | cmd2`, leitor de partições `GPT/MBR` e instalador `install`.
+- **Multitarefa Preemptiva Real & Isolamento `CR3`:** Cada processo Ring 3 possui sua própria tabela de páginas `PML4` (`CR3`), pilha de kernel dedicada (64 KB), estado `FXSAVE`/`FXRSTOR` SSE2 e fatias preemptivas de 20 ms no Timer APIC (100 Hz), além de isolamento de falhas (`#PF`/`#GP` encerra apenas o processo infrator sem derrubar o SO).
+- **Compositor Windows Vista Aero Multi-Janelas:** Desfoque real em 2 passagens com múltiplas janelas Ring 3 simultâneas, fonte **Arial TrueType**, janelas arrastáveis `[ — ][ □ ][ × ]`, Menu Iniciar em 2 colunas, botões dinâmicos na barra de tarefas e Vista Sidebar com **Relógio Analógico**, **Calendário** e **Medidor de CPU % + RAM + Processos Ring 3 ao vivo**.
+- **Subsistema Linux (`ELF64` em Ring 3):** Executa múltiplos binários ELF64 em paralelo via `SYSCALL`/`SYSRET`. Inclui `LS.ELF`, `CAT.ELF`, `WC.ELF`, `OLA.ELF`, `CALC.ELF`, `PAINT.ELF` e `MONITOR.ELF` (Gerenciador de Tarefas gráfico ao vivo!).
+- **Subsistema Windows (`PE32+ .EXE` em Ring 3):** Carrega múltiplos `.EXE` 64-bit em paralelo e resolve a **IAT** de `KERNEL32.dll`, `USER32.dll` e `GDI32.dll` (`CreateFileA`, `ReadFile`, `WriteFile`, `SetFilePointer`, `CloseHandle`, `CreateDirectoryA`, `GetCommandLineA`, `CreateWindowExA`, `GetMessageA`). Inclui `WINVFS.EXE`, `OLAWIN.EXE`, `WININFO.EXE`, `MENSAGEM.EXE` e `CALCWIN.EXE`.
+- **Shell `C:\>` com Controle de Processos:** Comandos `ps` (`tasklist`), `kill <pid>` (`taskkill`), `run <app>` assíncrono com `PATH` automático (`C:\WINDOWS` e `C:\LINUX`), `dir`, `cd`, `type`, `write`, `pci` e `mem`.
 - **Hardware Real (Bare-Metal):** `GDT/TSS/IDT`, `SSE2`, `ACPI RSDP/XSDT/MADT`, ativação **SMP multi-core**, `Local APIC` (100 Hz) + `I/O APIC`, `CMOS RTC` (hora/data reais), `PCI`, `PS/2`, `SATA AHCI` (Leitura e Escrita DMA 48-bit) e **`FAT32`** persistente em **`C:\`**.
 
 ## Como Compilar e Testar (Ubuntu / WSL2)

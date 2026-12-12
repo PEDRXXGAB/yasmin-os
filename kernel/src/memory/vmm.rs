@@ -1,8 +1,7 @@
-use alloc::vec::Vec;
 use core::sync::atomic::{AtomicU64, Ordering};
 use spin::Mutex;
 use x86_64::instructions::tlb;
-use x86_64::registers::control::Cr3;
+use x86_64::registers::control::{Cr3, Cr3Flags};
 use x86_64::structures::paging::{
     Mapper, OffsetPageTable, Page, PageTable, PageTableFlags, PhysFrame, Size4KiB,
 };
@@ -14,25 +13,265 @@ use crate::serial_println;
 const MMIO_VIRT_BASE: u64 = 0xFFFF_FF00_0000_0000;
 static NEXT_MMIO_VIRT: AtomicU64 = AtomicU64::new(MMIO_VIRT_BASE);
 static HHDM_OFFSET: AtomicU64 = AtomicU64::new(0);
+static KERNEL_CR3: AtomicU64 = AtomicU64::new(0);
 static VMM_LOCK: Mutex<()> = Mutex::new(());
 
 pub fn init(hhdm_offset: u64) {
     HHDM_OFFSET.store(hhdm_offset, Ordering::SeqCst);
+    let (l4_frame, _) = Cr3::read();
+    let kernel_cr3_phys = l4_frame.start_address().as_u64();
+    KERNEL_CR3.store(kernel_cr3_phys, Ordering::SeqCst);
 
     // Limpa mapeamentos temporarios de boot do Limine na metade inferior (PML4[0..256])
-    // deixando espaco 100% limpo para aplicativos de usuario em Ring 3!
     let rsp: u64;
     unsafe { core::arch::asm!("mov {}, rsp", out(reg) rsp, options(nomem, nostack)); }
     if rsp >= 0xFFFF_8000_0000_0000 {
-        let (l4_frame, _) = Cr3::read();
-        let l4_virt = VirtAddr::new(l4_frame.start_address().as_u64() + hhdm_offset);
+        let l4_virt = VirtAddr::new(kernel_cr3_phys + hhdm_offset);
         let l4_table: &mut PageTable = unsafe { &mut *l4_virt.as_mut_ptr() };
         for i in 0..256 {
             l4_table[i].set_unused();
         }
+
+        // Pre-aloca PML4[510] (janela MMIO 0xFFFFFF0000000000) no KERNEL_CR3 para que todos
+        // os CR3 clonados de processos Ring 3 compartilhem automaticamente futuros MMIO!
+        if !l4_table[510].flags().contains(PageTableFlags::PRESENT) {
+            if let Some(ref mut pmm) = *PMM.lock() {
+                if let Some(pdpt_phys) = pmm.alloc_frame() {
+                    unsafe {
+                        core::ptr::write_bytes(pmm.phys_to_virt(pdpt_phys) as *mut u8, 0, PAGE_SIZE as usize);
+                    }
+                    l4_table[510].set_addr(
+                        PhysAddr::new(pdpt_phys),
+                        PageTableFlags::PRESENT | PageTableFlags::WRITABLE,
+                    );
+                }
+            }
+        }
+
         tlb::flush_all();
-        serial_println!("[VMM] Metade inferior (PML4[0..256]) limpa para Ring 3!");
+        serial_println!("[VMM] KERNEL_CR3={:#x} | PML4[0..256] pronta para espacos isolados por processo!", kernel_cr3_phys);
     }
+}
+
+#[inline]
+pub fn hhdm_offset() -> u64 {
+    HHDM_OFFSET.load(Ordering::Relaxed)
+}
+
+#[inline]
+pub fn kernel_cr3() -> u64 {
+    KERNEL_CR3.load(Ordering::Relaxed)
+}
+
+#[inline]
+pub fn current_cr3() -> u64 {
+    let (frame, _) = Cr3::read();
+    frame.start_address().as_u64()
+}
+
+#[inline]
+pub unsafe fn switch_cr3(cr3_phys: u64) {
+    if cr3_phys == 0 {
+        return;
+    }
+    let (cur, flags) = Cr3::read();
+    if cur.start_address().as_u64() != cr3_phys {
+        let frame = PhysFrame::<Size4KiB>::containing_address(PhysAddr::new(cr3_phys));
+        unsafe { Cr3::write(frame, flags & Cr3Flags::empty()); }
+    }
+}
+
+/// Cria uma nova tabela PML4 (CR3) exclusiva para um processo Ring 3:
+/// - PML4[0..256] zerada (espaco de usuario 100% isolado entre processos!)
+/// - PML4[256..512] clonada do KERNEL_CR3 (HHDM + MMIO + Kernel Ring 0 compartilhados!)
+pub fn create_user_cr3() -> Option<u64> {
+    let _guard = VMM_LOCK.lock();
+    let hhdm = HHDM_OFFSET.load(Ordering::SeqCst);
+    let k_cr3 = KERNEL_CR3.load(Ordering::SeqCst);
+    if k_cr3 == 0 {
+        return None;
+    }
+
+    let new_pml4_phys = {
+        let mut pmm_guard = PMM.lock();
+        let pmm = pmm_guard.as_mut()?;
+        let phys = pmm.alloc_frame()?;
+        unsafe {
+            core::ptr::write_bytes(pmm.phys_to_virt(phys) as *mut u8, 0, PAGE_SIZE as usize);
+        }
+        phys
+    };
+
+    let k_l4: &PageTable = unsafe { &*((k_cr3 + hhdm) as *const PageTable) };
+    let u_l4: &mut PageTable = unsafe { &mut *((new_pml4_phys + hhdm) as *mut PageTable) };
+    for i in 256..512 {
+        u_l4[i] = k_l4[i].clone();
+    }
+
+    Some(new_pml4_phys)
+}
+
+/// Destroi completamente o espaco de enderecamento Ring 3 (PML4[0..256]) de um processo,
+/// devolvendo 100% dos frames de dados + tabelas PT/PD/PDPT/PML4 ao PMM!
+/// Retorna o total de paginas folha de usuario liberadas.
+pub fn destroy_user_cr3(cr3_phys: u64) -> usize {
+    let k_cr3 = KERNEL_CR3.load(Ordering::SeqCst);
+    if cr3_phys == 0 || cr3_phys == k_cr3 {
+        return 0;
+    }
+
+    let _guard = VMM_LOCK.lock();
+    if current_cr3() == cr3_phys {
+        unsafe { switch_cr3(k_cr3); }
+    }
+
+    let hhdm = HHDM_OFFSET.load(Ordering::SeqCst);
+    let mut pmm_guard = PMM.lock();
+    let Some(pmm) = pmm_guard.as_mut() else { return 0; };
+
+    let mut leaf_pages = 0usize;
+    let l4: &mut PageTable = unsafe { &mut *((cr3_phys + hhdm) as *mut PageTable) };
+
+    for i in 0..256 {
+        if !l4[i].flags().contains(PageTableFlags::PRESENT) {
+            continue;
+        }
+        let pdpt_phys = l4[i].addr().as_u64();
+        let l3: &mut PageTable = unsafe { &mut *((pdpt_phys + hhdm) as *mut PageTable) };
+
+        for j in 0..512 {
+            if !l3[j].flags().contains(PageTableFlags::PRESENT) || l3[j].flags().contains(PageTableFlags::HUGE_PAGE) {
+                continue;
+            }
+            let pd_phys = l3[j].addr().as_u64();
+            let l2: &mut PageTable = unsafe { &mut *((pd_phys + hhdm) as *mut PageTable) };
+
+            for k in 0..512 {
+                if !l2[k].flags().contains(PageTableFlags::PRESENT) || l2[k].flags().contains(PageTableFlags::HUGE_PAGE) {
+                    continue;
+                }
+                let pt_phys = l2[k].addr().as_u64();
+                let l1: &mut PageTable = unsafe { &mut *((pt_phys + hhdm) as *mut PageTable) };
+
+                for m in 0..512 {
+                    if l1[m].flags().contains(PageTableFlags::PRESENT) {
+                        pmm.free_frame(l1[m].addr().as_u64());
+                        l1[m].set_unused();
+                        leaf_pages += 1;
+                    }
+                }
+                l2[k].set_unused();
+                pmm.free_frame(pt_phys);
+            }
+            l3[j].set_unused();
+            pmm.free_frame(pd_phys);
+        }
+        l4[i].set_unused();
+        pmm.free_frame(pdpt_phys);
+    }
+
+    pmm.free_frame(cr3_phys);
+    leaf_pages
+}
+
+/// Mapeia um intervalo virtual `USER_ACCESSIBLE` dentro de um `cr3_phys` especifico.
+/// Retorna `Some(novas_paginas)` ou `None` se faltar RAM.
+pub fn map_user_range_in_cr3(cr3_phys: u64, virt_start: u64, size: usize) -> Option<usize> {
+    if size == 0 {
+        return Some(0);
+    }
+    let _guard = VMM_LOCK.lock();
+    let hhdm = HHDM_OFFSET.load(Ordering::SeqCst);
+
+    let start_aligned = virt_start & !0xFFF;
+    let end_aligned = (virt_start.checked_add(size as u64)?.checked_add(0xFFF)?) & !0xFFF;
+    if start_aligned < 0x1000 || end_aligned >= 0x0000_7FFF_FFFF_F000 {
+        return None;
+    }
+
+    let l4_virt = VirtAddr::new(cr3_phys + hhdm);
+    let l4_table: &'static mut PageTable = unsafe { &mut *l4_virt.as_mut_ptr() };
+    let mut mapper = unsafe { OffsetPageTable::new(l4_table, VirtAddr::new(hhdm)) };
+
+    let mut pmm_guard = PMM.lock();
+    let pmm = pmm_guard.as_mut()?;
+
+    let flags = PageTableFlags::PRESENT | PageTableFlags::WRITABLE | PageTableFlags::USER_ACCESSIBLE;
+    let is_active_cr3 = current_cr3() == cr3_phys;
+    let mut newly_mapped = 0usize;
+
+    let mut vaddr = start_aligned;
+    while vaddr < end_aligned {
+        let page = Page::<Size4KiB>::containing_address(VirtAddr::new(vaddr));
+        if mapper.translate_page(page).is_err() {
+            let phys = pmm.alloc_frame()?;
+            unsafe {
+                core::ptr::write_bytes(pmm.phys_to_virt(phys) as *mut u8, 0, PAGE_SIZE as usize);
+            }
+            let frame = PhysFrame::<Size4KiB>::containing_address(PhysAddr::new(phys));
+            unsafe {
+                if mapper.map_to_with_table_flags(page, frame, flags, flags, pmm).is_err() {
+                    pmm.free_frame(phys);
+                    return None;
+                }
+            }
+            if is_active_cr3 {
+                tlb::flush(VirtAddr::new(vaddr));
+            }
+            newly_mapped += 1;
+        }
+        vaddr += PAGE_SIZE;
+    }
+
+    Some(newly_mapped)
+}
+
+/// Verifica (sem causar #PF) se todo o intervalo `[vaddr, vaddr+len)` esta mapeado como
+/// `USER_ACCESSIBLE` (e `WRITABLE`, se pedido) na tabela CR3 ativa. Usado por toda syscall
+/// antes de tocar em ponteiros vindos do Ring 3!
+pub fn user_range_ok(vaddr: u64, len: usize, need_write: bool) -> bool {
+    if len == 0 {
+        return true;
+    }
+    let Some(end) = vaddr.checked_add(len as u64) else { return false; };
+    if vaddr < 0x1000 || end > 0x0000_7FFF_FFFF_F000 {
+        return false;
+    }
+    let hhdm = HHDM_OFFSET.load(Ordering::Relaxed);
+    let cr3 = current_cr3();
+    let mut page = vaddr & !0xFFF;
+    while page < end {
+        if !user_page_ok(cr3, hhdm, page, need_write) {
+            return false;
+        }
+        page += PAGE_SIZE;
+    }
+    true
+}
+
+fn user_page_ok(cr3: u64, hhdm: u64, vaddr: u64, need_write: bool) -> bool {
+    let idx = [
+        ((vaddr >> 39) & 0x1FF) as usize,
+        ((vaddr >> 30) & 0x1FF) as usize,
+        ((vaddr >> 21) & 0x1FF) as usize,
+        ((vaddr >> 12) & 0x1FF) as usize,
+    ];
+    let mut table_phys = cr3;
+    for (level, &i) in idx.iter().enumerate() {
+        let table: &PageTable = unsafe { &*((table_phys + hhdm) as *const PageTable) };
+        let flags = table[i].flags();
+        if !flags.contains(PageTableFlags::PRESENT) || !flags.contains(PageTableFlags::USER_ACCESSIBLE) {
+            return false;
+        }
+        if need_write && !flags.contains(PageTableFlags::WRITABLE) {
+            return false;
+        }
+        if level < 3 && flags.contains(PageTableFlags::HUGE_PAGE) {
+            return true;
+        }
+        table_phys = table[i].addr().as_u64();
+    }
+    true
 }
 
 pub fn map_mmio_page(phys_addr: u64) -> Option<u64> {
@@ -42,6 +281,7 @@ pub fn map_mmio_page(phys_addr: u64) -> Option<u64> {
 pub fn map_mmio_region(phys_addr: u64, size: usize) -> Option<u64> {
     let _guard = VMM_LOCK.lock();
     let hhdm = HHDM_OFFSET.load(Ordering::SeqCst);
+    let k_cr3 = KERNEL_CR3.load(Ordering::SeqCst);
     let page_offset = phys_addr & 0xFFF;
     let phys_aligned = phys_addr & !0xFFF;
     let total_size = (page_offset as usize) + size.max(1);
@@ -49,8 +289,7 @@ pub fn map_mmio_region(phys_addr: u64, size: usize) -> Option<u64> {
 
     let virt_base = NEXT_MMIO_VIRT.fetch_add((pages as u64) * 4096, Ordering::SeqCst);
 
-    let (l4_frame, _) = Cr3::read();
-    let l4_virt = VirtAddr::new(l4_frame.start_address().as_u64() + hhdm);
+    let l4_virt = VirtAddr::new(k_cr3 + hhdm);
     let l4_table: &'static mut PageTable = unsafe { &mut *l4_virt.as_mut_ptr() };
     let mut mapper = unsafe { OffsetPageTable::new(l4_table, VirtAddr::new(hhdm)) };
 
@@ -69,74 +308,4 @@ pub fn map_mmio_region(phys_addr: u64, size: usize) -> Option<u64> {
     }
 
     Some(virt_base + page_offset)
-}
-
-/// Mapeia paginas virtuais em Ring 3 (USER_ACCESSIBLE nos 4 niveis) e devolve (virt, phys) alocadas.
-pub fn map_user_range(virt_start: u64, size: usize, allocated: &mut Vec<(u64, u64)>) -> bool {
-    if size == 0 {
-        return true;
-    }
-    let _guard = VMM_LOCK.lock();
-    let hhdm = HHDM_OFFSET.load(Ordering::SeqCst);
-
-    let start_aligned = virt_start & !0xFFF;
-    let end_aligned = (virt_start + size as u64 + 0xFFF) & !0xFFF;
-    if end_aligned >= 0x0000_7FFF_FFFF_F000 {
-        return false;
-    }
-
-    let (l4_frame, _) = Cr3::read();
-    let l4_virt = VirtAddr::new(l4_frame.start_address().as_u64() + hhdm);
-    let l4_table: &'static mut PageTable = unsafe { &mut *l4_virt.as_mut_ptr() };
-    let mut mapper = unsafe { OffsetPageTable::new(l4_table, VirtAddr::new(hhdm)) };
-
-    let mut pmm_guard = PMM.lock();
-    let Some(pmm) = pmm_guard.as_mut() else { return false; };
-
-    let flags = PageTableFlags::PRESENT | PageTableFlags::WRITABLE | PageTableFlags::USER_ACCESSIBLE;
-
-    let mut vaddr = start_aligned;
-    while vaddr < end_aligned {
-        let page = Page::<Size4KiB>::containing_address(VirtAddr::new(vaddr));
-        if mapper.translate_page(page).is_err() {
-            let Some(phys) = pmm.alloc_frame() else { return false; };
-            let virt_zero = pmm.phys_to_virt(phys) as *mut u8;
-            unsafe { core::ptr::write_bytes(virt_zero, 0, PAGE_SIZE as usize); }
-
-            let frame = PhysFrame::<Size4KiB>::containing_address(PhysAddr::new(phys));
-            unsafe {
-                if mapper.map_to_with_table_flags(page, frame, flags, flags, pmm).is_err() {
-                    pmm.free_frame(phys);
-                    return false;
-                }
-            }
-            tlb::flush(VirtAddr::new(vaddr));
-            allocated.push((vaddr, phys));
-        }
-        vaddr += PAGE_SIZE;
-    }
-
-    true
-}
-
-/// Desmapeia e devolve ao PMM 100% das paginas fisicas usadas por um processo Ring 3!
-pub fn unmap_user_pages(allocated: &[(u64, u64)]) {
-    let _guard = VMM_LOCK.lock();
-    let hhdm = HHDM_OFFSET.load(Ordering::SeqCst);
-
-    let (l4_frame, _) = Cr3::read();
-    let l4_virt = VirtAddr::new(l4_frame.start_address().as_u64() + hhdm);
-    let l4_table: &'static mut PageTable = unsafe { &mut *l4_virt.as_mut_ptr() };
-    let mut mapper = unsafe { OffsetPageTable::new(l4_table, VirtAddr::new(hhdm)) };
-
-    let mut pmm_guard = PMM.lock();
-    let Some(pmm) = pmm_guard.as_mut() else { return; };
-
-    for &(vaddr, phys) in allocated {
-        let page = Page::<Size4KiB>::containing_address(VirtAddr::new(vaddr));
-        if let Ok((_f, flush)) = mapper.unmap(page) {
-            flush.flush();
-        }
-        pmm.free_frame(phys);
-    }
 }

@@ -1,0 +1,41 @@
+name: Build Yasmin OS ISO
+
+on:
+  push:
+    branches: [ "main", "master" ]
+  pull_request:
+    branches: [ "main", "master" ]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout Yasmin OS
+        uses: actions/checkout@v4
+
+      - name: Install Build Dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential nasm xorriso mtools gdisk python3-pil fonts-liberation gcc-mingw-w64-x86-64
+
+      - name: Install Rust Nightly + rust-src
+        uses: dtolnay/rust-toolchain@nightly
+        with:
+          components: rust-src, llvm-tools-preview
+          targets: x86_64-unknown-none
+
+      - name: Fetch Limine Bootloader
+        run: |
+          git clone https://github.com/limine-bootloader/limine.git --branch=v10.x-binary --depth=1 limine
+          make -C limine
+
+      - name: Build Yasmin OS v3.2 (Kernel + Apps Ring 3 + ISO)
+        run: |
+          YASMIN_BUILD_ONLY=1 bash ./scripts/run.sh
+
+      - name: Upload yasmin-os.iso Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: yasmin-os-iso
+          path: yasmin-os.iso

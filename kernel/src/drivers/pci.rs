@@ -15,6 +15,7 @@ pub struct PciDevice {
     pub class_code: u8,
     pub subclass: u8,
     pub prog_if: u8,
+    pub bar0: u32,
     pub bar5: u32,
 }
 
@@ -61,6 +62,33 @@ impl PciDevice {
     pub fn is_ahci(&self) -> bool {
         self.class_code == 0x01 && self.subclass == 0x06 && self.prog_if == 0x01
     }
+
+    pub fn is_nvme(&self) -> bool {
+        self.class_code == 0x01 && self.subclass == 0x08 && self.prog_if == 0x02
+    }
+
+    pub fn is_xhci(&self) -> bool {
+        self.class_code == 0x0C && self.subclass == 0x03 && self.prog_if == 0x30
+    }
+
+    pub fn is_intel_e1000(&self) -> bool {
+        self.vendor_id == 0x8086 && self.class_code == 0x02 && self.subclass == 0x00
+    }
+
+    pub fn bar0_phys(&self) -> u64 {
+        let low = read_u32(self.bus, self.dev, self.func, 0x10);
+        if (low & 0x01) != 0 {
+            return 0; // I/O BAR
+        }
+        let is_64 = ((low >> 1) & 0x03) == 2;
+        let base_low = (low & 0xFFFF_FFF0) as u64;
+        if is_64 {
+            let high = read_u32(self.bus, self.dev, self.func, 0x14) as u64;
+            (high << 32) | base_low
+        } else {
+            base_low
+        }
+    }
 }
 
 static PCI_DEVICES: Mutex<Vec<PciDevice>> = Mutex::new(Vec::new());
@@ -102,6 +130,7 @@ pub fn scan_all() -> usize {
                 let class_code = ((class_reg >> 24) & 0xFF) as u8;
                 let subclass = ((class_reg >> 16) & 0xFF) as u8;
                 let prog_if = ((class_reg >> 8) & 0xFF) as u8;
+                let bar0 = read_u32(bus as u8, dev, func, 0x10);
                 let bar5 = read_u32(bus as u8, dev, func, 0x24);
 
                 list.push(PciDevice {
@@ -113,6 +142,7 @@ pub fn scan_all() -> usize {
                     class_code,
                     subclass,
                     prog_if,
+                    bar0,
                     bar5,
                 });
             }
@@ -130,6 +160,18 @@ pub fn devices_snapshot() -> Vec<PciDevice> {
 
 pub fn find_ahci() -> Option<PciDevice> {
     PCI_DEVICES.lock().iter().copied().find(|d| d.is_ahci())
+}
+
+pub fn find_nvme() -> Option<PciDevice> {
+    PCI_DEVICES.lock().iter().copied().find(|d| d.is_nvme())
+}
+
+pub fn find_xhci() -> Option<PciDevice> {
+    PCI_DEVICES.lock().iter().copied().find(|d| d.is_xhci())
+}
+
+pub fn find_intel_e1000() -> Option<PciDevice> {
+    PCI_DEVICES.lock().iter().copied().find(|d| d.is_intel_e1000())
 }
 
 pub fn write_u32(bus: u8, dev: u8, func: u8, offset: u8, value: u32) {

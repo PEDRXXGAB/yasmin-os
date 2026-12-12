@@ -1,0 +1,831 @@
+use alloc::format;
+use alloc::string::{String, ToString};
+use alloc::vec::Vec;
+use core::arch::global_asm;
+use core::sync::atomic::{AtomicUsize, Ordering};
+use spin::Mutex;
+use x86_64::instructions::interrupts;
+
+use crate::arch::{gdt, idt, syscall};
+use crate::fs::vfs::{self, FileHandle, MAX_FDS};
+use crate::gui::app_host::{self, AppEvent};
+use crate::memory::pmm::{PAGE_SIZE, PMM};
+use crate::memory::vmm;
+use crate::serial_println;
+use crate::subsystems::windows::WinMessageBox;
+
+/// Slot 0 = Compositor Desktop (Ring 0) | Slots 1..MAX_TASKS = Processos Ring 3 isolados!
+pub const MAX_TASKS: usize = 17;
+const KSTACK_PAGES: usize = 16; // 64 KB de pilha de kernel por processo Ring 3
+const QUANTUM_TICKS: u8 = 2;    // Fatia preemptiva de 20 ms (100 Hz)
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum ProcKind {
+    KernelDesktop,
+    LinuxElf,
+    WindowsPe,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum ProcState {
+    Unused,
+    Running,
+    Ready,
+    WaitingEvent,
+    Sleeping(u64),
+    Zombie,
+}
+
+impl ProcState {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Unused => "LIVRE",
+            Self::Running => "EXEC",
+            Self::Ready => "PRONTO",
+            Self::WaitingEvent => "GUI/WAIT",
+            Self::Sleeping(_) => "SLEEP",
+            Self::Zombie => "ZOMBIE",
+        }
+    }
+}
+
+#[repr(C, align(16))]
+#[derive(Clone, Copy)]
+pub struct FxArea(pub [u8; 512]);
+
+impl FxArea {
+    pub const fn clean_sse() -> Self {
+        let mut buf = [0u8; 512];
+        // Intel/AMD SDM default power-on x87 FCW = 0x037F, SSE MXCSR = 0x1F80
+        buf[0] = 0x7F;
+        buf[1] = 0x03;
+        buf[24] = 0x80;
+        buf[25] = 0x1F;
+        Self(buf)
+    }
+}
+
+pub struct TaskSlot {
+    pub state: ProcState,
+    pub kind: ProcKind,
+    pub pid: u64,
+    pub name: String,
+    pub cr3_phys: u64,
+    pub kstack_phys: u64,
+    pub kstack_top: u64,
+    pub saved_krsp: u64,
+    pub fx_area: FxArea,
+    pub brk_or_heap: u64,
+    pub pages_mapped: usize,
+    pub resolved_imports: usize,
+    pub text_color_rgb: u32,
+    pub win_slot: Option<usize>,
+    pub stdout: Vec<u8>,
+    pub message_box: Option<WinMessageBox>,
+    pub exit_code: i64,
+    pub cpu_ticks: u64,
+    pub slice_left: u8,
+    pub launched_from_shell: bool,
+    pub cwd: String,
+    pub cmdline: String,
+    pub fds: [Option<FileHandle>; MAX_FDS],
+}
+
+impl TaskSlot {
+    const fn empty() -> Self {
+        Self {
+            state: ProcState::Unused,
+            kind: ProcKind::LinuxElf,
+            pid: 0,
+            name: String::new(),
+            cr3_phys: 0,
+            kstack_phys: 0,
+            kstack_top: 0,
+            saved_krsp: 0,
+            fx_area: FxArea::clean_sse(),
+            brk_or_heap: 0,
+            pages_mapped: 0,
+            resolved_imports: 0,
+            text_color_rgb: 0x00122436,
+            win_slot: None,
+            stdout: Vec::new(),
+            message_box: None,
+            exit_code: 0,
+            cpu_ticks: 0,
+            slice_left: QUANTUM_TICKS,
+            launched_from_shell: false,
+            cwd: String::new(),
+            cmdline: String::new(),
+            fds: [const { None }; MAX_FDS],
+        }
+    }
+}
+
+pub struct ProcSnapshot {
+    pub pid: u64,
+    pub name: String,
+    pub kind: ProcKind,
+    pub state: ProcState,
+    pub cr3_phys: u64,
+    pub pages_mapped: usize,
+    pub cpu_ticks: u64,
+    pub has_window: bool,
+}
+
+pub struct ReapedProc {
+    pub pid: u64,
+    pub name: String,
+    pub kind: ProcKind,
+    pub exit_code: i64,
+    pub pages_freed: usize,
+    pub resolved_imports: usize,
+    pub output: String,
+    pub message_box: Option<WinMessageBox>,
+    pub had_gui_window: bool,
+    pub launched_from_shell: bool,
+}
+
+struct Scheduler {
+    initialized: bool,
+    current: usize,
+    rr_cursor: usize,
+    tasks: [TaskSlot; MAX_TASKS],
+}
+
+static ACTIVE_USER_PROCS: AtomicUsize = AtomicUsize::new(0);
+
+static SCHED: Mutex<Scheduler> = Mutex::new(Scheduler {
+    initialized: false,
+    current: 0,
+    rr_cursor: 1,
+    tasks: [const { TaskSlot::empty() }; MAX_TASKS],
+});
+
+global_asm!(
+    r#"
+.global yasmin_switch_kstack
+yasmin_switch_kstack:
+    // rdi = old_rsp_ptr, rsi = new_rsp, rdx = old_fx_ptr, rcx = new_fx_ptr
+    test rdx, rdx
+    jz 1f
+    fxsave64 [rdx]
+1:
+    push rbp
+    push rbx
+    push r12
+    push r13
+    push r14
+    push r15
+
+    mov [rdi], rsp
+    mov rsp, rsi
+
+    pop r15
+    pop r14
+    pop r13
+    pop r12
+    pop rbx
+    pop rbp
+
+    test rcx, rcx
+    jz 2f
+    fxrstor64 [rcx]
+2:
+    ret
+
+.global yasmin_task_usermode_entry
+yasmin_task_usermode_entry:
+    // r12 = entry_rip, r13 = user_rsp, RSP = kstack_top, IF = 0
+    xor rax, rax
+    xor rbx, rbx
+    xor rcx, rcx
+    xor rdx, rdx
+    xor rsi, rsi
+    xor rdi, rdi
+    xor rbp, rbp
+    xor r8, r8
+    xor r9, r9
+    xor r10, r10
+    xor r11, r11
+    xor r14, r14
+    xor r15, r15
+
+    push 0x1B       // User SS (0x18 | RPL 3)
+    push r13        // User RSP
+    push 0x202      // RFLAGS (IF = 1)
+    push 0x23       // User CS (0x20 | RPL 3)
+    push r12        // User RIP
+    xor r12, r12
+    xor r13, r13
+    iretq
+"#
+);
+
+unsafe extern "C" {
+    fn yasmin_switch_kstack(
+        old_rsp_ptr: *mut u64,
+        new_rsp: u64,
+        old_fx_ptr: *mut u8,
+        new_fx_ptr: *const u8,
+    );
+    fn yasmin_task_usermode_entry();
+}
+
+struct SwitchPlan {
+    old_rsp_ptr: *mut u64,
+    new_rsp: u64,
+    old_fx_ptr: *mut u8,
+    new_fx_ptr: *const u8,
+    new_cr3: u64,
+    new_kstack_top: u64,
+}
+
+pub fn init() {
+    let mut sched = SCHED.lock();
+    sched.tasks[0].state = ProcState::Running;
+    sched.tasks[0].kind = ProcKind::KernelDesktop;
+    sched.tasks[0].pid = 0;
+    sched.tasks[0].name = String::from("yasmin-compositor");
+    sched.tasks[0].cr3_phys = vmm::kernel_cr3();
+    sched.tasks[0].kstack_top = gdt::default_rsp0();
+    sched.current = 0;
+    sched.initialized = true;
+    serial_println!("[SCHED] Escalonador preemptivo Ring 3 ativo (ate {} processos simultaneos)!", MAX_TASKS - 1);
+}
+
+#[inline]
+pub fn active_user_count() -> usize {
+    ACTIVE_USER_PROCS.load(Ordering::Relaxed)
+}
+
+/// Registra um novo processo Ring 3 ja mapeado em seu `cr3_phys` exclusivo e pronto para escalonar!
+pub fn register_spawned_task(
+    pid: u64,
+    name: &str,
+    kind: ProcKind,
+    cr3_phys: u64,
+    entry_rip: u64,
+    user_rsp: u64,
+    brk_or_heap: u64,
+    pages_mapped: usize,
+    resolved_imports: usize,
+    launched_from_shell: bool,
+    cwd: &str,
+    cmdline: &str,
+    stdio_override: Option<[Option<FileHandle>; 3]>,
+) -> Result<u64, &'static str> {
+    let (kstack_phys, kstack_virt) = {
+        let mut pmm_guard = PMM.lock();
+        let pmm = pmm_guard.as_mut().ok_or("PMM INDISPONIVEL")?;
+        let phys = pmm.alloc_contiguous(KSTACK_PAGES).ok_or("SEM RAM PARA PILHA DE KERNEL")?;
+        let virt = pmm.phys_to_virt(phys);
+        unsafe {
+            core::ptr::write_bytes(virt as *mut u8, 0, KSTACK_PAGES * (PAGE_SIZE as usize));
+        }
+        (phys, virt)
+    };
+
+    let kstack_top = kstack_virt + (KSTACK_PAGES as u64) * PAGE_SIZE;
+    // Monta quadro inicial compativel com `yasmin_switch_kstack`:
+    // [r15, r14, r13=user_rsp, r12=entry_rip, rbx, rbp, ret=yasmin_task_usermode_entry]
+    let init_krsp = kstack_top - 56;
+    unsafe {
+        let sp = init_krsp as *mut u64;
+        sp.add(0).write(0); // r15
+        sp.add(1).write(0); // r14
+        sp.add(2).write(user_rsp); // r13
+        sp.add(3).write(entry_rip); // r12
+        sp.add(4).write(0); // rbx
+        sp.add(5).write(0); // rbp
+        sp.add(6).write(yasmin_task_usermode_entry as *const () as u64);
+    }
+
+    interrupts::without_interrupts(|| {
+        let mut sched = SCHED.lock();
+        let Some(slot_idx) = (1..MAX_TASKS).find(|&i| sched.tasks[i].state == ProcState::Unused) else {
+            if let Some(ref mut pmm) = *PMM.lock() {
+                for p in 0..KSTACK_PAGES {
+                    pmm.free_frame(kstack_phys + (p as u64) * PAGE_SIZE);
+                }
+            }
+            return Err("LIMITE DE PROCESSOS SIMULTANEOS ATINGIDO");
+        };
+
+        let mut fds = vfs::default_stdio_fds();
+        if let Some(ov) = stdio_override {
+            let [s0, s1, s2] = ov;
+            if let Some(h0) = s0 { fds[0] = Some(h0); }
+            if let Some(h1) = s1 { fds[1] = Some(h1); }
+            if let Some(h2) = s2 { fds[2] = Some(h2); }
+        }
+        let norm_cwd = vfs::components_to_unix(&vfs::normalize_components("/", cwd));
+
+        let slot = &mut sched.tasks[slot_idx];
+        *slot = TaskSlot {
+            state: ProcState::Ready,
+            kind,
+            pid,
+            name: name.to_string(),
+            cr3_phys,
+            kstack_phys,
+            kstack_top,
+            saved_krsp: init_krsp,
+            fx_area: FxArea::clean_sse(),
+            brk_or_heap,
+            pages_mapped,
+            resolved_imports,
+            text_color_rgb: 0x00122436,
+            win_slot: None,
+            stdout: Vec::new(),
+            message_box: None,
+            exit_code: 0,
+            cpu_ticks: 0,
+            slice_left: QUANTUM_TICKS,
+            launched_from_shell,
+            cwd: norm_cwd,
+            cmdline: cmdline.to_string(),
+            fds,
+        };
+
+        ACTIVE_USER_PROCS.fetch_add(1, Ordering::Relaxed);
+        Ok(pid)
+    })
+}
+
+fn wake_ready_tasks_locked(sched: &mut Scheduler, now_ticks: u64) {
+    for i in 1..MAX_TASKS {
+        match sched.tasks[i].state {
+            ProcState::Sleeping(until) if now_ticks >= until => {
+                sched.tasks[i].state = ProcState::Ready;
+            }
+            ProcState::WaitingEvent => {
+                if let Some(ws) = sched.tasks[i].win_slot {
+                    if app_host::has_event(ws) {
+                        sched.tasks[i].state = ProcState::Ready;
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+/// Seleciona proxima tarefa:
+/// - Se estamos em um processo Ring 3 e o Desktop (slot 0) esta Pronto, intercalamos o compositor
+///   a cada fatia para manter cursor 60-100 FPS, arraste Aero suave e entrada PS/2 instantanea!
+/// - Se estamos no Desktop (slot 0), escolhemos o proximo processo Ring 3 `Ready` em Round-Robin!
+fn pick_next_locked(sched: &mut Scheduler, prefer_desktop: bool) -> Option<usize> {
+    if prefer_desktop && sched.current != 0 && sched.tasks[0].state == ProcState::Ready {
+        return Some(0);
+    }
+
+    let start = sched.rr_cursor.clamp(1, MAX_TASKS - 1);
+    for step in 0..(MAX_TASKS - 1) {
+        let idx = 1 + ((start - 1 + step) % (MAX_TASKS - 1));
+        if sched.tasks[idx].state == ProcState::Ready {
+            sched.rr_cursor = 1 + (idx % (MAX_TASKS - 1));
+            return Some(idx);
+        }
+    }
+
+    if sched.current != 0 && sched.tasks[0].state == ProcState::Ready {
+        return Some(0);
+    }
+    None
+}
+
+fn prepare_switch_locked(sched: &mut Scheduler, next_idx: usize) -> Option<SwitchPlan> {
+    let cur_idx = sched.current;
+    if cur_idx == next_idx {
+        return None;
+    }
+
+    if sched.tasks[cur_idx].state == ProcState::Running {
+        sched.tasks[cur_idx].state = ProcState::Ready;
+    }
+    sched.tasks[next_idx].state = ProcState::Running;
+    sched.tasks[next_idx].slice_left = QUANTUM_TICKS;
+    sched.current = next_idx;
+
+    let tasks_ptr = sched.tasks.as_mut_ptr();
+    unsafe {
+        let cur_ptr = tasks_ptr.add(cur_idx);
+        let next_ptr = tasks_ptr.add(next_idx);
+        let new_kstack_top = if next_idx == 0 {
+            syscall::default_syscall_rsp()
+        } else {
+            (*next_ptr).kstack_top
+        };
+        let new_cr3 = if next_idx == 0 {
+            vmm::kernel_cr3()
+        } else {
+            (*next_ptr).cr3_phys
+        };
+        Some(SwitchPlan {
+            old_rsp_ptr: &raw mut (*cur_ptr).saved_krsp,
+            new_rsp: (*next_ptr).saved_krsp,
+            old_fx_ptr: (*cur_ptr).fx_area.0.as_mut_ptr(),
+            new_fx_ptr: (*next_ptr).fx_area.0.as_ptr(),
+            new_cr3,
+            new_kstack_top,
+        })
+    }
+}
+
+#[inline]
+unsafe fn execute_switch(plan: SwitchPlan) {
+    let tss_rsp0 = if plan.new_cr3 == vmm::kernel_cr3() {
+        gdt::default_rsp0()
+    } else {
+        plan.new_kstack_top
+    };
+    gdt::set_tss_rsp0(tss_rsp0);
+    syscall::set_syscall_kernel_rsp(plan.new_kstack_top);
+    unsafe {
+        vmm::switch_cr3(plan.new_cr3);
+        yasmin_switch_kstack(plan.old_rsp_ptr, plan.new_rsp, plan.old_fx_ptr, plan.new_fx_ptr);
+    }
+}
+
+/// Chamado pelo loop principal do Compositor Desktop (Task 0) para dar CPU aos processos Ring 3!
+pub fn schedule_from_desktop() -> bool {
+    let was_enabled = interrupts::are_enabled();
+    interrupts::disable();
+
+    let plan = {
+        let mut sched = SCHED.lock();
+        if !sched.initialized {
+            None
+        } else {
+            wake_ready_tasks_locked(&mut sched, idt::ticks());
+            pick_next_locked(&mut sched, false).and_then(|next| prepare_switch_locked(&mut sched, next))
+        }
+    };
+
+    let switched = if let Some(p) = plan {
+        unsafe { execute_switch(p); }
+        true
+    } else {
+        false
+    };
+
+    if was_enabled {
+        interrupts::enable();
+    }
+    switched
+}
+
+/// Chamado a cada tick (100 Hz) da ISR do Local APIC Timer!
+/// Quando `from_user == true` (CPU interrompida em Ring 3), aplica preempcao real!
+pub fn on_timer_tick(now_ticks: u64, from_user: bool) {
+    let plan = {
+        let Some(mut sched) = SCHED.try_lock() else { return; };
+        if !sched.initialized {
+            return;
+        }
+        wake_ready_tasks_locked(&mut sched, now_ticks);
+        let cur = sched.current;
+        if cur != 0 {
+            sched.tasks[cur].cpu_ticks += 1;
+            if from_user {
+                sched.tasks[cur].slice_left = sched.tasks[cur].slice_left.saturating_sub(1);
+                if sched.tasks[cur].slice_left == 0 {
+                    pick_next_locked(&mut sched, true)
+                        .and_then(|next| prepare_switch_locked(&mut sched, next))
+                } else {
+                    None
+                }
+            } else {
+                None
+            }
+        } else {
+            None
+        }
+    };
+
+    if let Some(p) = plan {
+        unsafe { execute_switch(p); }
+    }
+}
+
+/// Cede voluntariamente o restante da fatia de CPU (IF deve continuar desabilitado ao retornar para syscall).
+pub fn yield_current() {
+    interrupts::disable();
+    let plan = {
+        let mut sched = SCHED.lock();
+        wake_ready_tasks_locked(&mut sched, idt::ticks());
+        pick_next_locked(&mut sched, true).and_then(|next| prepare_switch_locked(&mut sched, next))
+    };
+    if let Some(p) = plan {
+        unsafe { execute_switch(p); }
+    }
+}
+
+/// Coloca o processo Ring 3 atual para dormir por `ms` milissegundos sem travar o Desktop nem outros apps!
+pub fn sleep_current_ms(ms: u64) {
+    interrupts::disable();
+    let ticks_wait = (ms.div_ceil(10)).max(1);
+    let until = idt::ticks() + ticks_wait;
+    let plan = {
+        let mut sched = SCHED.lock();
+        let cur = sched.current;
+        if cur != 0 {
+            sched.tasks[cur].state = ProcState::Sleeping(until);
+        }
+        wake_ready_tasks_locked(&mut sched, idt::ticks());
+        pick_next_locked(&mut sched, true).and_then(|next| prepare_switch_locked(&mut sched, next))
+    };
+    if let Some(p) = plan {
+        unsafe { execute_switch(p); }
+    }
+}
+
+/// Bloqueia de forma cooperativa ate chegar evento de mouse/teclado/fechar na janela Aero do processo!
+pub fn wait_window_event_for_current() -> AppEvent {
+    loop {
+        interrupts::disable();
+        let win_slot = {
+            let sched = SCHED.lock();
+            let cur = sched.current;
+            if cur == 0 {
+                return AppEvent::Quit;
+            }
+            sched.tasks[cur].win_slot
+        };
+
+        let Some(ws) = win_slot else {
+            return AppEvent::Quit;
+        };
+
+        if let Some(ev) = app_host::pop_event(ws) {
+            return ev;
+        }
+
+        let plan = {
+            let mut sched = SCHED.lock();
+            let cur = sched.current;
+            // Re-verifica com lock para evitar lost-wakeup
+            if app_host::has_event(ws) {
+                None
+            } else {
+                sched.tasks[cur].state = ProcState::WaitingEvent;
+                pick_next_locked(&mut sched, true).and_then(|next| prepare_switch_locked(&mut sched, next))
+            }
+        };
+
+        if let Some(p) = plan {
+            unsafe { execute_switch(p); }
+        }
+    }
+}
+
+pub fn wake_pid(pid: u64) {
+    interrupts::without_interrupts(|| {
+        let mut sched = SCHED.lock();
+        for i in 1..MAX_TASKS {
+            if sched.tasks[i].pid == pid && matches!(sched.tasks[i].state, ProcState::WaitingEvent | ProcState::Sleeping(_)) {
+                sched.tasks[i].state = ProcState::Ready;
+            }
+        }
+    });
+}
+
+/// Encerra o processo Ring 3 em execucao, fecha todos os seus FDs/pipes e troca de tarefa!
+pub fn exit_current(exit_code: i64) -> ! {
+    interrupts::disable();
+    let (pid, win_slot, closed_fds) = {
+        let mut sched = SCHED.lock();
+        let cur = sched.current;
+        assert!(cur != 0, "Tentativa de encerrar Task 0!");
+        sched.tasks[cur].exit_code = exit_code;
+        sched.tasks[cur].state = ProcState::Zombie;
+        let fds = core::mem::replace(&mut sched.tasks[cur].fds, [const { None }; MAX_FDS]);
+        (sched.tasks[cur].pid, sched.tasks[cur].win_slot, fds)
+    };
+
+    // Fecha FDs fora do lock do escalonador: da flush em arquivos FAT32 e sinaliza EOF nos pipes!
+    drop(closed_fds);
+
+    if win_slot.is_some() {
+        app_host::close_windows_for_pid(pid);
+    }
+
+    let plan = {
+        let mut sched = SCHED.lock();
+        wake_ready_tasks_locked(&mut sched, idt::ticks());
+        let next = pick_next_locked(&mut sched, true).unwrap_or(0);
+        prepare_switch_locked(&mut sched, next).expect("Falha ao voltar para Task 0 no exit")
+    };
+
+    unsafe {
+        execute_switch(plan);
+    }
+    unreachable!()
+}
+
+/// Chamado pelos handlers de excecao da IDT (#PF, #GP, #UD, #DE) quando um processo Ring 3 falha!
+pub fn fault_exit_current(fault_name: &str, rip: u64, sig: i64) -> ! {
+    interrupts::disable();
+    {
+        let mut sched = SCHED.lock();
+        let cur = sched.current;
+        if cur != 0 {
+            let msg = format!("\n[FALHA ISOLADA PELO KERNEL] {} em RIP={:#x} (PID={} encerrado sem afetar o sistema)\n", fault_name, rip, sched.tasks[cur].pid);
+            sched.tasks[cur].stdout.extend_from_slice(msg.as_bytes());
+        }
+    }
+    exit_current(sig)
+}
+
+/// Mata um processo externo pelo PID (comando `kill <pid>` ou fechar janela travada).
+pub fn kill_pid(target_pid: u64) -> bool {
+    if target_pid == 0 {
+        return false;
+    }
+    let mut dropped_fds: Option<[Option<FileHandle>; MAX_FDS]> = None;
+    let killed = interrupts::without_interrupts(|| {
+        let mut sched = SCHED.lock();
+        let mut found = false;
+        for i in 1..MAX_TASKS {
+            if sched.tasks[i].pid == target_pid
+                && !matches!(sched.tasks[i].state, ProcState::Unused | ProcState::Zombie)
+                && i != sched.current
+            {
+                sched.tasks[i].exit_code = -9;
+                sched.tasks[i].state = ProcState::Zombie;
+                dropped_fds = Some(core::mem::replace(&mut sched.tasks[i].fds, [const { None }; MAX_FDS]));
+                found = true;
+                break;
+            }
+        }
+        found
+    });
+    drop(dropped_fds);
+    if killed {
+        app_host::close_windows_for_pid(target_pid);
+    }
+    killed
+}
+
+/// Colhe processos `Zombie` a partir do Task 0, liberando 100% da tabela CR3 e da pilha de kernel!
+pub fn reap_zombies() -> Vec<ReapedProc> {
+    let mut out = Vec::new();
+    loop {
+        let Some(zombie_data) = interrupts::without_interrupts(|| {
+            let mut sched = SCHED.lock();
+            let idx = (1..MAX_TASKS).find(|&i| sched.tasks[i].state == ProcState::Zombie)?;
+            let t = &mut sched.tasks[idx];
+            let cr3 = t.cr3_phys;
+            let kstack_phys = t.kstack_phys;
+            let item = (
+                cr3,
+                kstack_phys,
+                t.pid,
+                core::mem::take(&mut t.name),
+                t.kind,
+                t.exit_code,
+                t.resolved_imports,
+                String::from_utf8_lossy(&t.stdout).to_string(),
+                t.message_box.take(),
+                t.win_slot.is_some(),
+                t.launched_from_shell,
+            );
+            *t = TaskSlot::empty();
+            ACTIVE_USER_PROCS.fetch_sub(1, Ordering::Relaxed);
+            Some(item)
+        }) else {
+            break;
+        };
+
+        let (cr3, kstack_phys, pid, name, kind, exit_code, resolved_imports, output, message_box, had_gui_window, launched_from_shell) = zombie_data;
+        let pages_freed = vmm::destroy_user_cr3(cr3);
+        if kstack_phys != 0 {
+            if let Some(ref mut pmm) = *PMM.lock() {
+                for p in 0..KSTACK_PAGES {
+                    pmm.free_frame(kstack_phys + (p as u64) * PAGE_SIZE);
+                }
+            }
+        }
+
+        serial_println!(
+            "[SCHED] Processo '{}' (PID={}, CR3={:#x}) recolhido: exit={} | {} paginas liberadas.",
+            name, pid, cr3, exit_code, pages_freed
+        );
+
+        out.push(ReapedProc {
+            pid,
+            name,
+            kind,
+            exit_code,
+            pages_freed,
+            resolved_imports,
+            output,
+            message_box,
+            had_gui_window,
+            launched_from_shell,
+        });
+    }
+    out
+}
+
+pub fn list_processes() -> Vec<ProcSnapshot> {
+    interrupts::without_interrupts(|| {
+        let sched = SCHED.lock();
+        let mut list = Vec::new();
+        for i in 0..MAX_TASKS {
+            let t = &sched.tasks[i];
+            if t.state != ProcState::Unused {
+                list.push(ProcSnapshot {
+                    pid: t.pid,
+                    name: t.name.clone(),
+                    kind: t.kind,
+                    state: t.state,
+                    cr3_phys: t.cr3_phys,
+                    pages_mapped: t.pages_mapped,
+                    cpu_ticks: t.cpu_ticks,
+                    has_window: i == 0 || t.win_slot.is_some(),
+                });
+            }
+        }
+        list
+    })
+}
+
+// ---- Helpers rapidos para Syscalls Linux e Win32 acessarem o processo atual ----
+
+pub fn with_current_mut<R>(f: impl FnOnce(&mut TaskSlot) -> R) -> Option<R> {
+    let mut sched = SCHED.lock();
+    let cur = sched.current;
+    if cur == 0 || sched.tasks[cur].state == ProcState::Unused {
+        None
+    } else {
+        Some(f(&mut sched.tasks[cur]))
+    }
+}
+
+pub fn current_pid() -> u64 {
+    let sched = SCHED.lock();
+    sched.tasks[sched.current].pid
+}
+
+pub fn current_win_slot() -> Option<usize> {
+    let sched = SCHED.lock();
+    sched.tasks[sched.current].win_slot
+}
+
+pub fn current_cwd() -> String {
+    interrupts::without_interrupts(|| {
+        let sched = SCHED.lock();
+        let c = &sched.tasks[sched.current].cwd;
+        if c.is_empty() { String::from("/") } else { c.clone() }
+    })
+}
+
+pub fn set_current_cwd(new_cwd: String) {
+    interrupts::without_interrupts(|| {
+        let mut sched = SCHED.lock();
+        let cur = sched.current;
+        if cur != 0 {
+            sched.tasks[cur].cwd = new_cwd;
+        }
+    });
+}
+
+pub fn get_fd(fd: usize) -> Option<FileHandle> {
+    if fd >= MAX_FDS {
+        return None;
+    }
+    interrupts::without_interrupts(|| {
+        let sched = SCHED.lock();
+        sched.tasks[sched.current].fds[fd].clone()
+    })
+}
+
+pub fn alloc_fd(handle: FileHandle) -> Option<usize> {
+    interrupts::without_interrupts(|| {
+        let mut sched = SCHED.lock();
+        let cur = sched.current;
+        if cur == 0 {
+            return None;
+        }
+        let slot = (0..MAX_FDS).find(|&i| sched.tasks[cur].fds[i].is_none())?;
+        sched.tasks[cur].fds[slot] = Some(handle);
+        Some(slot)
+    })
+}
+
+pub fn set_fd(fd: usize, handle: Option<FileHandle>) -> Option<FileHandle> {
+    if fd >= MAX_FDS {
+        return None;
+    }
+    interrupts::without_interrupts(|| {
+        let mut sched = SCHED.lock();
+        let cur = sched.current;
+        if cur == 0 {
+            None
+        } else {
+            core::mem::replace(&mut sched.tasks[cur].fds[fd], handle)
+        }
+    })
+}
+

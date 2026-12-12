@@ -1,4 +1,3 @@
-use spin::Lazy;
 use x86_64::VirtAddr;
 use x86_64::instructions::segmentation::{CS, DS, ES, SS, Segment};
 use x86_64::instructions::tables::load_tss;
@@ -13,19 +12,8 @@ struct AlignedStack([u8; 4096 * 5]);
 static mut DOUBLE_FAULT_STACK: AlignedStack = AlignedStack([0; 4096 * 5]);
 static mut KERNEL_PRIV_STACK: AlignedStack = AlignedStack([0; 4096 * 5]);
 
-static TSS: Lazy<TaskStateSegment> = Lazy::new(|| {
-    let mut tss = TaskStateSegment::new();
-    // Pilha de Ring 0 usada automaticamente pela CPU quando uma IRQ dispara em Ring 3!
-    tss.privilege_stack_table[0] = {
-        let start = VirtAddr::from_ptr(&raw const KERNEL_PRIV_STACK);
-        start + (4096 * 5) as u64
-    };
-    tss.interrupt_stack_table[DOUBLE_FAULT_IST_INDEX as usize] = {
-        let start = VirtAddr::from_ptr(&raw const DOUBLE_FAULT_STACK);
-        start + (4096 * 5) as u64
-    };
-    tss
-});
+static mut TSS: TaskStateSegment = TaskStateSegment::new();
+static mut GDT_STORAGE: Option<(GlobalDescriptorTable, Selectors)> = None;
 
 #[derive(Clone, Copy)]
 pub struct Selectors {
@@ -36,38 +24,57 @@ pub struct Selectors {
     pub tss: SegmentSelector,
 }
 
-static GDT: Lazy<(GlobalDescriptorTable, Selectors)> = Lazy::new(|| {
-    let mut gdt = GlobalDescriptorTable::new();
-    // ORDEM EXATA exigida pelo MSR STAR do AMD64 SYSCALL/SYSRET:
-    // 0x08: Kernel Code | 0x10: Kernel Data | 0x1B: User Data | 0x23: User Code
-    let kernel_code = gdt.append(Descriptor::kernel_code_segment());
-    let kernel_data = gdt.append(Descriptor::kernel_data_segment());
-    let user_data = gdt.append(Descriptor::user_data_segment());
-    let user_code = gdt.append(Descriptor::user_code_segment());
-    let tss = gdt.append(Descriptor::tss_segment(&TSS));
-    (
-        gdt,
-        Selectors {
+pub fn default_rsp0() -> u64 {
+    let start = VirtAddr::from_ptr(&raw const KERNEL_PRIV_STACK);
+    (start + (4096 * 5) as u64).as_u64()
+}
+
+pub fn init() {
+    unsafe {
+        let tss = &mut *(&raw mut TSS);
+        tss.privilege_stack_table[0] = VirtAddr::new(default_rsp0());
+        tss.interrupt_stack_table[DOUBLE_FAULT_IST_INDEX as usize] = {
+            let start = VirtAddr::from_ptr(&raw const DOUBLE_FAULT_STACK);
+            start + (4096 * 5) as u64
+        };
+
+        let mut gdt = GlobalDescriptorTable::new();
+        // ORDEM EXATA exigida pelo MSR STAR do AMD64 SYSCALL/SYSRET:
+        // 0x08: Kernel Code | 0x10: Kernel Data | 0x1B: User Data | 0x23: User Code
+        let kernel_code = gdt.append(Descriptor::kernel_code_segment());
+        let kernel_data = gdt.append(Descriptor::kernel_data_segment());
+        let user_data = gdt.append(Descriptor::user_data_segment());
+        let user_code = gdt.append(Descriptor::user_code_segment());
+        let tss_sel = gdt.append(Descriptor::tss_segment(&*(&raw const TSS)));
+
+        let sel = Selectors {
             kernel_code,
             kernel_data,
             user_data,
             user_code,
-            tss,
-        },
-    )
-});
+            tss: tss_sel,
+        };
+        *(&raw mut GDT_STORAGE) = Some((gdt, sel));
+        let stored = (&*(&raw const GDT_STORAGE)).as_ref().unwrap();
+        stored.0.load();
 
-pub fn init() {
-    GDT.0.load();
+        CS::set_reg(stored.1.kernel_code);
+        SS::set_reg(stored.1.kernel_data);
+        DS::set_reg(stored.1.kernel_data);
+        ES::set_reg(stored.1.kernel_data);
+        load_tss(stored.1.tss);
+    }
+}
+
+/// Atualiza o RSP0 do TSS a cada troca de contexto para que interrupcoes em Ring 3
+/// caiam sempre na pilha de kernel exclusiva do processo em execucao!
+#[inline]
+pub fn set_tss_rsp0(rsp0: u64) {
     unsafe {
-        CS::set_reg(GDT.1.kernel_code);
-        SS::set_reg(GDT.1.kernel_data);
-        DS::set_reg(GDT.1.kernel_data);
-        ES::set_reg(GDT.1.kernel_data);
-        load_tss(GDT.1.tss);
+        (&mut *(&raw mut TSS)).privilege_stack_table[0] = VirtAddr::new(rsp0);
     }
 }
 
 pub fn selectors() -> Selectors {
-    GDT.1
+    unsafe { (&*(&raw const GDT_STORAGE)).as_ref().expect("GDT nao inicializada").1 }
 }

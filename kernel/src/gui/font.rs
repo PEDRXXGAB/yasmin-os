@@ -3,7 +3,8 @@ use alloc::collections::BTreeMap;
 use alloc::vec;
 use alloc::vec::Vec;
 
-static ARIAL_TTF: &[u8] = include_bytes!("../../assets/arial.ttf");
+static ARIAL_REG: &[u8] = include_bytes!("../../assets/arial.ttf");
+static ARIAL_BOLD: &[u8] = include_bytes!("../../assets/arial_bold.ttf");
 
 pub struct CachedGlyph {
     pub width: usize,
@@ -15,30 +16,38 @@ pub struct CachedGlyph {
 }
 
 pub struct ArialFont {
-    font: FontRef<'static>,
-    cache: BTreeMap<(char, u16), CachedGlyph>,
+    regular: FontRef<'static>,
+    bold: FontRef<'static>,
+    cache: BTreeMap<(char, u16, bool), CachedGlyph>,
 }
 
 impl ArialFont {
     pub fn new() -> Option<Self> {
-        let font = FontRef::try_from_slice(ARIAL_TTF).ok()?;
+        let regular = FontRef::try_from_slice(ARIAL_REG).ok()?;
+        let bold = FontRef::try_from_slice(ARIAL_BOLD).unwrap_or(regular.clone());
         Some(Self {
-            font,
+            regular,
+            bold,
             cache: BTreeMap::new(),
         })
     }
 
     pub fn get_glyph(&mut self, ch: char, px: u16) -> &CachedGlyph {
-        let key = (ch, px);
+        self.get_glyph_ex(ch, px, false)
+    }
+
+    pub fn get_glyph_ex(&mut self, ch: char, px: u16, is_bold: bool) -> &CachedGlyph {
+        let key = (ch, px, is_bold);
         if !self.cache.contains_key(&key) {
+            let fref = if is_bold { &self.bold } else { &self.regular };
             let scale = PxScale::from(px as f32);
-            let scaled = self.font.as_scaled(scale);
-            let gid = self.font.glyph_id(ch);
+            let scaled = fref.as_scaled(scale);
+            let gid = fref.glyph_id(ch);
             let advance = (scaled.h_advance(gid) + 0.5) as i32;
             let ascent = scaled.ascent();
 
             let glyph = gid.with_scale_and_position(scale, point(0.0, ascent));
-            let cached = if let Some(outlined) = self.font.outline_glyph(glyph) {
+            let cached = if let Some(outlined) = fref.outline_glyph(glyph) {
                 let bb = outlined.px_bounds();
                 let w = ((bb.max.x - bb.min.x) as i32).max(0) as usize;
                 let h = ((bb.max.y - bb.min.y) as i32).max(0) as usize;
@@ -64,9 +73,13 @@ impl ArialFont {
     }
 
     pub fn measure_width(&mut self, text: &str, px: u16) -> usize {
+        self.measure_width_ex(text, px, false)
+    }
+
+    pub fn measure_width_ex(&mut self, text: &str, px: u16, is_bold: bool) -> usize {
         let mut total = 0i32;
         for ch in text.chars() {
-            total += self.get_glyph(ch, px).advance;
+            total += self.get_glyph_ex(ch, px, is_bold).advance;
         }
         total.max(0) as usize
     }

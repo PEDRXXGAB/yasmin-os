@@ -4,7 +4,8 @@ use alloc::vec;
 use alloc::vec::Vec;
 use spin::Mutex;
 
-use crate::drivers::ahci;
+use crate::drivers;
+use crate::fs::partition;
 use crate::serial_println;
 
 #[derive(Clone, Debug)]
@@ -17,8 +18,8 @@ pub struct DirEntry {
 
 pub struct Fat32Volume {
     pub label: String,
-    #[allow(dead_code)]
     pub part_lba: u64,
+    pub total_sectors: u64,
     sectors_per_cluster: u32,
     num_fats: u64,
     fat_size_32: u64,
@@ -35,118 +36,54 @@ fn rd_u32(b: &[u8], off: usize) -> u32 {
     u32::from_le_bytes([b[off], b[off + 1], b[off + 2], b[off + 3]])
 }
 
-fn rd_u64(b: &[u8], off: usize) -> u64 {
-    u64::from_le_bytes([
-        b[off], b[off + 1], b[off + 2], b[off + 3],
-        b[off + 4], b[off + 5], b[off + 6], b[off + 7],
-    ])
-}
-
 fn wr_u16(b: &mut [u8], off: usize, v: u16) {
-    let bytes = v.to_le_bytes();
-    b[off] = bytes[0];
-    b[off + 1] = bytes[1];
+    b[off..off + 2].copy_from_slice(&v.to_le_bytes());
 }
 
 fn wr_u32(b: &mut [u8], off: usize, v: u32) {
-    let bytes = v.to_le_bytes();
-    b[off..off + 4].copy_from_slice(&bytes);
+    b[off..off + 4].copy_from_slice(&v.to_le_bytes());
 }
 
-fn is_valid_fat32_bpb(sec: &[u8; 512]) -> bool {
-    if rd_u16(sec, 510) != 0xAA55 { return false; }
-    let bps = rd_u16(sec, 11);
-    let spc = sec[13];
-    let fat_sz_16 = rd_u16(sec, 22);
-    let fat_sz_32 = rd_u32(sec, 36);
-    let root_clus = rd_u32(sec, 44);
-    bps == 512 && spc > 0 && spc.is_power_of_two() && fat_sz_16 == 0 && fat_sz_32 > 0 && root_clus >= 2
-}
-
-fn find_fat32_partition() -> Option<(u64, [u8; 512])> {
-    let mut sec0 = [0u8; 512];
-    ahci::read_sectors(0, 1, &mut sec0).ok()?;
-
-    if is_valid_fat32_bpb(&sec0) {
-        return Some((0, sec0));
-    }
-    if rd_u16(&sec0, 510) != 0xAA55 {
-        return None;
-    }
-
-    if sec0[446 + 4] == 0xEE {
-        let mut gpt_hdr = [0u8; 512];
-        if ahci::read_sectors(1, 1, &mut gpt_hdr).is_ok() && &gpt_hdr[0..8] == b"EFI PART" {
-            let entries_lba = rd_u64(&gpt_hdr, 72);
-            let num_entries = rd_u32(&gpt_hdr, 80).min(32);
-            let entry_size = rd_u32(&gpt_hdr, 84) as usize;
-            if entry_size >= 128 {
-                let mut table_sec = [0u8; 512];
-                for i in 0..num_entries {
-                    let byte_off = (i as usize) * entry_size;
-                    let lba = entries_lba + (byte_off / 512) as u64;
-                    let off = byte_off % 512;
-                    if off + 128 > 512 { continue; }
-                    if ahci::read_sectors(lba, 1, &mut table_sec).is_err() { break; }
-                    let first_lba = rd_u64(&table_sec, off + 32);
-                    if first_lba == 0 { continue; }
-                    let mut psec = [0u8; 512];
-                    if ahci::read_sectors(first_lba, 1, &mut psec).is_ok() && is_valid_fat32_bpb(&psec) {
-                        return Some((first_lba, psec));
-                    }
-                }
-            }
-        }
-    }
-
-    for i in 0..4 {
-        let off = 446 + i * 16;
-        let ptype = sec0[off + 4];
-        if ptype == 0x0B || ptype == 0x0C || ptype == 0xEF {
-            let first_lba = rd_u32(&sec0, off + 8) as u64;
-            let mut psec = [0u8; 512];
-            if first_lba > 0 && ahci::read_sectors(first_lba, 1, &mut psec).is_ok() && is_valid_fat32_bpb(&psec) {
-                return Some((first_lba, psec));
-            }
-        }
-    }
-    None
-}
-
-fn format_83_name(input: &str) -> ([u8; 11], String) {
+/// Converte nome para 8.3 (MAIUSCULO). `default_txt` mantem o comportamento legado do
+/// Bloco de Notas (sem extensao => .TXT); o VFS usa `false` para aceitar nomes sem extensao.
+fn format_83_name(input: &str, default_txt: bool) -> Result<([u8; 11], String), &'static str> {
     let clean_in = input.split(" (").next().unwrap_or(input).trim();
+    if clean_in.is_empty() || clean_in == "." || clean_in == ".." {
+        return Err("NOME DE ARQUIVO INVALIDO");
+    }
     let (raw_base, raw_ext) = match clean_in.rfind('.') {
-        Some(pos) => (&clean_in[..pos], &clean_in[pos + 1..]),
-        None => (clean_in, "TXT"),
+        Some(pos) if pos > 0 => (&clean_in[..pos], &clean_in[pos + 1..]),
+        _ => (clean_in, if default_txt { "TXT" } else { "" }),
     };
 
     let mut out = [b' '; 11];
     let mut b_len = 0usize;
     for ch in raw_base.chars() {
         let u = ch.to_ascii_uppercase();
-        if (u.is_ascii_alphanumeric() || u == '_' || u == '-') && b_len < 8 {
+        if (u.is_ascii_alphanumeric() || u == '_' || u == '-' || u == '~') && b_len < 8 {
             out[b_len] = u as u8;
             b_len += 1;
         }
     }
     if b_len == 0 {
-        out[0..4].copy_from_slice(b"NOTA");
+        if default_txt {
+            out[0..4].copy_from_slice(b"NOTA");
+        } else {
+            return Err("NOME DE ARQUIVO INVALIDO");
+        }
     }
 
     let mut e_len = 0usize;
     for ch in raw_ext.chars() {
         let u = ch.to_ascii_uppercase();
-        if u.is_ascii_alphanumeric() && e_len < 3 {
+        if (u.is_ascii_alphanumeric() || u == '_' || u == '-') && e_len < 3 {
             out[8 + e_len] = u as u8;
             e_len += 1;
         }
     }
-    if e_len == 0 {
-        out[8..11].copy_from_slice(b"TXT");
-    }
 
     let display = parse_83_name(&out);
-    (out, display)
+    Ok((out, display))
 }
 
 fn parse_83_name(raw: &[u8]) -> String {
@@ -155,12 +92,31 @@ fn parse_83_name(raw: &[u8]) -> String {
     if ext.is_empty() { base.to_string() } else { format!("{}.{}", base, ext) }
 }
 
+/// Localizacao fisica de uma entrada de 32 bytes dentro de um diretorio.
+struct SlotLoc {
+    cluster: u32,
+    offset: usize,
+}
+
 impl Fat32Volume {
     fn mount() -> Option<Self> {
-        let (part_lba, bpb) = find_fat32_partition()?;
+        let parts = partition::scan_disk();
+        let part = parts
+            .iter()
+            .find(|p| p.is_fat32 && !p.type_name.contains("EFI") && !p.name.contains("EFI"))
+            .or_else(|| parts.iter().find(|p| p.is_fat32))?;
+        let part_lba = part.first_lba;
+
+        let mut bpb = [0u8; 512];
+        drivers::read_sectors(part_lba, 1, &mut bpb).ok()?;
+        if !partition::is_fat32_bpb(&bpb) {
+            return None;
+        }
+
         let sectors_per_cluster = bpb[13] as u32;
         let reserved_sectors = rd_u16(&bpb, 14) as u64;
         let num_fats = bpb[16] as u64;
+        let total_sectors = rd_u32(&bpb, 32) as u64;
         let fat_size_32 = rd_u32(&bpb, 36) as u64;
         let root_cluster = rd_u32(&bpb, 44);
 
@@ -169,18 +125,127 @@ impl Fat32Volume {
 
         let label = core::str::from_utf8(&bpb[71..82]).unwrap_or("YASMIN_C").trim().to_string();
         serial_println!(
-            "[FAT32] Unidade C:\\ montada (R/W)! Label='{}' | LBA={} | SPC={} | FATs={}",
-            label, part_lba, sectors_per_cluster, num_fats
+            "[FAT32] Unidade C:\\ montada (R/W)! Label='{}' | Particao {} #{} | LBA={} | SPC={} | {} MB",
+            label, part.scheme.label(), part.index, part_lba, sectors_per_cluster,
+            (total_sectors * 512) / (1024 * 1024)
         );
 
         Some(Self {
-            label, part_lba, sectors_per_cluster, num_fats, fat_size_32,
+            label, part_lba, total_sectors, sectors_per_cluster, num_fats, fat_size_32,
             fat_start_lba, data_start_lba, root_cluster,
         })
     }
 
+    pub fn mount_at_lba(part_lba: u64) -> Option<Self> {
+        let mut bpb = [0u8; 512];
+        drivers::read_sectors(part_lba, 1, &mut bpb).ok()?;
+        if !partition::is_fat32_bpb(&bpb) {
+            return None;
+        }
+        let sectors_per_cluster = bpb[13] as u32;
+        let reserved_sectors = rd_u16(&bpb, 14) as u64;
+        let num_fats = bpb[16] as u64;
+        let total_sectors = rd_u32(&bpb, 32) as u64;
+        let fat_size_32 = rd_u32(&bpb, 36) as u64;
+        let root_cluster = rd_u32(&bpb, 44);
+        let fat_start_lba = part_lba + reserved_sectors;
+        let data_start_lba = fat_start_lba + num_fats * fat_size_32;
+        let label = core::str::from_utf8(&bpb[71..82]).unwrap_or("EFI").trim().to_string();
+        Some(Self {
+            label, part_lba, total_sectors, sectors_per_cluster, num_fats, fat_size_32,
+            fat_start_lba, data_start_lba, root_cluster,
+        })
+    }
+
+    fn lfn_checksum(raw_83: &[u8; 11]) -> u8 {
+        let mut sum = 0u8;
+        for &b in raw_83 {
+            sum = (if (sum & 1) != 0 { 0x80u8 } else { 0u8 }).wrapping_add(sum >> 1).wrapping_add(b);
+        }
+        sum
+    }
+
+    fn make_lfn_entry(name: &str, csum: u8) -> [u8; 32] {
+        let mut e = [0xFFu8; 32];
+        e[0] = 0x41; // Last LFN entry (1..=13 chars)
+        e[11] = 0x0F; // ATTR_LONG_NAME
+        e[12] = 0;
+        e[13] = csum;
+        e[26] = 0;
+        e[27] = 0;
+        let mut chars: [u16; 13] = [0xFFFF; 13];
+        let mut idx = 0usize;
+        for b in name.bytes().take(12) {
+            chars[idx] = b as u16;
+            idx += 1;
+        }
+        if idx < 13 {
+            chars[idx] = 0x0000;
+        }
+        let offsets = [1usize, 3, 5, 7, 9, 14, 16, 18, 20, 22, 24, 28, 30];
+        for (i, &off) in offsets.iter().enumerate() {
+            wr_u16(&mut e, off, chars[i]);
+        }
+        e
+    }
+
+    pub fn write_lfn_file(&self, dir_cluster: u32, lfn_name: &str, data: &[u8]) -> Result<(), &'static str> {
+        let (raw_83, _) = format_83_name(lfn_name, false)?;
+        let first_clus = self.alloc_chain_with_data(data)?;
+        let cb = self.cluster_bytes();
+        let mut buf = vec![0u8; cb];
+        let dir = self.norm_dir(dir_cluster);
+        self.read_cluster(dir, &mut buf)?;
+        for off in (0..cb.saturating_sub(32)).step_by(32) {
+            if buf[off] == 0x00 && buf[off + 32] == 0x00 {
+                let csum = Self::lfn_checksum(&raw_83);
+                buf[off..off + 32].copy_from_slice(&Self::make_lfn_entry(lfn_name, csum));
+                buf[off + 32..off + 64].copy_from_slice(&Self::make_entry(&raw_83, 0x20, first_clus, data.len() as u32));
+                self.write_cluster(dir, &buf)?;
+                return Ok(());
+            }
+        }
+        self.free_chain(first_clus);
+        Err("DIRETORIO SEM ESPACO PARA LFN")
+    }
+
+    pub fn ensure_dir_path(&self, dirs: &[&str]) -> Result<u32, &'static str> {
+        let mut cur = self.root_cluster;
+        for &d in dirs {
+            if let Some(ent) = self.find_entry(cur, d) {
+                if !ent.is_dir {
+                    return Err("CONFLITO COM ARQUIVO");
+                }
+                cur = ent.first_cluster;
+            } else {
+                let _ = self.create_dir(cur, d)?;
+                let ent = self.find_entry(cur, d).ok_or("FALHA AO ABRIR PASTA CRIADA")?;
+                cur = ent.first_cluster;
+            }
+        }
+        Ok(cur)
+    }
+
+    #[inline]
+    fn cluster_bytes(&self) -> usize {
+        (self.sectors_per_cluster as usize) * 512
+    }
+
+    #[inline]
+    fn norm_dir(&self, c: u32) -> u32 {
+        if c < 2 { self.root_cluster } else { c }
+    }
+
     fn cluster_to_lba(&self, cluster: u32) -> u64 {
         self.data_start_lba + ((cluster as u64).saturating_sub(2)) * (self.sectors_per_cluster as u64)
+    }
+
+    fn read_cluster(&self, c: u32, buf: &mut [u8]) -> Result<(), &'static str> {
+        drivers::read_sectors(self.cluster_to_lba(c), self.sectors_per_cluster as u16, buf)
+    }
+
+    fn write_cluster(&self, c: u32, buf: &[u8]) -> Result<(), &'static str> {
+        drivers::write_sectors(self.cluster_to_lba(c), self.sectors_per_cluster as u16, buf)
     }
 
     fn next_cluster(&self, cluster: u32) -> Option<u32> {
@@ -189,7 +254,7 @@ impl Fat32Volume {
         let ent_offset = (fat_offset % 512) as usize;
 
         let mut sec = [0u8; 512];
-        ahci::read_sectors(fat_sector, 1, &mut sec).ok()?;
+        drivers::read_sectors(fat_sector, 1, &mut sec).ok()?;
         let val = rd_u32(&sec, ent_offset) & 0x0FFF_FFFF;
         if val >= 0x0FFF_FFF8 || val < 2 { None } else { Some(val) }
     }
@@ -202,29 +267,38 @@ impl Fat32Volume {
         let mut sec = [0u8; 512];
         for f in 0..self.num_fats {
             let lba = self.fat_start_lba + f * self.fat_size_32 + sec_rel;
-            ahci::read_sectors(lba, 1, &mut sec)?;
+            drivers::read_sectors(lba, 1, &mut sec)?;
             let old = rd_u32(&sec, ent_off);
             let new_val = (old & 0xF000_0000) | (value & 0x0FFF_FFFF);
             wr_u32(&mut sec, ent_off, new_val);
-            ahci::write_sectors(lba, 1, &sec)?;
+            drivers::write_sectors(lba, 1, &sec)?;
         }
         Ok(())
     }
 
+    fn max_cluster(&self) -> u32 {
+        let data_sectors = self.total_sectors.saturating_sub(self.data_start_lba - self.part_lba);
+        ((data_sectors / self.sectors_per_cluster as u64) + 1).min(self.fat_size_32 * 128) as u32
+    }
+
     fn alloc_cluster(&self, hint: u32) -> Result<u32, &'static str> {
-        let max_sectors = self.fat_size_32.min(512);
-        let start_sec = ((hint as u64) * 4) / 512;
+        let max_clus = self.max_cluster();
+        let start_sec = ((hint.max(2) as u64) * 4) / 512;
+        let total_secs = (max_clus as u64 * 4).div_ceil(512);
         let mut sec = [0u8; 512];
 
-        for s in start_sec..max_sectors {
-            ahci::read_sectors(self.fat_start_lba + s, 1, &mut sec)?;
-            for i in 0..128 {
-                let clus = (s as u32) * 128 + (i as u32);
-                if clus < 2 { continue; }
-                let val = rd_u32(&sec, i * 4) & 0x0FFF_FFFF;
-                if val == 0 {
-                    self.write_fat_entry(clus, 0x0FFF_FFFF)?;
-                    return Ok(clus);
+        // Varre a partir do hint e depois da posicao 0 ate o hint (busca circular)
+        for pass in 0..2 {
+            let (from, to) = if pass == 0 { (start_sec, total_secs) } else { (0, start_sec) };
+            for s in from..to {
+                drivers::read_sectors(self.fat_start_lba + s, 1, &mut sec)?;
+                for i in 0..128 {
+                    let clus = (s as u32) * 128 + (i as u32);
+                    if clus < 2 || clus > max_clus { continue; }
+                    if rd_u32(&sec, i * 4) & 0x0FFF_FFFF == 0 {
+                        self.write_fat_entry(clus, 0x0FFF_FFFF)?;
+                        return Ok(clus);
+                    }
                 }
             }
         }
@@ -233,7 +307,7 @@ impl Fat32Volume {
 
     fn free_chain(&self, start: u32) {
         let mut cur = Some(start);
-        for _ in 0..512 {
+        for _ in 0..(1u32 << 20) {
             let Some(c) = cur else { break; };
             if c < 2 { break; }
             let next = self.next_cluster(c);
@@ -242,122 +316,267 @@ impl Fat32Volume {
         }
     }
 
-    /// Grava (cria ou sobrescreve) um arquivo real na pasta `dir_cluster` do disco SATA FAT32!
-    pub fn write_file_in_dir(&self, dir_cluster: u32, filename: &str, data: &[u8]) -> Result<String, &'static str> {
-        let (raw_83, display_name) = format_83_name(filename);
-        let cluster_bytes = (self.sectors_per_cluster as usize) * 512;
-        let needed = data.len().max(1).div_ceil(cluster_bytes);
-
-        // 1. Aloca cadeia de clusters nova e grava os dados primeiro (seguro contra queda!)
-        let mut clusters = Vec::with_capacity(needed);
-        let mut hint = 2u32;
-        for _ in 0..needed {
-            match self.alloc_cluster(hint) {
-                Ok(c) => {
-                    hint = c + 1;
-                    clusters.push(c);
+    /// Procura uma entrada pelo nome 8.3 no diretorio (retorna local fisico + bytes da entrada).
+    fn find_slot(&self, dir_cluster: u32, raw: &[u8; 11]) -> Result<Option<(SlotLoc, [u8; 32])>, &'static str> {
+        let cb = self.cluster_bytes();
+        let mut buf = vec![0u8; cb];
+        let mut cur = Some(self.norm_dir(dir_cluster));
+        for _ in 0..4096 {
+            let Some(c) = cur else { break; };
+            self.read_cluster(c, &mut buf)?;
+            for off in (0..cb).step_by(32) {
+                let b0 = buf[off];
+                if b0 == 0x00 {
+                    return Ok(None);
                 }
-                Err(e) => {
-                    for &c in &clusters { let _ = self.write_fat_entry(c, 0); }
-                    return Err(e);
+                if b0 == 0xE5 || buf[off + 11] == 0x0F || (buf[off + 11] & 0x08) != 0 {
+                    continue;
+                }
+                if &buf[off..off + 11] == raw {
+                    let mut ent = [0u8; 32];
+                    ent.copy_from_slice(&buf[off..off + 32]);
+                    return Ok(Some((SlotLoc { cluster: c, offset: off }, ent)));
+                }
+            }
+            cur = self.next_cluster(c);
+        }
+        Ok(None)
+    }
+
+    /// Encontra slot livre no diretorio; se estiver cheio, encadeia um cluster novo (diretorio cresce!).
+    fn free_slot(&self, dir_cluster: u32) -> Result<SlotLoc, &'static str> {
+        let cb = self.cluster_bytes();
+        let mut buf = vec![0u8; cb];
+        let mut cur = self.norm_dir(dir_cluster);
+        for _ in 0..4096 {
+            self.read_cluster(cur, &mut buf)?;
+            for off in (0..cb).step_by(32) {
+                if buf[off] == 0x00 || buf[off] == 0xE5 {
+                    return Ok(SlotLoc { cluster: cur, offset: off });
+                }
+            }
+            match self.next_cluster(cur) {
+                Some(n) => cur = n,
+                None => {
+                    let newc = self.alloc_cluster(cur + 1)?;
+                    self.write_cluster(newc, &vec![0u8; cb])?;
+                    self.write_fat_entry(cur, newc)?;
+                    return Ok(SlotLoc { cluster: newc, offset: 0 });
                 }
             }
         }
-        for i in 0..(clusters.len().saturating_sub(1)) {
-            self.write_fat_entry(clusters[i], clusters[i + 1])?;
-        }
-        let first_clus = clusters[0];
+        Err("DIRETORIO FAT32 SEM SLOTS LIVRES")
+    }
 
-        let mut cbuf = vec![0u8; cluster_bytes];
+    fn write_slot(&self, loc: &SlotLoc, ent: &[u8; 32]) -> Result<(), &'static str> {
+        let mut buf = vec![0u8; self.cluster_bytes()];
+        self.read_cluster(loc.cluster, &mut buf)?;
+        buf[loc.offset..loc.offset + 32].copy_from_slice(ent);
+        self.write_cluster(loc.cluster, &buf)
+    }
+
+    fn alloc_cluster_no_flush(&self, hint: u32, sec_buf: &mut [u8; 512], cached_sec: &mut u64) -> Result<u32, &'static str> {
+        let max_clus = self.max_cluster();
+        let start_sec = ((hint.max(2) as u64) * 4) / 512;
+        let total_secs = (max_clus as u64 * 4).div_ceil(512);
+
+        for pass in 0..2 {
+            let (from, to) = if pass == 0 { (start_sec, total_secs) } else { (0, start_sec) };
+            for s in from..to {
+                if *cached_sec != s {
+                    drivers::read_sectors(self.fat_start_lba + s, 1, sec_buf)?;
+                    *cached_sec = s;
+                }
+                for i in 0..128 {
+                    let clus = (s as u32) * 128 + (i as u32);
+                    if clus < 2 || clus > max_clus { continue; }
+                    if rd_u32(sec_buf, i * 4) & 0x0FFF_FFFF == 0 {
+                        // Marca em cache para nao re-alocar na proxima iteracao
+                        wr_u32(sec_buf, i * 4, 0x0FFF_FFFF);
+                        return Ok(clus);
+                    }
+                }
+            }
+        }
+        Err("DISCO FAT32 CHEIO")
+    }
+
+    fn alloc_chain_with_data(&self, data: &[u8]) -> Result<u32, &'static str> {
+        let cb = self.cluster_bytes();
+        let needed = data.len().max(1).div_ceil(cb);
+        let mut clusters: Vec<u32> = Vec::with_capacity(needed);
+        let mut hint = 2u32;
+        let mut fat_sec = [0u8; 512];
+        let mut cached_sec = u64::MAX;
+
+        // 1. Reserva todos os clusters em RAM e grava a cadeia na FAT em lote (1 escrita por setor FAT!)
+        for _ in 0..needed {
+            let c = self.alloc_cluster_no_flush(hint, &mut fat_sec, &mut cached_sec)?;
+            hint = c + 1;
+            clusters.push(c);
+        }
+
+        // Grava os setores da FAT modificados de uma so vez nas 2 FATs
+        let mut cur_sec = u64::MAX;
+        let mut out_sec = [0u8; 512];
+        for (idx, &c) in clusters.iter().enumerate() {
+            let next_val = if idx + 1 < clusters.len() { clusters[idx + 1] } else { 0x0FFF_FFFF };
+            let fat_off = (c as u64) * 4;
+            let s_rel = fat_off / 512;
+            let e_off = (fat_off % 512) as usize;
+            if s_rel != cur_sec {
+                if cur_sec != u64::MAX {
+                    for f in 0..self.num_fats {
+                        drivers::write_sectors(self.fat_start_lba + f * self.fat_size_32 + cur_sec, 1, &out_sec)?;
+                    }
+                }
+                drivers::read_sectors(self.fat_start_lba + s_rel, 1, &mut out_sec)?;
+                cur_sec = s_rel;
+            }
+            let old = rd_u32(&out_sec, e_off);
+            wr_u32(&mut out_sec, e_off, (old & 0xF000_0000) | (next_val & 0x0FFF_FFFF));
+        }
+        if cur_sec != u64::MAX {
+            for f in 0..self.num_fats {
+                drivers::write_sectors(self.fat_start_lba + f * self.fat_size_32 + cur_sec, 1, &out_sec)?;
+            }
+        }
+
+        // 2. Grava os dados nos clusters
+        let mut cbuf = vec![0u8; cb];
         for (i, &c) in clusters.iter().enumerate() {
             cbuf.fill(0);
-            let start = i * cluster_bytes;
+            let start = i * cb;
             if start < data.len() {
-                let end = (start + cluster_bytes).min(data.len());
+                let end = (start + cb).min(data.len());
                 cbuf[..(end - start)].copy_from_slice(&data[start..end]);
             }
-            ahci::write_sectors(self.cluster_to_lba(c), self.sectors_per_cluster as u16, &cbuf)?;
+            self.write_cluster(c, &cbuf)?;
+        }
+        Ok(clusters[0])
+    }
+
+    fn make_entry(raw: &[u8; 11], attr: u8, first_clus: u32, size: u32) -> [u8; 32] {
+        let mut e = [0u8; 32];
+        e[0..11].copy_from_slice(raw);
+        e[11] = attr;
+        wr_u16(&mut e, 20, (first_clus >> 16) as u16);
+        wr_u16(&mut e, 26, (first_clus & 0xFFFF) as u16);
+        wr_u32(&mut e, 28, size);
+        e
+    }
+
+    /// Grava (cria ou sobrescreve) um arquivo real na pasta `dir_cluster` do disco SATA FAT32!
+    pub fn write_file_in_dir(&self, dir_cluster: u32, filename: &str, data: &[u8], default_txt: bool) -> Result<String, &'static str> {
+        let (raw_83, display_name) = format_83_name(filename, default_txt)?;
+        let existing = self.find_slot(dir_cluster, &raw_83)?;
+        if let Some((_, ent)) = &existing {
+            if ent[11] & 0x10 != 0 {
+                return Err("JA EXISTE UMA PASTA COM ESSE NOME");
+            }
         }
 
-        // 2. Atualiza entrada existente ou cria nova entrada 32-byte no diretorio
-        let target_dir = if dir_cluster < 2 { self.root_cluster } else { dir_cluster };
-        let mut dir_buf = vec![0u8; cluster_bytes];
-        let mut cur = Some(target_dir);
-        let mut free_slot: Option<(u32, usize)> = None;
+        // 1. Grava os dados numa cadeia nova primeiro (seguro contra queda de energia!)
+        let first_clus = self.alloc_chain_with_data(data)?;
 
-        for _ in 0..32 {
-            let Some(dc) = cur else { break; };
-            let dlba = self.cluster_to_lba(dc);
-            ahci::read_sectors(dlba, self.sectors_per_cluster as u16, &mut dir_buf)?;
-
-            for slot in (0..cluster_bytes).step_by(32) {
-                let first_b = dir_buf[slot];
-                if first_b == 0x00 {
-                    if free_slot.is_none() { free_slot = Some((dc, slot)); }
-                    cur = None;
-                    break;
+        // 2. Aponta a entrada de diretorio para a nova cadeia e libera a antiga
+        match existing {
+            Some((loc, mut ent)) => {
+                let old_clus = ((rd_u16(&ent, 20) as u32) << 16) | (rd_u16(&ent, 26) as u32);
+                ent[11] = 0x20;
+                wr_u16(&mut ent, 20, (first_clus >> 16) as u16);
+                wr_u16(&mut ent, 26, (first_clus & 0xFFFF) as u16);
+                wr_u32(&mut ent, 28, data.len() as u32);
+                self.write_slot(&loc, &ent)?;
+                if old_clus >= 2 && old_clus != first_clus {
+                    self.free_chain(old_clus);
                 }
-                if first_b == 0xE5 {
-                    if free_slot.is_none() { free_slot = Some((dc, slot)); }
-                    continue;
-                }
-                let attr = dir_buf[slot + 11];
-                if attr == 0x0F || (attr & 0x08) != 0 || (attr & 0x10) != 0 {
-                    continue;
-                }
-                if &dir_buf[slot..slot + 11] == &raw_83 {
-                    // Sobrescreve arquivo existente e libera os clusters antigos!
-                    let old_clus = ((rd_u16(&dir_buf, slot + 20) as u32) << 16) | (rd_u16(&dir_buf, slot + 26) as u32);
-                    dir_buf[slot + 11] = 0x20;
-                    wr_u16(&mut dir_buf, slot + 20, (first_clus >> 16) as u16);
-                    wr_u16(&mut dir_buf, slot + 26, (first_clus & 0xFFFF) as u16);
-                    wr_u32(&mut dir_buf, slot + 28, data.len() as u32);
-                    ahci::write_sectors(dlba, self.sectors_per_cluster as u16, &dir_buf)?;
-                    if old_clus >= 2 && old_clus != first_clus {
-                        self.free_chain(old_clus);
+            }
+            None => {
+                let loc = match self.free_slot(dir_cluster) {
+                    Ok(l) => l,
+                    Err(e) => {
+                        self.free_chain(first_clus);
+                        return Err(e);
                     }
-                    serial_println!("[FAT32] Arquivo '{}' atualizado no disco ({} bytes)!", display_name, data.len());
-                    return Ok(display_name);
-                }
-            }
-            if cur.is_some() {
-                cur = self.next_cluster(dc);
+                };
+                self.write_slot(&loc, &Self::make_entry(&raw_83, 0x20, first_clus, data.len() as u32))?;
             }
         }
-
-        // Cria nova entrada no primeiro slot livre encontrado
-        let Some((dc, slot)) = free_slot else {
-            self.free_chain(first_clus);
-            return Err("DIRETORIO FAT32 SEM SLOTS LIVRES");
-        };
-
-        let dlba = self.cluster_to_lba(dc);
-        ahci::read_sectors(dlba, self.sectors_per_cluster as u16, &mut dir_buf)?;
-        let was_end = dir_buf[slot] == 0x00;
-        dir_buf[slot..slot + 32].fill(0);
-        dir_buf[slot..slot + 11].copy_from_slice(&raw_83);
-        dir_buf[slot + 11] = 0x20; // ATTR_ARCHIVE
-        wr_u16(&mut dir_buf, slot + 20, (first_clus >> 16) as u16);
-        wr_u16(&mut dir_buf, slot + 26, (first_clus & 0xFFFF) as u16);
-        wr_u32(&mut dir_buf, slot + 28, data.len() as u32);
-        if was_end && slot + 32 < cluster_bytes {
-            dir_buf[slot + 32] = 0x00;
-        }
-        ahci::write_sectors(dlba, self.sectors_per_cluster as u16, &dir_buf)?;
-
-        serial_println!("[FAT32] Novo arquivo '{}' gravado no disco ({} bytes)!", display_name, data.len());
+        serial_println!("[FAT32] '{}' gravado no disco ({} bytes)", display_name, data.len());
         Ok(display_name)
+    }
+
+    /// Cria uma subpasta real (com entradas `.` e `..`) dentro de `parent_cluster`.
+    pub fn create_dir(&self, parent_cluster: u32, name: &str) -> Result<String, &'static str> {
+        let (raw, display) = format_83_name(name, false)?;
+        if self.find_slot(parent_cluster, &raw)?.is_some() {
+            return Err("JA EXISTE");
+        }
+        let cb = self.cluster_bytes();
+        let newc = self.alloc_cluster(2)?;
+        let parent = self.norm_dir(parent_cluster);
+        let parent_ref = if parent == self.root_cluster { 0 } else { parent };
+
+        let mut buf = vec![0u8; cb];
+        let mut dot = [b' '; 11];
+        dot[0] = b'.';
+        let mut dotdot = [b' '; 11];
+        dotdot[0] = b'.';
+        dotdot[1] = b'.';
+        buf[0..32].copy_from_slice(&Self::make_entry(&dot, 0x10, newc, 0));
+        buf[32..64].copy_from_slice(&Self::make_entry(&dotdot, 0x10, parent_ref, 0));
+        if let Err(e) = self.write_cluster(newc, &buf) {
+            let _ = self.write_fat_entry(newc, 0);
+            return Err(e);
+        }
+
+        let loc = match self.free_slot(parent) {
+            Ok(l) => l,
+            Err(e) => {
+                self.free_chain(newc);
+                return Err(e);
+            }
+        };
+        self.write_slot(&loc, &Self::make_entry(&raw, 0x10, newc, 0))?;
+        serial_println!("[FAT32] Pasta '{}' criada (cluster {})", display, newc);
+        Ok(display)
+    }
+
+    /// Remove arquivo (ou pasta vazia, se `want_dir`) liberando a cadeia de clusters.
+    pub fn remove_entry(&self, parent_cluster: u32, name: &str, want_dir: bool) -> Result<(), &'static str> {
+        let (raw, _) = format_83_name(name, false)?;
+        let Some((loc, mut ent)) = self.find_slot(parent_cluster, &raw)? else {
+            return Err("NAO ENCONTRADO");
+        };
+        let is_dir = ent[11] & 0x10 != 0;
+        if is_dir != want_dir {
+            return Err(if is_dir { "E UMA PASTA" } else { "NAO E UMA PASTA" });
+        }
+        let first = ((rd_u16(&ent, 20) as u32) << 16) | (rd_u16(&ent, 26) as u32);
+        if is_dir {
+            let has_children = self.list_dir(first).iter().any(|e| e.name != "..");
+            if has_children {
+                return Err("PASTA NAO ESTA VAZIA");
+            }
+        }
+        ent[0] = 0xE5;
+        self.write_slot(&loc, &ent)?;
+        if first >= 2 {
+            self.free_chain(first);
+        }
+        Ok(())
     }
 
     pub fn list_dir(&self, start_cluster: u32) -> Vec<DirEntry> {
         let mut entries = Vec::new();
-        let cluster_bytes = (self.sectors_per_cluster as usize) * 512;
-        let mut buf = vec![0u8; cluster_bytes];
+        let cb = self.cluster_bytes();
+        let mut buf = vec![0u8; cb];
 
-        let mut cur = Some(if start_cluster < 2 { self.root_cluster } else { start_cluster });
-        for _ in 0..64 {
+        let mut cur = Some(self.norm_dir(start_cluster));
+        for _ in 0..4096 {
             let Some(c) = cur else { break; };
-            if ahci::read_sectors(self.cluster_to_lba(c), self.sectors_per_cluster as u16, &mut buf).is_err() {
+            if self.read_cluster(c, &mut buf).is_err() {
                 break;
             }
             for chunk in buf.chunks_exact(32) {
@@ -390,15 +609,17 @@ impl Fat32Volume {
         if entry.is_dir { return Err("E UM DIRETORIO"); }
         let target_size = (entry.size as usize).min(max_bytes);
         let mut out = Vec::with_capacity(target_size);
-        let cluster_bytes = (self.sectors_per_cluster as usize) * 512;
-        let mut buf = vec![0u8; cluster_bytes];
+        if target_size == 0 {
+            return Ok(out);
+        }
+        let cb = self.cluster_bytes();
+        let mut buf = vec![0u8; cb];
 
         let mut cur = Some(entry.first_cluster);
-        for _ in 0..256 {
-            let Some(c) = cur else { break; };
+        while let Some(c) = cur {
             if out.len() >= target_size { break; }
-            ahci::read_sectors(self.cluster_to_lba(c), self.sectors_per_cluster as u16, &mut buf)?;
-            let take = (target_size - out.len()).min(cluster_bytes);
+            self.read_cluster(c, &mut buf)?;
+            let take = (target_size - out.len()).min(cb);
             out.extend_from_slice(&buf[..take]);
             cur = self.next_cluster(c);
         }
@@ -419,6 +640,14 @@ pub fn volume_label() -> Option<String> {
     VOLUME_C.lock().as_ref().map(|v| v.label.clone())
 }
 
+pub fn volume_size_mb() -> u64 {
+    VOLUME_C.lock().as_ref().map_or(0, |v| (v.total_sectors * 512) / (1024 * 1024))
+}
+
+pub fn is_mounted() -> bool {
+    VOLUME_C.lock().is_some()
+}
+
 pub fn root_cluster() -> u32 {
     VOLUME_C.lock().as_ref().map_or(2, |v| v.root_cluster)
 }
@@ -435,6 +664,35 @@ pub fn read_file(entry: &DirEntry, max_bytes: usize) -> Result<Vec<u8>, &'static
     VOLUME_C.lock().as_ref().ok_or("UNIDADE C:\\ NAO MONTADA")?.read_file(entry, max_bytes)
 }
 
+/// Gravacao legada (Bloco de Notas / comando `write`): sem extensao => `.TXT`.
 pub fn save_file(dir_cluster: u32, filename: &str, data: &[u8]) -> Result<String, &'static str> {
-    VOLUME_C.lock().as_ref().ok_or("UNIDADE C:\\ NAO MONTADA")?.write_file_in_dir(dir_cluster, filename, data)
+    VOLUME_C.lock().as_ref().ok_or("UNIDADE C:\\ NAO MONTADA")?.write_file_in_dir(dir_cluster, filename, data, true)
+}
+
+/// Gravacao exata usada pelo VFS (preserva nomes sem extensao).
+pub fn save_file_exact(dir_cluster: u32, filename: &str, data: &[u8]) -> Result<String, &'static str> {
+    VOLUME_C.lock().as_ref().ok_or("UNIDADE C:\\ NAO MONTADA")?.write_file_in_dir(dir_cluster, filename, data, false)
+}
+
+pub fn create_dir(parent_cluster: u32, name: &str) -> Result<String, &'static str> {
+    VOLUME_C.lock().as_ref().ok_or("UNIDADE C:\\ NAO MONTADA")?.create_dir(parent_cluster, name)
+}
+
+pub fn remove(parent_cluster: u32, name: &str, is_dir: bool) -> Result<(), &'static str> {
+    VOLUME_C.lock().as_ref().ok_or("UNIDADE C:\\ NAO MONTADA")?.remove_entry(parent_cluster, name, is_dir)
+}
+
+pub fn write_files_to_partition(part_lba: u64, files: &[(&[&str], &str, &[u8])]) -> Result<(), &'static str> {
+    let vol = Fat32Volume::mount_at_lba(part_lba).ok_or("PARTICAO EFI NAO E FAT32")?;
+    for &(dirs, name, data) in files {
+        let dir_c = vol.ensure_dir_path(dirs)?;
+        if let Some((_, ext)) = name.rsplit_once('.') {
+            if ext.len() > 3 && name.len() <= 12 {
+                vol.write_lfn_file(dir_c, name, data)?;
+                continue;
+            }
+        }
+        let _ = vol.write_file_in_dir(dir_c, name, data, false)?;
+    }
+    Ok(())
 }

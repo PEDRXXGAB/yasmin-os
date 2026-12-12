@@ -3,41 +3,61 @@ use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 
 use crate::arch::{idt, pic};
-use crate::drivers::{ahci, keyboard::KeyEvent, pci};
-use crate::fs::fat32;
+use crate::drivers::{ahci, e1000, keyboard::{self, KeyEvent}, pci};
+use crate::fs::fat32::{self, DirEntry};
+use crate::fs::vfs::{self, FileHandle, O_APPEND, O_CREAT, O_RDONLY, O_TRUNC, O_WRONLY};
+use crate::fs::{installer, partition};
 use crate::memory::{heap, pmm};
+use crate::net;
+use crate::sched::{self, ProcKind};
 use crate::subsystems::{linux, windows};
 
 pub struct Shell {
     pub lines: Vec<String>,
     pub input: String,
+    history: Vec<String>,
+    hist_idx: usize,
     pub cwd_path: String,
-    cwd_cluster: u32,
+    cwd_unix: String,
     cpu_brand: String,
     video_w: usize,
     video_h: usize,
     max_lines: usize,
 }
 
+struct StageSpec {
+    tokens: Vec<String>,
+    stdin_file: Option<String>,
+    stdout_file: Option<(String, bool)>, // (arquivo, append)
+}
+
 impl Shell {
+    pub fn input_str(&self) -> &str {
+        &self.input
+    }
+
     pub fn new(cpu_brand: &str, video_w: usize, video_h: usize, max_lines: usize) -> Self {
         let mut s = Self {
             lines: Vec::new(),
             input: String::new(),
+            history: Vec::new(),
+            hist_idx: 0,
             cwd_path: String::from("C:\\"),
-            cwd_cluster: fat32::root_cluster(),
+            cwd_unix: String::from("/"),
             cpu_brand: cpu_brand.to_string(),
             video_w,
             video_h,
             max_lines: max_lines.max(6),
         };
-        s.push_line("Yasmin OS v0.5 - Windows Vista Aero + Ring 3 Linux ELF64");
+        s.push_line("Yasmin OS v1.1 - VFS + Pipes + Particoes GPT + Ring 3 (ELF64 & Win64)");
         if let Some(label) = fat32::volume_label() {
-            s.push_line(&format!("Disco C:\\ montado com sucesso! Volume: {}", label));
+            let parts = partition::list();
+            let scheme = parts.first().map_or("FAT32", |p| p.scheme.label());
+            s.push_line(&format!("Disco C:\\ montado ({} R/W)! Volume: {}", scheme, label));
         } else {
             s.push_line("Aviso: nenhuma particao FAT32 montada em C:\\");
         }
-        s.push_line("Digite 'dir', 'cd linux', 'run ola.elf', 'run calc.elf' ou 'help'.");
+        s.push_line("Novo: ls.elf / | wc.elf, cat.elf, winvfs.exe, gpt, install, mkdir, rm");
         s.push_line("");
         s
     }
@@ -62,129 +82,729 @@ impl Shell {
     pub fn handle_key(&mut self, ev: KeyEvent) -> bool {
         match ev {
             KeyEvent::Char(ch) => {
-                if self.input.len() < 56 {
+                if self.input.len() < 92 {
                     self.input.push(ch);
                     return true;
                 }
                 false
             }
             KeyEvent::Backspace => self.input.pop().is_some(),
+            KeyEvent::Up => {
+                if !self.history.is_empty() && self.hist_idx > 0 {
+                    self.hist_idx -= 1;
+                    self.input = self.history[self.hist_idx].clone();
+                    return true;
+                }
+                false
+            }
+            KeyEvent::Down => {
+                if self.hist_idx + 1 < self.history.len() {
+                    self.hist_idx += 1;
+                    self.input = self.history[self.hist_idx].clone();
+                    return true;
+                } else if !self.input.is_empty() {
+                    self.hist_idx = self.history.len();
+                    self.input.clear();
+                    return true;
+                }
+                false
+            }
+            KeyEvent::Tab => {
+                let pref = self.input.trim().to_ascii_uppercase();
+                if pref.is_empty() { return false; }
+                let builtins = ["DIR", "CLS", "HELP", "PS", "KILL", "IPCONFIG", "PING", "HTTPS", "INSTALL", "BROWSER.ELF", "CALCWIN.EXE", "MINAS.EXE", "SETUP.ELF"];
+                for b in builtins {
+                    if b.starts_with(&pref) {
+                        self.input = b.to_ascii_lowercase();
+                        return true;
+                    }
+                }
+                false
+            }
             KeyEvent::Enter => {
                 let cmd = self.input.trim().to_string();
                 self.input.clear();
+                if !cmd.is_empty() {
+                    self.history.push(cmd.clone());
+                    if self.history.len() > 32 { self.history.remove(0); }
+                }
+                self.hist_idx = self.history.len();
                 self.run_command(&cmd);
                 true
             }
+            _ => false,
         }
     }
 
+    fn current_dir_cluster(&self) -> u32 {
+        let comps = vfs::normalize_components("/", &self.cwd_unix);
+        let mut cur = fat32::root_cluster();
+        for seg in comps {
+            if let Some(e) = fat32::find_entry(cur, &seg) {
+                if e.is_dir {
+                    cur = e.first_cluster;
+                }
+            }
+        }
+        cur
+    }
+
+    /// Procura executavel (com ou sem extensao `.ELF`/`.EXE`) no CWD ou no PATH (`C:\LINUX`, `C:\WINDOWS`)!
+    fn resolve_executable(&self, raw: &str) -> Option<DirEntry> {
+        let candidates = if raw.contains('.') {
+            alloc::vec![raw.to_string()]
+        } else {
+            alloc::vec![raw.to_string(), format!("{}.ELF", raw), format!("{}.EXE", raw)]
+        };
+
+        for cand in &candidates {
+            let comps = vfs::normalize_components(&self.cwd_unix, cand);
+            if !comps.is_empty() {
+                let mut dir_c = fat32::root_cluster();
+                let mut ok = true;
+                for seg in &comps[..comps.len() - 1] {
+                    match fat32::find_entry(dir_c, seg) {
+                        Some(e) if e.is_dir => dir_c = e.first_cluster,
+                        _ => { ok = false; break; }
+                    }
+                }
+                if ok {
+                    if let Some(e) = fat32::find_entry(dir_c, &comps[comps.len() - 1]) {
+                        if !e.is_dir {
+                            return Some(e);
+                        }
+                    }
+                }
+            }
+
+            // Busca automatica no PATH do sistema (C:\LINUX, C:\WINDOWS, C:\YASMIN)
+            if !cand.contains('\\') && !cand.contains('/') {
+                let root = fat32::root_cluster();
+                for sys_dir in ["LINUX", "WINDOWS", "YASMIN"] {
+                    if let Some(sub) = fat32::find_entry(root, sys_dir) {
+                        if sub.is_dir {
+                            if let Some(e) = fat32::find_entry(sub.first_cluster, cand) {
+                                if !e.is_dir {
+                                    return Some(e);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        None
+    }
+
+    fn parse_stage(segment: &str) -> StageSpec {
+        let raw_tokens: Vec<&str> = segment.split_whitespace().collect();
+        let mut tokens = Vec::new();
+        let mut stdin_file = None;
+        let mut stdout_file = None;
+
+        let mut i = 0;
+        while i < raw_tokens.len() {
+            match raw_tokens[i] {
+                ">>" if i + 1 < raw_tokens.len() => {
+                    stdout_file = Some((raw_tokens[i + 1].to_string(), true));
+                    i += 2;
+                }
+                ">" if i + 1 < raw_tokens.len() => {
+                    stdout_file = Some((raw_tokens[i + 1].to_string(), false));
+                    i += 2;
+                }
+                "<" if i + 1 < raw_tokens.len() => {
+                    stdin_file = Some(raw_tokens[i + 1].to_string());
+                    i += 2;
+                }
+                tok => {
+                    tokens.push(tok.to_string());
+                    i += 1;
+                }
+            }
+        }
+        StageSpec { tokens, stdin_file, stdout_file }
+    }
+
+    /// Executa 1 comando externo ou um pipeline completo `cmd1 args | cmd2 args > saida.txt`!
+    fn launch_pipeline(&mut self, raw_line: &str) -> bool {
+        let stages: Vec<StageSpec> = raw_line.split('|').map(Self::parse_stage).collect();
+        if stages.is_empty() || stages.iter().any(|s| s.tokens.is_empty()) {
+            self.push_line("ERRO: Sintaxe de comando ou pipe invalida.");
+            return true;
+        }
+
+        // Resolve todos os binarios antes de abrir pipes/arquivos
+        let mut resolved: Vec<(DirEntry, Vec<u8>, Vec<String>)> = Vec::new();
+        for st in &stages {
+            let mut idx = 0;
+            if (st.tokens[0].eq_ignore_ascii_case("run") || st.tokens[0].eq_ignore_ascii_case("start"))
+                && st.tokens.len() > 1
+            {
+                idx = 1;
+            }
+            let prog = &st.tokens[idx];
+            let Some(entry) = self.resolve_executable(prog) else {
+                if stages.len() == 1 && st.stdin_file.is_none() && st.stdout_file.is_none() && idx == 0 {
+                    return false; // Nao era um executavel; deixa o dispatcher testar comando interno
+                }
+                self.push_line(&format!("Executavel nao encontrado: '{}'", prog));
+                return true;
+            };
+            let Ok(bytes) = fat32::read_file(&entry, 4 * 1024 * 1024) else {
+                self.push_line(&format!("ERRO ao ler executavel '{}'", entry.name));
+                return true;
+            };
+            let argv: Vec<String> = st.tokens[idx..].to_vec();
+            resolved.push((entry, bytes, argv));
+        }
+
+        let mut prev_pipe_read: Option<FileHandle> = None;
+        let total = stages.len();
+        let mut spawned_pids = Vec::new();
+
+        for (i, ((entry, bytes, argv), spec)) in resolved.into_iter().zip(stages.iter()).enumerate() {
+            let mut in_h = prev_pipe_read.take();
+            if let Some(ref infile) = spec.stdin_file {
+                match vfs::open(&self.cwd_unix, infile, O_RDONLY) {
+                    Ok(h) => in_h = Some(h),
+                    Err(_) => {
+                        self.push_line(&format!("ERRO: Nao foi possivel abrir entrada '{}'", infile));
+                        return true;
+                    }
+                }
+            }
+
+            let mut out_h: Option<FileHandle> = None;
+            if i + 1 < total {
+                let (pr, pw) = vfs::create_pipe();
+                out_h = Some(pw);
+                prev_pipe_read = Some(pr);
+            }
+            if let Some((ref outfile, is_append)) = spec.stdout_file {
+                let flags = if is_append {
+                    O_WRONLY | O_CREAT | O_APPEND
+                } else {
+                    O_WRONLY | O_CREAT | O_TRUNC
+                };
+                match vfs::open(&self.cwd_unix, outfile, flags) {
+                    Ok(h) => out_h = Some(h),
+                    Err(_) => {
+                        self.push_line(&format!("ERRO: Nao foi possivel criar saida '{}'", outfile));
+                        return true;
+                    }
+                }
+            }
+
+            let arg_refs: Vec<&str> = argv.iter().map(|s| s.as_str()).collect();
+            let stdio = if in_h.is_some() || out_h.is_some() {
+                Some([in_h, out_h, None])
+            } else {
+                None
+            };
+
+            let res = if bytes.starts_with(b"MZ") {
+                windows::spawn_pe_with_env(&entry.name, &bytes, &arg_refs, &self.cwd_unix, stdio, true)
+            } else {
+                linux::spawn_elf_with_env(&entry.name, &bytes, &arg_refs, &self.cwd_unix, stdio, true)
+            };
+
+            match res {
+                Ok(pid) => spawned_pids.push((pid, entry.name)),
+                Err(e) => {
+                    self.push_line(&format!("ERRO ao iniciar '{}': {}", entry.name, e));
+                    return true;
+                }
+            }
+        }
+
+        if spawned_pids.len() == 1 {
+            let (pid, name) = &spawned_pids[0];
+            self.push_line(&format!("[RING 3] '{}' iniciado (PID={} | VFS + CR3 isolado)", name, pid));
+        } else {
+            let summary: Vec<String> = spawned_pids.iter().map(|(p, n)| format!("{}(PID {})", n, p)).collect();
+            self.push_line(&format!("[PIPE VFS] {}", summary.join(" | ")));
+        }
+        true
+    }
+
+    fn run_basic_script(&mut self, filename: &str) -> bool {
+        let up = filename.to_ascii_uppercase();
+        if !up.ends_with(".BAS") {
+            return false;
+        }
+        let root = fat32::root_cluster();
+        let entry = fat32::find_entry(root, &up)
+            .or_else(|| {
+                fat32::find_entry(root, "YASMIN")
+                    .filter(|e| e.is_dir)
+                    .and_then(|d| fat32::find_entry(d.first_cluster, &up))
+            });
+        let Some(e) = entry else { return false; };
+        let Ok(bytes) = fat32::read_file(&e, 16 * 1024) else { return false; };
+        let Ok(txt) = core::str::from_utf8(&bytes) else { return false; };
+
+        let lines: Vec<&str> = txt.lines().map(|l| l.trim()).filter(|l| !l.is_empty()).collect();
+        let mut vars = [0i64; 26];
+        let mut loop_stack: Vec<(usize, usize, i64)> = Vec::new(); // (line_idx, var_idx, end_val)
+        let mut pc = 0usize;
+        let mut steps = 0usize;
+        self.push_line(&format!("[Yasmin BASIC] Executando {}...", e.name));
+
+        let eval_val = |tok: &str, vars: &[i64; 26]| -> i64 {
+            let t = tok.trim();
+            if let Ok(n) = t.parse::<i64>() { return n; }
+            if t.len() == 1 {
+                let b = t.as_bytes()[0].to_ascii_uppercase();
+                if b >= b'A' && b <= b'Z' { return vars[(b - b'A') as usize]; }
+            }
+            if let Some(pos) = t.find('+') {
+                let a = t[..pos].trim();
+                let b = t[pos + 1..].trim();
+                let va = a.parse::<i64>().unwrap_or_else(|_| {
+                    let c = a.as_bytes().first().copied().unwrap_or(b'A').to_ascii_uppercase();
+                    if c >= b'A' && c <= b'Z' { vars[(c - b'A') as usize] } else { 0 }
+                });
+                let vb = b.parse::<i64>().unwrap_or_else(|_| {
+                    let c = b.as_bytes().first().copied().unwrap_or(b'A').to_ascii_uppercase();
+                    if c >= b'A' && c <= b'Z' { vars[(c - b'A') as usize] } else { 0 }
+                });
+                return va + vb;
+            }
+            0
+        };
+
+        while pc < lines.len() && steps < 200 {
+            steps += 1;
+            let l = lines[pc];
+            let lu = l.to_ascii_uppercase();
+            if lu.starts_with("REM ") || lu.starts_with('\'') {
+                pc += 1;
+                continue;
+            }
+            if lu.starts_with("PRINT ") {
+                let arg = l[6..].trim();
+                if arg.starts_with('"') && arg.ends_with('"') && arg.len() >= 2 {
+                    self.push_line(&arg[1..arg.len() - 1]);
+                } else {
+                    self.push_line(&format!("{}", eval_val(arg, &vars)));
+                }
+            } else if lu.starts_with("LET ") {
+                let rest = l[4..].trim();
+                if let Some(eq) = rest.find('=') {
+                    let vname = rest[..eq].trim().as_bytes().first().copied().unwrap_or(b'A').to_ascii_uppercase();
+                    if vname >= b'A' && vname <= b'Z' {
+                        vars[(vname - b'A') as usize] = eval_val(&rest[eq + 1..], &vars);
+                    }
+                }
+            } else if lu.starts_with("FOR ") {
+                let rest = l[4..].trim();
+                if let (Some(eq), Some(to_pos)) = (rest.find('='), rest.to_ascii_uppercase().find(" TO ")) {
+                    let vname = rest[..eq].trim().as_bytes().first().copied().unwrap_or(b'I').to_ascii_uppercase();
+                    let vi = if vname >= b'A' && vname <= b'Z' { (vname - b'A') as usize } else { 8 };
+                    let start_v = eval_val(&rest[eq + 1..to_pos], &vars);
+                    let end_v = eval_val(&rest[to_pos + 4..], &vars);
+                    vars[vi] = start_v;
+                    loop_stack.push((pc, vi, end_v));
+                }
+            } else if lu.starts_with("NEXT") {
+                if let Some(&(for_pc, vi, end_v)) = loop_stack.last() {
+                    vars[vi] += 1;
+                    if vars[vi] <= end_v {
+                        pc = for_pc + 1;
+                        continue;
+                    } else {
+                        loop_stack.pop();
+                    }
+                }
+            } else if lu.starts_with("BEEP") {
+                let parts: Vec<&str> = l.split_whitespace().collect();
+                let freq = parts.get(1).and_then(|s| s.parse::<u32>().ok()).unwrap_or(660);
+                let ms = parts.get(2).and_then(|s| s.parse::<u32>().ok()).unwrap_or(60);
+                crate::drivers::audio::play_tone(freq, ms);
+            }
+            pc += 1;
+        }
+        true
+    }
+
+    fn run_batch_script(&mut self, filename: &str) -> bool {
+        let up = filename.to_ascii_uppercase();
+        if !up.ends_with(".BAT") && !up.ends_with(".SH") {
+            return false;
+        }
+        let root = fat32::root_cluster();
+        let entry = fat32::find_entry(root, &up)
+            .or_else(|| {
+                fat32::find_entry(root, "YASMIN")
+                    .filter(|e| e.is_dir)
+                    .and_then(|d| fat32::find_entry(d.first_cluster, &up))
+            });
+        let Some(e) = entry else { return false; };
+        let Ok(bytes) = fat32::read_file(&e, 16 * 1024) else { return false; };
+        let Ok(txt) = core::str::from_utf8(&bytes) else { return false; };
+        self.push_line(&format!("[SCRIPT] Executando {}...", e.name));
+        for line in txt.lines().take(32) {
+            let l = line.trim();
+            if l.is_empty() || l.starts_with('#') || l.starts_with("REM ") || l.starts_with("rem ") {
+                continue;
+            }
+            if l.starts_with("echo ") || l.starts_with("ECHO ") {
+                self.push_line(&l[5..]);
+            } else {
+                self.execute(l);
+            }
+        }
+        true
+    }
+
     fn execute(&mut self, raw_cmd: &str) {
-        let mut parts = raw_cmd.split_whitespace();
+        let trimmed = raw_cmd.trim();
+        if trimmed.is_empty() {
+            return;
+        }
+
+        if trimmed.eq_ignore_ascii_case("drives") || trimmed.eq_ignore_ascii_case("d:") {
+            self.push_line(&format!("C:\\ -> FAT32 (Sistema) | {}", crate::fs::extra_fs::drive_d_summary()));
+            return;
+        }
+
+        if trimmed.eq_ignore_ascii_case("reg") {
+            self.push_line("=== Registro do Windows (C:\\WINDOWS\\REGISTRY.INI) ===");
+            for line in windows::registry_list() {
+                self.push_line(&line);
+            }
+            return;
+        }
+
+        if trimmed.to_ascii_lowercase().starts_with("winprobe ") {
+            let target = trimmed[9..].trim().to_ascii_uppercase();
+            let root = fat32::root_cluster();
+            let entry = fat32::find_entry(root, &target)
+                .or_else(|| {
+                    fat32::find_entry(root, "WINDOWS")
+                        .filter(|e| e.is_dir)
+                        .and_then(|d| fat32::find_entry(d.first_cluster, &target))
+                });
+            if let Some(e) = entry {
+                if let Ok(bytes) = fat32::read_file(&e, 4 * 1024 * 1024) {
+                    for l in windows::probe_pe(&e.name, &bytes) {
+                        self.push_line(&l);
+                    }
+                } else {
+                    self.push_line("Erro ao ler arquivo .EXE");
+                }
+            } else {
+                self.push_line(&format!("Arquivo nao encontrado: {}", target));
+            }
+            return;
+        }
+
+        if trimmed.eq_ignore_ascii_case("hwcheck") {
+            self.push_line("=== Diagnostico de Hardware Real (Yasmin OS v3.0) ===");
+            self.push_line(&format!("CPU: {} ({} nucleos SMP online)", self.cpu_brand, crate::arch::smp::online_cpus()));
+            self.push_line(&format!("Video UEFI GOP: {}x{} 32bpp", self.video_w, self.video_h));
+            self.push_line(&format!("Disco: AHCI={} | NVMe={} | C:\\ FAT32={}",
+                crate::drivers::ahci::active_port().is_some(),
+                crate::drivers::nvme::is_active(),
+                fat32::is_mounted()
+            ));
+            self.push_line(&format!("Audio: {} | Rede: e1000={} VirtIO={}",
+                crate::drivers::audio::device_name(),
+                crate::drivers::e1000::mac_address().is_some(),
+                crate::drivers::virtio_net::is_active()
+            ));
+            self.push_line(&format!("Unidade D:\\: {}", crate::fs::extra_fs::drive_d_summary()));
+            return;
+        }
+
+        if self.run_basic_script(trimmed) {
+            return;
+        }
+
+        if self.run_batch_script(trimmed) {
+            return;
+        }
+
+        // Se contiver pipe `|` ou redirecionamento `>`/`<`, executa pelo motor de pipeline VFS!
+        if trimmed.contains('|') || trimmed.contains('>') || trimmed.contains('<') {
+            let _ = self.launch_pipeline(trimmed);
+            return;
+        }
+
+        let mut parts = trimmed.split_whitespace();
         let Some(cmd_raw) = parts.next() else { return; };
         let cmd = cmd_raw.to_ascii_uppercase();
         let arg = parts.next().unwrap_or("");
 
         match cmd.as_str() {
             "HELP" => {
-                self.push_line("Comandos disponiveis:");
-                self.push_line("  dir          - Lista pastas e arquivos reais em C:\\");
-                self.push_line("  cd <pasta>   - Entra em pasta (ex: cd linux / cd ..)");
-                self.push_line("  type <arq>   - Le arquivo texto (ex: type leiame.txt)");
-                self.push_line("  run <arq>    - Executa app Linux (.ELF) ou Windows (.EXE)!");
-                self.push_line("  write <f> <t>- Grava arquivo real no disco SATA FAT32!");
-                self.push_line("  pci          - Lista hardware real do barramento PCI");
-                self.push_line("  mem / info   - RAM, CPU, AHCI, SSE2 e APIC/IOAPIC");
-                self.push_line("  uptime / cls - Tempo ligado / limpa a tela");
-                self.push_line("  reboot       - Reinicia o computador");
+                self.push_line("Comandos Yasmin OS v1.1 (VFS + Pipes + GPT):");
+                self.push_line("  <app> [args] | <app2> > arq.txt  (Pipes & Redirecionamento VFS!)");
+                self.push_line("  ls / cat / wc / winvfs           (Utilitarios Ring 3 em C:\\LINUX e C:\\WINDOWS)");
+                self.push_line("  gpt / disks / install            (Tabela GPT/MBR e Instalador do Sistema)");
+                self.push_line("  ipconfig / dhcp / ping / http    (Rede Intel e1000e + Pilha TCP/IP!)");
+                self.push_line("  teclado [abnt2|us]               (Layout ABNT2 com acentos e cedilha)");
+                self.push_line("  mkdir / rmdir / rm <caminho>     (Cria e remove pastas/arquivos no FAT32)");
+                self.push_line("  dir / cd / pwd / type / write    (Navegacao e leitura/escrita rapida)");
+                self.push_line("  ps / kill <pid> / mem / pci / cls");
             }
-            "DIR" | "LS" => {
-                let Some(entries) = fat32::list_dir(self.cwd_cluster) else {
+            "IPCONFIG" | "IFCONFIG" => {
+                if let Some(st) = net::status() {
+                    let dev_id = e1000::device_id().unwrap_or(0);
+                    self.push_line(&format!(
+                        "Adaptador Intel e1000/e1000e (8086:{:04X}) [Link: {}]",
+                        dev_id,
+                        if st.link_up { "CONECTADO" } else { "DESCONECTADO" }
+                    ));
+                    self.push_line(&format!(
+                        "  MAC: {:02X}:{:02X}:{:02X}:{:02X}:{:02X}:{:02X}   |   DHCP: {}",
+                        st.mac[0], st.mac[1], st.mac[2], st.mac[3], st.mac[4], st.mac[5],
+                        if st.dhcp_ok { "ATIVO" } else { "NAO OBTIDO" }
+                    ));
+                    self.push_line(&format!("  IPv4: {}   Mascara: {}", net::format_ip(st.ip), net::format_ip(st.mask)));
+                    self.push_line(&format!("  Gateway: {}   DNS: {}", net::format_ip(st.gateway), net::format_ip(st.dns)));
+                    self.push_line(&format!("  Pacotes: TX={}  RX={}", st.tx_packets, st.rx_packets));
+                } else {
+                    self.push_line("Nenhuma placa de rede Intel e1000/e1000e ativa.");
+                }
+            }
+            "DHCP" => {
+                self.push_line("Solicitando configuracao IP via DHCP...");
+                match net::dhcp_discover() {
+                    Ok(st) => {
+                        self.push_line(&format!(
+                            "DHCP OK! IP={} | GW={} | DNS={}",
+                            net::format_ip(st.ip),
+                            net::format_ip(st.gateway),
+                            net::format_ip(st.dns)
+                        ));
+                    }
+                    Err(e) => self.push_line(&format!("ERRO DHCP: {}", e)),
+                }
+            }
+            "PING" => {
+                if arg.is_empty() {
+                    self.push_line("Uso: ping <ip_ou_dominio> (ex: ping 10.0.2.2)");
+                    return;
+                }
+                self.push_line(&format!("Disparando ICMP Echo para '{}'...", arg));
+                match net::ping(arg, 4) {
+                    Ok((ip, rtts)) => {
+                        let ip_s = net::format_ip(ip);
+                        let mut ok_cnt = 0usize;
+                        for (i, r) in rtts.iter().enumerate() {
+                            match r {
+                                Some(ms) => {
+                                    ok_cnt += 1;
+                                    self.push_line(&format!("  Resposta de {}: seq={} bytes=32 tempo={}ms TTL=64", ip_s, i + 1, ms));
+                                }
+                                None => self.push_line(&format!("  Esgotado tempo limite (seq={})", i + 1)),
+                            }
+                        }
+                        self.push_line(&format!("Estatisticas: 4 enviados, {} recebidos ({}% perda)", ok_cnt, (4 - ok_cnt) * 25));
+                    }
+                    Err(e) => self.push_line(&format!("ERRO PING: {}", e)),
+                }
+            }
+            "HTTP" | "HTTPS" | "CURL" => {
+                if arg.is_empty() {
+                    self.push_line("Uso: http|https <host_ou_ip> [porta] [caminho]");
+                    return;
+                }
+                let is_tls = cmd == "HTTPS" || arg.starts_with("https://");
+                let clean_host = arg.trim_start_matches("https://").trim_start_matches("http://");
+                let (host_part, inline_path) = match clean_host.find('/') {
+                    Some(idx) => (&clean_host[..idx], Some(&clean_host[idx..])),
+                    None => (clean_host, None),
+                };
+                let p2 = parts.next();
+                let p3 = parts.next();
+                let def_port = if is_tls { 443 } else { 80 };
+                let (port, path) = match p2 {
+                    Some(s) if s.parse::<u16>().is_ok() => (s.parse::<u16>().unwrap(), p3.or(inline_path).unwrap_or("/")),
+                    Some(s) => (def_port, s),
+                    None => (def_port, inline_path.unwrap_or("/")),
+                };
+                self.push_line(&format!(
+                    "Conectando {} {}:{} GET {} ...",
+                    if is_tls { "TLS 1.3 HTTPS" } else { "TCP HTTP" },
+                    host_part,
+                    port,
+                    path
+                ));
+                let res = if is_tls {
+                    net::socket::https_get(host_part, port, path)
+                } else {
+                    net::http_get(host_part, port, path)
+                };
+                match res {
+                    Ok(resp) => {
+                        for line in resp.split('\n').take(12) {
+                            let clean = line.trim_end_matches('\r');
+                            if !clean.is_empty() {
+                                self.push_line(clean);
+                            }
+                        }
+                    }
+                    Err(e) => self.push_line(&format!("ERRO {}: {}", if is_tls { "HTTPS" } else { "HTTP" }, e)),
+                }
+            }
+            "TECLADO" | "KEYMAP" => {
+                if arg.eq_ignore_ascii_case("us") {
+                    keyboard::set_abnt2(false);
+                    self.push_line("Layout do teclado alterado para: US (Ingles)");
+                } else if arg.eq_ignore_ascii_case("abnt2") || arg.eq_ignore_ascii_case("br") {
+                    keyboard::set_abnt2(true);
+                    self.push_line("Layout do teclado alterado para: ABNT2 (Portugues Brasil)");
+                } else {
+                    self.push_line(&format!(
+                        "Layout atual: {} (use 'teclado abnt2' ou 'teclado us')",
+                        if keyboard::is_abnt2() { "ABNT2 (Brasil)" } else { "US" }
+                    ));
+                }
+            }
+            "GPT" | "DISKS" | "PART" => {
+                let parts_list = partition::scan_disk();
+                if parts_list.is_empty() {
+                    self.push_line("Nenhum disco ou particao SATA detectado.");
+                } else {
+                    self.push_line("PART  ESQUEMA  LBA INICIO..FIM       TAMANHO  TIPO / NOME");
+                    for p in parts_list {
+                        let tag = if p.is_fat32 { " [C:\\ FAT32]" } else { "" };
+                        self.push_line(&format!(
+                            "#{:<4} {:<7}  {:>8}..{:<10} {:>4} MB  {} {}{}",
+                            p.index,
+                            p.scheme.label(),
+                            p.first_lba,
+                            p.last_lba,
+                            p.size_mb(),
+                            p.type_name,
+                            p.name,
+                            tag
+                        ));
+                    }
+                }
+            }
+            "INSTALL" => match installer::install_system_layout() {
+                Ok(lines) => {
+                    for l in lines {
+                        self.push_line(&l);
+                    }
+                }
+                Err(e) => self.push_line(&format!("ERRO no instalador: {}", e)),
+            },
+            "PWD" => {
+                self.push_line(&format!("DOS: {}   |   VFS POSIX: {}", self.cwd_path, self.cwd_unix));
+            }
+            "MKDIR" | "MD" => {
+                if arg.is_empty() {
+                    self.push_line("Uso: mkdir <caminho>");
+                    return;
+                }
+                match vfs::mkdir(&self.cwd_unix, arg) {
+                    Ok(()) => self.push_line(&format!("Pasta '{}' criada no disco SATA!", arg)),
+                    Err(e) => self.push_line(&format!("ERRO mkdir (errno={})", e)),
+                }
+            }
+            "RMDIR" | "RD" => {
+                if arg.is_empty() {
+                    self.push_line("Uso: rmdir <pasta_vazia>");
+                    return;
+                }
+                match vfs::rmdir(&self.cwd_unix, arg) {
+                    Ok(()) => self.push_line(&format!("Pasta '{}' removida.", arg)),
+                    Err(e) => self.push_line(&format!("ERRO rmdir (errno={})", e)),
+                }
+            }
+            "RM" | "DEL" => {
+                if arg.is_empty() {
+                    self.push_line("Uso: rm <arquivo>");
+                    return;
+                }
+                match vfs::unlink(&self.cwd_unix, arg) {
+                    Ok(()) => self.push_line(&format!("Arquivo '{}' excluido do FAT32.", arg)),
+                    Err(e) => self.push_line(&format!("ERRO rm (errno={})", e)),
+                }
+            }
+            "PS" | "TASKLIST" => {
+                let procs = sched::list_processes();
+                self.push_line("PID   ABI     ESTADO    CR3         PAGS  TICKS  PROCESSO");
+                for p in procs {
+                    let abi = match p.kind {
+                        ProcKind::KernelDesktop => "RING0 ",
+                        ProcKind::LinuxElf => "ELF64 ",
+                        ProcKind::WindowsPe => "WIN64 ",
+                    };
+                    self.push_line(&format!(
+                        "{:<5} {} {:<9} {:#010x}  {:<5} {:<6} {}",
+                        p.pid, abi, p.state.label(), p.cr3_phys, p.pages_mapped, p.cpu_ticks, p.name
+                    ));
+                }
+            }
+            "KILL" | "TASKKILL" => {
+                let Ok(pid) = arg.parse::<u64>() else {
+                    self.push_line("Uso: kill <pid> (use 'ps' para ver os PIDs)");
+                    return;
+                };
+                if pid == 0 {
+                    self.push_line("ERRO: PID 0 (Compositor Aero do Kernel) e protegido!");
+                } else if sched::kill_pid(pid) {
+                    self.push_line(&format!("Sinal SIGKILL enviado ao PID {} (FDs e CR3 liberados).", pid));
+                } else {
+                    self.push_line(&format!("PID {} nao encontrado.", pid));
+                }
+            }
+            "DIR" => {
+                let target_cluster = if arg.is_empty() {
+                    self.current_dir_cluster()
+                } else {
+                    let comps = vfs::normalize_components(&self.cwd_unix, arg);
+                    let mut c = fat32::root_cluster();
+                    for seg in &comps {
+                        let Some(e) = fat32::find_entry(c, seg) else {
+                            self.push_line(&format!("Pasta nao encontrada: {}", arg));
+                            return;
+                        };
+                        if !e.is_dir {
+                            self.push_line(&format!("  [ARQ]  {:16}  {} bytes", e.name, e.size));
+                            return;
+                        }
+                        c = e.first_cluster;
+                    }
+                    c
+                };
+                let Some(entries) = fat32::list_dir(target_cluster) else {
                     self.push_line("ERRO: Unidade C:\\ nao montada.");
                     return;
                 };
                 let label = fat32::volume_label().unwrap_or_else(|| "FAT32".to_string());
                 self.push_line(&format!("Diretorio de {} (Volume: {})", self.cwd_path, label));
-                if entries.is_empty() {
-                    self.push_line("  (pasta vazia)");
-                } else {
-                    for e in entries.iter().take(12) {
-                        if e.is_dir {
-                            self.push_line(&format!("  [DIR]  {}", e.name));
-                        } else {
-                            self.push_line(&format!("  [ARQ]  {:16}  {} bytes", e.name, e.size));
-                        }
+                for e in entries.iter().take(14) {
+                    if e.is_dir {
+                        self.push_line(&format!("  [DIR]  {}", e.name));
+                    } else {
+                        self.push_line(&format!("  [ARQ]  {:16}  {} bytes", e.name, e.size));
                     }
                 }
             }
             "CD" => {
-                if arg.is_empty() || arg == "\\" || arg == "/" {
-                    self.cwd_cluster = fat32::root_cluster();
-                    self.cwd_path = String::from("C:\\");
-                    return;
-                }
-                if arg == ".." {
-                    if let Some(parent) = fat32::find_entry(self.cwd_cluster, "..") {
-                        self.cwd_cluster = parent.first_cluster;
-                        if self.cwd_cluster == fat32::root_cluster() {
-                            self.cwd_path = String::from("C:\\");
-                        } else if let Some(pos) = self.cwd_path.trim_end_matches('\\').rfind('\\') {
-                            self.cwd_path = format!("{}\\", &self.cwd_path[..pos]);
-                        }
-                    } else {
-                        self.cwd_cluster = fat32::root_cluster();
-                        self.cwd_path = String::from("C:\\");
+                let dest = if arg.is_empty() { "/" } else { arg };
+                match vfs::chdir(&self.cwd_unix, dest) {
+                    Ok(new_unix) => {
+                        let comps = vfs::normalize_components("/", &new_unix);
+                        self.cwd_path = vfs::components_to_dos(&comps);
+                        self.cwd_unix = new_unix;
                     }
-                    return;
-                }
-                match fat32::find_entry(self.cwd_cluster, arg) {
-                    Some(e) if e.is_dir => {
-                        self.cwd_cluster = e.first_cluster;
-                        if self.cwd_path == "C:\\" {
-                            self.cwd_path = format!("C:\\{}", e.name);
-                        } else {
-                            self.cwd_path = format!("{}\\{}", self.cwd_path, e.name);
-                        }
-                    }
-                    Some(_) => self.push_line("ERRO: Isso e um arquivo, nao uma pasta."),
-                    None => self.push_line(&format!("Pasta nao encontrada: {}", arg)),
+                    Err(_) => self.push_line(&format!("Pasta nao encontrada: {}", dest)),
                 }
             }
-            "RUN" => {
+            "RUN" | "START" => {
                 if arg.is_empty() {
-                    self.push_line("Uso: run <arquivo.elf> (ex: cd linux -> run ola.elf)");
+                    self.push_line("Uso: run <app> [args...]");
                     return;
                 }
-                let Some(entry) = fat32::find_entry(self.cwd_cluster, arg) else {
-                    self.push_line(&format!("Executavel nao encontrado: {}", arg));
-                    return;
-                };
-                match fat32::read_file(&entry, 256 * 1024) {
-                    Ok(bytes) if bytes.starts_with(b"MZ") => match windows::run_pe(&entry.name, &bytes) {
-                        Ok(res) => {
-                            self.push_line(&format!(
-                                "[WIN32 RING 3] PID={} | IAT={} | Exit={}",
-                                res.pid, res.imports_resolved, res.exit_code
-                            ));
-                            for line in res.output.split('\n').take(12) {
-                                self.push_line(line.trim_end_matches('\r'));
-                            }
-                        }
-                        Err(e) => self.push_line(&format!("ERRO PE64: {}", e)),
-                    },
-                    Ok(bytes) => match linux::run_elf(&entry.name, &bytes) {
-                        Ok(res) => {
-                            self.push_line(&format!(
-                                "[LINUX RING 3] PID={} | Exit={} | {} paginas",
-                                res.pid, res.exit_code, res.pages_used
-                            ));
-                            for line in res.output.split('\n').take(12) {
-                                self.push_line(line.trim_end_matches('\r'));
-                            }
-                        }
-                        Err(e) => self.push_line(&format!("ERRO ELF64: {}", e)),
-                    },
-                    Err(e) => self.push_line(&format!("ERRO ao ler: {}", e)),
-                }
+                let _ = self.launch_pipeline(trimmed);
             }
             "WRITE" => {
                 if arg.is_empty() {
@@ -192,56 +812,56 @@ impl Shell {
                     return;
                 }
                 let rest: Vec<&str> = parts.collect();
-                let content = rest.join(" ");
-                match fat32::save_file(self.cwd_cluster, arg, content.as_bytes()) {
-                    Ok(saved) => self.push_line(&format!("Arquivo '{}' gravado no disco SATA ({} bytes)!", saved, content.len())),
-                    Err(e) => self.push_line(&format!("ERRO ao gravar: {}", e)),
+                let content = format!("{}\n", rest.join(" "));
+                match vfs::open(&self.cwd_unix, arg, O_WRONLY | O_CREAT | O_TRUNC) {
+                    Ok(h) => {
+                        let _ = vfs::poll_write(&h, content.as_bytes());
+                        let _ = h.lock().flush();
+                        self.push_line(&format!("Arquivo '{}' gravado via VFS ({} bytes)!", arg, content.len()));
+                    }
+                    Err(e) => self.push_line(&format!("ERRO VFS ao gravar (errno={})", e)),
                 }
             }
-            "TYPE" | "CAT" => {
+            "TYPE" => {
                 if arg.is_empty() {
-                    self.push_line("Uso: type <arquivo> (ex: type leiame.txt)");
+                    self.push_line("Uso: type <arquivo>");
                     return;
                 }
-                let Some(entry) = fat32::find_entry(self.cwd_cluster, arg) else {
-                    self.push_line(&format!("Arquivo nao encontrado: {}", arg));
-                    return;
-                };
-                match fat32::read_file(&entry, 4096) {
-                    Ok(bytes) => {
-                        let text = core::str::from_utf8(&bytes).unwrap_or("(arquivo binario)");
-                        for line in text.split('\n').take(12) {
-                            self.push_line(line.trim_end_matches('\r'));
+                match vfs::open(&self.cwd_unix, arg, O_RDONLY) {
+                    Ok(h) => {
+                        let mut buf = alloc::vec![0u8; 4096];
+                        if let vfs::ReadPoll::Ready(n) = vfs::poll_read(&h, &mut buf) {
+                            let text = core::str::from_utf8(&buf[..n]).unwrap_or("(arquivo binario)");
+                            for line in text.split('\n').take(12) {
+                                self.push_line(line.trim_end_matches('\r'));
+                            }
                         }
                     }
-                    Err(msg) => self.push_line(&format!("ERRO ao ler: {}", msg)),
+                    Err(_) => self.push_line(&format!("Arquivo nao encontrado: {}", arg)),
                 }
             }
             "PCI" => {
                 let devs = pci::devices_snapshot();
                 self.push_line(&format!("Barramento PCI: {} dispositivos", devs.len()));
                 for d in devs.iter().take(10) {
-                    if d.is_ahci() {
-                        self.push_line(&format!(
-                            "  {:02X}:{:02X}.{} {} {} [BAR5={:#X}]",
-                            d.bus, d.dev, d.func, d.vendor_name(), d.class_name(), d.bar5 & !0xF
-                        ));
-                    } else {
-                        self.push_line(&format!(
-                            "  {:02X}:{:02X}.{} {} {} ({:04X}:{:04X})",
-                            d.bus, d.dev, d.func, d.vendor_name(), d.class_name(), d.vendor_id, d.device_id
-                        ));
-                    }
+                    self.push_line(&format!(
+                        "  {:02X}:{:02X}.{} {} {} ({:04X}:{:04X})",
+                        d.bus, d.dev, d.func, d.vendor_name(), d.class_name(), d.vendor_id, d.device_id
+                    ));
                 }
             }
             "INFO" => {
                 self.push_line(&format!("CPU: {}", self.cpu_brand));
                 self.push_line(&format!("Video: {}x{} 32-bit UEFI GOP", self.video_w, self.video_h));
                 match ahci::active_port() {
-                    Some(p) => self.push_line(&format!("Disco: SATA AHCI Porta {} | FAT32 C:\\", p)),
+                    Some(p) => self.push_line(&format!(
+                        "Disco: SATA AHCI Porta {} | FAT32 C:\\ ({} MB)",
+                        p,
+                        fat32::volume_size_mb()
+                    )),
                     None => self.push_line("Disco: nenhum HD/SSD SATA AHCI detectado"),
                 }
-                self.push_line("Nucleo: Yasmin Hybrid Kernel v0.5 (Ring 3 + SYSCALL + SSE2)");
+                self.push_line("Nucleo: Yasmin Hybrid Kernel v1.1 (VFS + Pipes + GPT + Preemptive CR3)");
             }
             "MEM" => {
                 if let Some(m) = pmm::current_stats() {
@@ -249,8 +869,8 @@ impl Shell {
                     let total_mb = m.total_usable_bytes / (1024 * 1024);
                     let kernel_mb = (m.allocated_by_kernel_bytes / (1024 * 1024)).max(1);
                     self.push_line(&format!("RAM Fisica: {} MB livre / {} MB total", free_mb, total_mb));
-                    self.push_line(&format!("Consumo total (Aero + Kernel + Heap): ~{} MB", kernel_mb));
-                    self.push_line(&format!("Heap Rust: {} bytes usados | {} KB livres", heap::used_bytes(), heap::free_bytes() / 1024));
+                    self.push_line(&format!("Em uso (Aero + VFS + Processos CR3): ~{} MB", kernel_mb));
+                    self.push_line(&format!("Heap Kernel: {} KB usados | {} KB livres", heap::used_bytes() / 1024, heap::free_bytes() / 1024));
                 }
             }
             "UPTIME" => {
@@ -262,7 +882,12 @@ impl Shell {
                 self.push_line("Reiniciando o computador...");
                 pic::reboot();
             }
-            _ => self.push_line(&format!("Comando desconhecido: '{}'. Digite 'help'.", cmd_raw)),
+            _ => {
+                // Tenta resolver diretamente como programa externo Ring 3 no PATH (ex: `ls /etc`, `cat leiame.txt`, `winvfs`)!
+                if !self.launch_pipeline(trimmed) {
+                    self.push_line(&format!("Comando ou app desconhecido: '{}'. Digite 'help'.", cmd_raw));
+                }
+            }
         }
     }
 }

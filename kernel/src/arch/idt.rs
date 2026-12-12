@@ -1,13 +1,64 @@
+use core::arch::global_asm;
 use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use spin::Lazy;
+use x86_64::VirtAddr;
 use x86_64::structures::idt::{InterruptDescriptorTable, InterruptStackFrame, PageFaultErrorCode};
 
-use crate::arch::{apic, pic, syscall};
+use crate::arch::{apic, pic};
 use crate::arch::gdt::DOUBLE_FAULT_IST_INDEX;
 use crate::serial_println;
 
 pub static TICKS: AtomicU64 = AtomicU64::new(0);
 static LOGGED_PS2: AtomicBool = AtomicBool::new(false);
+
+global_asm!(
+    r#"
+.global yasmin_timer_irq_entry
+yasmin_timer_irq_entry:
+    // Ao entrar na ISR de 64-bits (sem error code), a CPU alinhou a pilha em 16 bytes e
+    // empilhou 5 qwords (40 bytes): [RIP, CS, RFLAGS, RSP, SS] -> RSP % 16 == 8.
+    // Empilhando 9 registradores caller-saved (72 bytes), total = 112 bytes -> RSP % 16 == 0!
+    cld
+    push rax
+    push rcx
+    push rdx
+    push rsi
+    push rdi
+    push r8
+    push r9
+    push r10
+    push r11
+
+    // CS interrompido fica em [rsp + 72 + 8] = [rsp + 80]
+    mov rdi, [rsp + 80]
+    call rust_timer_irq_handler
+
+    pop r11
+    pop r10
+    pop r9
+    pop r8
+    pop rdi
+    pop rsi
+    pop rdx
+    pop rcx
+    pop rax
+    iretq
+"#
+);
+
+unsafe extern "C" {
+    fn yasmin_timer_irq_entry();
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn rust_timer_irq_handler(interrupted_cs: u64) {
+    let now = TICKS.fetch_add(1, Ordering::Relaxed) + 1;
+    // Envia EOI ANTES de eventual troca de contexto preemptiva!
+    apic::end_of_interrupt();
+
+    // Acorda processos em sleep e aplica preempcao real quando a CPU estava em Ring 3 (CPL=3)!
+    crate::sched::on_timer_tick(now, (interrupted_cs & 3) == 3);
+}
 
 static IDT: Lazy<InterruptDescriptorTable> = Lazy::new(|| {
     let mut idt = InterruptDescriptorTable::new();
@@ -24,9 +75,10 @@ static IDT: Lazy<InterruptDescriptorTable> = Lazy::new(|| {
         idt.double_fault
             .set_handler_fn(double_fault_handler)
             .set_stack_index(DOUBLE_FAULT_IST_INDEX);
+        idt[apic::VECTOR_TIMER]
+            .set_handler_addr(VirtAddr::new(yasmin_timer_irq_entry as *const () as u64));
     }
 
-    idt[apic::VECTOR_TIMER].set_handler_fn(timer_interrupt_handler);
     idt[apic::VECTOR_KEYBOARD].set_handler_fn(ps2_interrupt_handler);
     idt[apic::VECTOR_MOUSE].set_handler_fn(ps2_interrupt_handler);
     idt[apic::VECTOR_SPURIOUS].set_handler_fn(spurious_handler);
@@ -45,11 +97,6 @@ pub fn uptime_seconds() -> u64 {
     ticks() / 100
 }
 
-extern "x86-interrupt" fn timer_interrupt_handler(_stack_frame: InterruptStackFrame) {
-    TICKS.fetch_add(1, Ordering::Relaxed);
-    apic::end_of_interrupt();
-}
-
 extern "x86-interrupt" fn ps2_interrupt_handler(_stack_frame: InterruptStackFrame) {
     if !LOGGED_PS2.swap(true, Ordering::Relaxed) {
         serial_println!("[APIC] Interrupcao PS/2 recebida!");
@@ -66,12 +113,14 @@ extern "x86-interrupt" fn breakpoint_handler(stack_frame: InterruptStackFrame) {
 
 fn handle_exception(name: &str, stack_frame: &InterruptStackFrame, code: u64, sig: i64) {
     let from_user = (stack_frame.code_segment.0 & 3) == 3;
+    let rip = stack_frame.instruction_pointer.as_u64();
     serial_println!(
         "[IDT] {} (ring={}) | codigo={:#x} | RIP={:#x}",
-        name, if from_user { 3 } else { 0 }, code, stack_frame.instruction_pointer.as_u64()
+        name, if from_user { 3 } else { 0 }, code, rip
     );
     if from_user {
-        syscall::exit_usermode(sig);
+        // Isolamento real de falhas: encerra APENAS o processo Ring 3 infrator!
+        crate::sched::fault_exit_current(name, rip, sig);
     }
     loop { x86_64::instructions::hlt(); }
 }
@@ -107,12 +156,13 @@ extern "x86-interrupt" fn gpf_handler(sf: InterruptStackFrame, code: u64) {
 extern "x86-interrupt" fn page_fault_handler(sf: InterruptStackFrame, error_code: PageFaultErrorCode) {
     use x86_64::registers::control::Cr2;
     let from_user = (sf.code_segment.0 & 3) == 3;
+    let rip = sf.instruction_pointer.as_u64();
     serial_println!(
         "[IDT] PAGE FAULT (ring={}) em {:?} | erro={:?} | RIP={:#x}",
-        if from_user { 3 } else { 0 }, Cr2::read(), error_code, sf.instruction_pointer.as_u64()
+        if from_user { 3 } else { 0 }, Cr2::read(), error_code, rip
     );
     if from_user {
-        syscall::exit_usermode(-11);
+        crate::sched::fault_exit_current("PAGE FAULT (#PF)", rip, -11);
     }
     loop { x86_64::instructions::hlt(); }
 }

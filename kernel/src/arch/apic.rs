@@ -125,7 +125,11 @@ pub fn init(ioapic_phys: u64) -> bool {
     if let Some(ioapic_virt) = vmm::map_mmio_page(if ioapic_phys != 0 { ioapic_phys } else { IOAPIC_DEFAULT_PHYS }) {
         IOAPIC_VIRT.store(ioapic_virt, Ordering::SeqCst);
         route_irq(1, VECTOR_KEYBOARD, lapic_id);
-        serial_println!("[APIC] I/O APIC ativo! GSI 1 (Teclado) -> Vetor {}", VECTOR_KEYBOARD);
+        route_irq(12, VECTOR_MOUSE, lapic_id);
+        serial_println!(
+            "[APIC] I/O APIC ativo! GSI 1 (Teclado)->{} | GSI 12 (Mouse)->{}",
+            VECTOR_KEYBOARD, VECTOR_MOUSE
+        );
     } else {
         serial_println!("[APIC] ERRO ao mapear I/O APIC!");
         return false;

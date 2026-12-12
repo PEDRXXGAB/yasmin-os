@@ -1,11 +1,14 @@
+use alloc::collections::VecDeque;
+use alloc::string::{String, ToString};
+use alloc::vec;
+use alloc::vec::Vec;
+use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use spin::Mutex;
-use x86_64::instructions::interrupts;
 
-use crate::arch::{cpu_meter, idt, pic};
-use crate::drivers::{keyboard::{self, KeyEvent}, mouse};
-use crate::gui::desktop::{Desktop, WindowId};
-use crate::memory::pmm;
-use crate::shell::Shell;
+use crate::gui::font::ArialFont;
+use crate::gui::gfx::{blend_u32, pack_rgb24};
+
+pub const MAX_APP_WINDOWS: usize = 6;
 
 #[derive(Clone, Copy)]
 pub enum AppEvent {
@@ -15,147 +18,295 @@ pub enum AppEvent {
     KeyChar(u8),
 }
 
-struct HostBox {
-    desktop: Desktop,
-    shell: Shell,
-    dragging: Option<(usize, usize)>,
-    last_sec: u64,
+pub struct AppWindowSlot {
+    pub active: bool,
+    pub pending_open: bool,
+    pub pending_close: bool,
+    pub dirty: bool,
+    pub close_sent: bool,
+    pub pid: u64,
+    pub is_windows: bool,
+    pub title: String,
+    pub width: usize,
+    pub height: usize,
+    pub pixels: Vec<u32>,
+    pub events: VecDeque<AppEvent>,
 }
 
-unsafe impl Send for HostBox {}
-
-static APP_HOST: Mutex<Option<HostBox>> = Mutex::new(None);
-
-pub fn mount_host(desktop: Desktop, shell: Shell) {
-    *APP_HOST.lock() = Some(HostBox {
-        desktop,
-        shell,
-        dragging: None,
-        last_sec: idt::uptime_seconds(),
-    });
-}
-
-pub fn unmount_host() -> (Desktop, Shell) {
-    let h = APP_HOST.lock().take().expect("APP_HOST vazio!");
-    (h.desktop, h.shell)
-}
-
-pub fn open_window(title: &str, w: usize, h: usize) -> bool {
-    let mut guard = APP_HOST.lock();
-    let Some(host) = guard.as_mut() else { return false; };
-    host.desktop.open_app_window(title, w, h, &host.shell);
-    true
-}
-
-pub fn fill_rect(x: i32, y: i32, w: i32, h: i32, rgb: u32) {
-    if let Some(host) = APP_HOST.lock().as_mut() {
-        host.desktop.app_fill_rect(x, y, w, h, rgb);
-    }
-}
-
-pub fn put_pixel(x: i32, y: i32, rgb: u32) {
-    if let Some(host) = APP_HOST.lock().as_mut() {
-        host.desktop.app_put_pixel(x, y, rgb);
-    }
-}
-
-pub fn draw_text(x: i32, y: i32, text: &str, px: u16, rgb: u32) {
-    if let Some(host) = APP_HOST.lock().as_mut() {
-        host.desktop.app_draw_text(x, y, text, px, rgb);
-    }
-}
-
-pub fn present() {
-    if let Some(host) = APP_HOST.lock().as_mut() {
-        host.desktop.present_app_canvas();
-    }
-}
-
-/// Loop de eventos estilo Win32 GetMessageA: mantem cursor, arraste da janela Aero e relogio vivos!
-pub fn pump_event() -> AppEvent {
-    interrupts::enable();
-
-    loop {
-        interrupts::without_interrupts(|| pic::drain_pending_to_drivers());
-
-        // 1. Teclado
-        if let Some(ev) = keyboard::pop_event() {
-            let ch = match ev {
-                KeyEvent::Char(c) if c.is_ascii() => c as u8,
-                KeyEvent::Enter => b'\r',
-                KeyEvent::Backspace => 8,
-                _ => 0,
-            };
-            if ch != 0 {
-                interrupts::disable();
-                return AppEvent::KeyChar(ch);
-            }
+impl AppWindowSlot {
+    const fn empty() -> Self {
+        Self {
+            active: false,
+            pending_open: false,
+            pending_close: false,
+            dirty: false,
+            close_sent: false,
+            pid: 0,
+            is_windows: false,
+            title: String::new(),
+            width: 0,
+            height: 0,
+            pixels: Vec::new(),
+            events: VecDeque::new(),
         }
+    }
+}
 
-        // 2. Mouse (Arraste da janela Aero + botao [ X ] + cliques/desenho dentro do canvas!)
-        if let Some(ms) = mouse::poll_snapshot() {
-            let mut result: Option<AppEvent> = None;
+struct AppWindowManager {
+    font: Option<ArialFont>,
+    slots: [AppWindowSlot; MAX_APP_WINDOWS],
+}
 
-            if let Some(host) = APP_HOST.lock().as_mut() {
-                if ms.left_released {
-                    host.dragging = None;
+static SYNC_NEEDED: AtomicBool = AtomicBool::new(false);
+static EVENT_READY_MASK: AtomicU32 = AtomicU32::new(0);
+
+static APP_WM: Mutex<AppWindowManager> = Mutex::new(AppWindowManager {
+    font: None,
+    slots: [const { AppWindowSlot::empty() }; MAX_APP_WINDOWS],
+});
+
+#[inline]
+pub fn needs_compositor_sync() -> bool {
+    SYNC_NEEDED.load(Ordering::Acquire)
+}
+
+#[inline]
+pub fn clear_sync_flag() {
+    SYNC_NEEDED.store(false, Ordering::Release);
+}
+
+#[inline]
+pub fn mark_sync_needed() {
+    SYNC_NEEDED.store(true, Ordering::Release);
+}
+
+pub fn create_window_for_pid(pid: u64, is_windows: bool, title: &str, w: usize, h: usize) -> Option<usize> {
+    let cw = w.clamp(220, 620);
+    let ch = h.clamp(160, 440);
+    let mut wm = APP_WM.lock();
+
+    // Reaproveita slot se o mesmo PID ja possuia janela ou pega o primeiro slot livre
+    let slot_idx = (0..MAX_APP_WINDOWS)
+        .find(|&i| wm.slots[i].active && wm.slots[i].pid == pid)
+        .or_else(|| (0..MAX_APP_WINDOWS).find(|&i| !wm.slots[i].active && !wm.slots[i].pending_close))?;
+
+    let s = &mut wm.slots[slot_idx];
+    s.active = true;
+    s.pending_open = true;
+    s.pending_close = false;
+    s.dirty = true;
+    s.close_sent = false;
+    s.pid = pid;
+    s.is_windows = is_windows;
+    s.title = title.to_string();
+    s.width = cw;
+    s.height = ch;
+    s.pixels = vec![pack_rgb24(240, 245, 250); cw * ch];
+    s.events.clear();
+    EVENT_READY_MASK.fetch_and(!(1u32 << slot_idx), Ordering::Release);
+
+    mark_sync_needed();
+    Some(slot_idx)
+}
+
+pub fn close_windows_for_pid(pid: u64) {
+    let mut wm = APP_WM.lock();
+    for (idx, s) in wm.slots.iter_mut().enumerate() {
+        if s.active && s.pid == pid {
+            s.active = false;
+            s.pending_open = false;
+            s.pending_close = true;
+            s.dirty = false;
+            s.events.clear();
+            EVENT_READY_MASK.fetch_and(!(1u32 << idx), Ordering::Release);
+            mark_sync_needed();
+        }
+    }
+}
+
+pub fn fill_rect(slot: usize, x: i32, y: i32, rw: i32, rh: i32, rgb: u32) {
+    if slot >= MAX_APP_WINDOWS || rw <= 0 || rh <= 0 {
+        return;
+    }
+    let mut wm = APP_WM.lock();
+    let s = &mut wm.slots[slot];
+    if !s.active || s.pixels.is_empty() {
+        return;
+    }
+    let cw = s.width as i32;
+    let ch = s.height as i32;
+    let x0 = x.clamp(0, cw) as usize;
+    let y0 = y.clamp(0, ch) as usize;
+    let x1 = (x + rw).clamp(0, cw) as usize;
+    let y1 = (y + rh).clamp(0, ch) as usize;
+    if x1 <= x0 || y1 <= y0 {
+        return;
+    }
+    let w = s.width;
+    let col = rgb & 0x00FF_FFFF;
+    for py in y0..y1 {
+        let row = py * w;
+        s.pixels[row + x0..row + x1].fill(col);
+    }
+}
+
+pub fn put_pixel(slot: usize, x: i32, y: i32, rgb: u32) {
+    if slot >= MAX_APP_WINDOWS || x < 0 || y < 0 {
+        return;
+    }
+    let mut wm = APP_WM.lock();
+    let s = &mut wm.slots[slot];
+    let (ux, uy) = (x as usize, y as usize);
+    if s.active && ux < s.width && uy < s.height && !s.pixels.is_empty() {
+        s.pixels[uy * s.width + ux] = rgb & 0x00FF_FFFF;
+    }
+}
+
+pub fn draw_text(slot: usize, x: i32, y: i32, text: &str, px: u16, rgb: u32) {
+    if slot >= MAX_APP_WINDOWS {
+        return;
+    }
+    let mut wm = APP_WM.lock();
+    if wm.font.is_none() {
+        wm.font = ArialFont::new();
+    }
+    let AppWindowManager { ref mut font, ref mut slots } = *wm;
+    let Some(font) = font.as_mut() else { return; };
+    let s = &mut slots[slot];
+    if !s.active || s.pixels.is_empty() {
+        return;
+    }
+
+    let cw = s.width;
+    let ch = s.height;
+    let r = ((rgb >> 16) & 0xFF) as u8;
+    let g = ((rgb >> 8) & 0xFF) as u8;
+    let b = (rgb & 0xFF) as u8;
+    let mut pen_x = x;
+
+    for ch_c in text.chars() {
+        let gl = font.get_glyph(ch_c, px);
+        for gy in 0..gl.height {
+            let py = y + gl.min_y + gy as i32;
+            if py < 0 || py >= ch as i32 {
+                continue;
+            }
+            let row = (py as usize) * cw;
+            let g_row = gy * gl.width;
+            for gx in 0..gl.width {
+                let a = gl.alpha[g_row + gx];
+                if a == 0 {
+                    continue;
                 }
-
-                if ms.left_pressed {
-                    if host.desktop.app_hit_close(ms.x, ms.y) {
-                        result = Some(AppEvent::Quit);
-                    } else if let Some((ox, oy)) = host.desktop.app_hit_title(ms.x, ms.y) {
-                        host.dragging = Some((ox, oy));
-                    } else if let Some((cx, cy)) = host.desktop.app_hit_client(ms.x, ms.y) {
-                        result = Some(AppEvent::MouseDown { x: cx, y: cy });
-                    }
-                } else if let Some((ox, oy)) = host.dragging {
-                    if ms.left_down && ms.moved {
-                        host.desktop.move_window(
-                            WindowId::AppWindow,
-                            ms.x.saturating_sub(ox),
-                            ms.y.saturating_sub(oy),
-                            &host.shell,
-                        );
-                    }
-                } else if ms.moved && ms.left_down {
-                    if let Some((cx, cy)) = host.desktop.app_hit_client(ms.x, ms.y) {
-                        result = Some(AppEvent::MouseMove { x: cx, y: cy, left_down: true });
-                    }
-                }
-
-                if ms.moved {
-                    host.desktop.move_cursor(ms.x, ms.y);
+                let px_i = pen_x + gl.min_x + gx as i32;
+                if px_i >= 0 && px_i < cw as i32 {
+                    let idx = row + px_i as usize;
+                    s.pixels[idx] = blend_u32(s.pixels[idx], r, g, b, a);
                 }
             }
+        }
+        pen_x += gl.advance;
+    }
+}
 
-            if let Some(ev) = result {
-                interrupts::disable();
-                return ev;
+pub fn present(slot: usize) {
+    if slot >= MAX_APP_WINDOWS {
+        return;
+    }
+    let mut wm = APP_WM.lock();
+    if wm.slots[slot].active {
+        wm.slots[slot].dirty = true;
+        mark_sync_needed();
+    }
+}
+
+/// 100% lock-free para uso seguro dentro da ISR do Local APIC Timer sem risco de deadlock!
+#[inline]
+pub fn has_event(slot: usize) -> bool {
+    if slot >= MAX_APP_WINDOWS {
+        return false;
+    }
+    (EVENT_READY_MASK.load(Ordering::Acquire) & (1u32 << slot)) != 0
+}
+
+pub fn pop_event(slot: usize) -> Option<AppEvent> {
+    if slot >= MAX_APP_WINDOWS {
+        return None;
+    }
+    let mut wm = APP_WM.lock();
+    let s = &mut wm.slots[slot];
+    let ev = s.events.pop_front();
+    if s.events.is_empty() {
+        EVENT_READY_MASK.fetch_and(!(1u32 << slot), Ordering::Release);
+    }
+    ev
+}
+
+pub fn push_event(slot: usize, ev: AppEvent) -> Option<u64> {
+    if slot >= MAX_APP_WINDOWS {
+        return None;
+    }
+    let mut wm = APP_WM.lock();
+    let s = &mut wm.slots[slot];
+    if !s.active {
+        return None;
+    }
+    // Coalesce movimentos consecutivos de mouse para manter fila enxuta e responsiva
+    if matches!(ev, AppEvent::MouseMove { .. }) {
+        if let Some(back) = s.events.back_mut() {
+            if matches!(back, AppEvent::MouseMove { .. }) {
+                *back = ev;
+                EVENT_READY_MASK.fetch_or(1u32 << slot, Ordering::Release);
+                return Some(s.pid);
             }
         }
+    }
+    if s.events.len() < 64 {
+        s.events.push_back(ev);
+        EVENT_READY_MASK.fetch_or(1u32 << slot, Ordering::Release);
+    }
+    Some(s.pid)
+}
 
-        // 3. Relogio real na barra e Sidebar continua rodando ao vivo!
-        let now_sec = idt::uptime_seconds();
-        if let Some(host) = APP_HOST.lock().as_mut() {
-            if now_sec != host.last_sec {
-                host.last_sec = now_sec;
-                let kb = pmm::current_stats().map_or(0, |m| m.allocated_by_kernel_bytes / 1024);
-                cpu_meter::sample_percent();
-                cpu_meter::sample_percent();
-                host.desktop.draw_taskbar_tray(now_sec, kb);
-            }
-        }
+/// Retorna `Ok(pid)` para acordar o processo com `Quit`, ou `Err(pid)` se ja havia enviado `Quit`
+/// (segundo clique em [ X ] forca encerramento imediato de processo travado, estilo Windows Vista!).
+pub fn request_close_slot(slot: usize) -> Option<Result<u64, u64>> {
+    if slot >= MAX_APP_WINDOWS {
+        return None;
+    }
+    let mut wm = APP_WM.lock();
+    let s = &mut wm.slots[slot];
+    if !s.active {
+        return None;
+    }
+    let pid = s.pid;
+    if s.close_sent {
+        Some(Err(pid))
+    } else {
+        s.close_sent = true;
+        s.events.push_front(AppEvent::Quit);
+        EVENT_READY_MASK.fetch_or(1u32 << slot, Ordering::Release);
+        Some(Ok(pid))
+    }
+}
 
-        interrupts::disable();
-        if keyboard::has_event() || mouse::has_event() || idt::uptime_seconds() != now_sec {
-            interrupts::enable();
-        } else {
-            let t0 = cpu_meter::rdtsc();
-            let t0 = cpu_meter::rdtsc();
-            interrupts::enable_and_hlt();
-            cpu_meter::add_idle_cycles(cpu_meter::rdtsc().saturating_sub(t0));
-            cpu_meter::add_idle_cycles(cpu_meter::rdtsc().saturating_sub(t0));
-        }
+pub fn with_slot_mut<R>(slot: usize, f: impl FnOnce(&mut AppWindowSlot) -> R) -> Option<R> {
+    if slot >= MAX_APP_WINDOWS {
+        return None;
+    }
+    let mut wm = APP_WM.lock();
+    Some(f(&mut wm.slots[slot]))
+}
+
+pub fn slot_title_and_kind(slot: usize) -> (String, bool) {
+    if slot >= MAX_APP_WINDOWS {
+        return (String::from("App Ring 3"), false);
+    }
+    let wm = APP_WM.lock();
+    let s = &wm.slots[slot];
+    if s.title.is_empty() {
+        (String::from("App Ring 3"), s.is_windows)
+    } else {
+        (s.title.clone(), s.is_windows)
     }
 }

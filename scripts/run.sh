@@ -1,17 +1,39 @@
 #!/usr/bin/env bash
 set -e
 
-echo "=== [1/4] Compilando Yasmin OS v0.9 + Apps Graficos Linux (.ELF) e Windows (.EXE) ==="
+echo "=== [1/4] Compilando Yasmin OS v1.1 (VFS + Pipes + GPT) + Utilitarios Ring 3 ==="
+python3 scripts/build_theme.py
 cargo build --release
 
-gcc -O2 -ffreestanding -fno-builtin -static -nostdlib -no-pie -fno-pie -Wl,--build-id=none -Wl,-z,max-page-size=0x1000 apps_linux/ola.c -o apps_linux/ola.elf
-gcc -O2 -ffreestanding -fno-builtin -static -nostdlib -no-pie -fno-pie -Wl,--build-id=none -Wl,-z,max-page-size=0x1000 apps_linux/calc.c -o apps_linux/calc.elf
-gcc -O2 -ffreestanding -fno-builtin -static -nostdlib -no-pie -fno-pie -Wl,--build-id=none -Wl,-z,max-page-size=0x1000 apps_linux/paint.c -o apps_linux/paint.elf
+CFLAGS_ELF="-O2 -ffreestanding -fno-builtin -mno-sse -mno-sse2 -static -nostdlib -no-pie -fno-pie -Wl,--build-id=none -Wl,-z,max-page-size=0x1000"
+gcc $CFLAGS_ELF apps_linux/ola.c     -o apps_linux/ola.elf
+gcc $CFLAGS_ELF apps_linux/calc.c    -o apps_linux/calc.elf
+gcc $CFLAGS_ELF apps_linux/paint.c   -o apps_linux/paint.elf
+gcc $CFLAGS_ELF apps_linux/monitor.c -o apps_linux/monitor.elf
+gcc $CFLAGS_ELF apps_linux/notepad.c -o apps_linux/notepad.elf
+gcc $CFLAGS_ELF apps_linux/sysdemo.c -o apps_linux/sysdemo.elf
+gcc $CFLAGS_ELF apps_linux/browser.c -o apps_linux/browser.elf
+gcc $CFLAGS_ELF apps_linux/installer.c -o apps_linux/setup.elf
+gcc $CFLAGS_ELF apps_linux/snake.c   -o apps_linux/snake.elf
+gcc $CFLAGS_ELF apps_linux/httpd.c   -o apps_linux/httpd.elf
+gcc $CFLAGS_ELF apps_linux/chip8.c   -o apps_linux/chip8.elf
+gcc -O2 -static apps_linux/linuxreal.c -o apps_linux/linuxreal.elf
+gcc -O2 -static apps_linux/busybox.c   -o apps_linux/busybox.elf
 
-x86_64-w64-mingw32-gcc -O2 -ffreestanding -fno-builtin -nostdlib -e mainCRTStartup -Wl,--subsystem,console apps_windows/olawin.c -lkernel32 -o apps_windows/olawin.exe
-x86_64-w64-mingw32-gcc -O2 -ffreestanding -fno-builtin -nostdlib -e mainCRTStartup -Wl,--subsystem,console apps_windows/wininfo.c -lkernel32 -o apps_windows/wininfo.exe
+x86_64-w64-mingw32-gcc -O2 -ffreestanding -fno-builtin -nostdlib -shared -e DllMain apps_windows/yasminrt.c -lkernel32 -Wl,--out-implib,apps_windows/libyasminrt.a -o apps_windows/yasminrt.dll
+x86_64-w64-mingw32-gcc -O2 -ffreestanding -fno-builtin -nostdlib -e mainCRTStartup -Wl,--subsystem,console apps_windows/dlltest.c -Lapps_windows -lyasminrt -lkernel32 -o apps_windows/dlltest.exe
+gcc $CFLAGS_ELF apps_linux/ls.c      -o apps_linux/ls.elf
+gcc $CFLAGS_ELF apps_linux/cat.c     -o apps_linux/cat.elf
+gcc $CFLAGS_ELF apps_linux/wc.c      -o apps_linux/wc.elf
+
+x86_64-w64-mingw32-gcc -O2 -ffreestanding -fno-builtin -nostdlib -e mainCRTStartup -Wl,--subsystem,console apps_windows/olawin.c   -lkernel32 -o apps_windows/olawin.exe
+x86_64-w64-mingw32-gcc -O2 -ffreestanding -fno-builtin -nostdlib -e mainCRTStartup -Wl,--subsystem,console apps_windows/wininfo.c  -lkernel32 -o apps_windows/wininfo.exe
+x86_64-w64-mingw32-gcc -O2 -ffreestanding -fno-builtin -nostdlib -e mainCRTStartup -Wl,--subsystem,console apps_windows/winvfs.c   -lkernel32 -o apps_windows/winvfs.exe
 x86_64-w64-mingw32-gcc -O2 -ffreestanding -fno-builtin -nostdlib -e WinMainCRTStartup -Wl,--subsystem,windows apps_windows/mensagem.c -luser32 -lkernel32 -o apps_windows/mensagem.exe
-x86_64-w64-mingw32-gcc -O2 -ffreestanding -fno-builtin -nostdlib -e WinMainCRTStartup -Wl,--subsystem,windows apps_windows/calcwin.c -luser32 -lgdi32 -lkernel32 -o apps_windows/calcwin.exe
+x86_64-w64-mingw32-gcc -O2 -ffreestanding -fno-builtin -nostdlib -e WinMainCRTStartup -Wl,--subsystem,windows apps_windows/calcwin.c  -luser32 -lgdi32 -lkernel32 -o apps_windows/calcwin.exe
+x86_64-w64-mingw32-gcc -O2 -ffreestanding -fno-builtin -nostdlib -e WinMainCRTStartup -Wl,--subsystem,windows apps_windows/minas.c    -luser32 -lgdi32 -lkernel32 -o apps_windows/minas.exe
+x86_64-w64-mingw32-gcc -O2 -ffreestanding -fno-builtin -nostdlib -e WinMainCRTStartup -Wl,--subsystem,windows apps_windows/pongwin.c  -luser32 -lgdi32 -lkernel32 -o apps_windows/pongwin.exe
+x86_64-w64-mingw32-gcc -O2 -ffreestanding -fno-builtin -nostdlib -e WinMainCRTStartup -Wl,--subsystem,windows apps_windows/regdemo.c  -ladvapi32 -luser32 -lkernel32 -o apps_windows/regdemo.exe
 
 echo "=== [2/4] Montando imagem bootavel yasmin-os.iso (UEFI + Legacy) ==="
 rm -rf iso_root
@@ -31,31 +53,115 @@ xorriso -as mkisofs \
 
 ./limine/limine bios-install yasmin-os.iso
 
-echo "=== [3/4] Atualizando disco SATA FAT32 virtual (disk_c.img) ==="
+echo "=== [3/4] Preparando disco SATA com tabela UEFI GPT real (EFI 8MB + C:\ 64MB) ==="
+# Particao GPT #1: LBA 2048..18431   (8 MB EFI System FAT32 em @@1M)
+# Particao GPT #1: LBA 2048..69631  (33 MB FAT32 YASMIN_EFI em @@1M, >65525 clusters c/ -c 1)
+# Particao GPT #2: LBA 71680..202751 (64 MB FAT32 YASMIN_C em @@35M)
+EFI_IMG="disk_c.img@@1M"
+PART_IMG="disk_c.img@@35M"
+
+NEED_FORMAT=0
 if [ ! -f disk_c.img ]; then
-    dd if=/dev/zero of=disk_c.img bs=1M count=64 status=none
-    mformat -i disk_c.img -F -v YASMIN_C ::
-    mmd -i disk_c.img ::/YASMIN
-    mmd -i disk_c.img ::/LINUX
-    mmd -i disk_c.img ::/WINDOWS
-    printf "Bem-vindo ao Yasmin OS v0.9!\nRode CALCWIN.EXE em C:\\WINDOWS e PAINT.ELF em C:\\LINUX!\n" > /tmp/leiame.txt
-    printf "Yasmin OS 0.8\nKernel: Hibrido Rust AMD64\nSubsistemas: Linux ELF64 GUI + Windows PE64 USER32/GDI32\n" > /tmp/versao.txt
-    printf "[AERO]\nTEMA=WINDOWS_VISTA\nBLUR=REAL_2PASS\nFONTE=ARIAL_TRUETYPE\n" > /tmp/config.ini
-    mcopy -i disk_c.img /tmp/leiame.txt ::/LEIAME.TXT
-    mcopy -i disk_c.img /tmp/versao.txt ::/VERSAO.TXT
-    mcopy -i disk_c.img /tmp/config.ini ::/YASMIN/CONFIG.INI
+    NEED_FORMAT=1
+elif [ "$(stat -c%s disk_c.img)" -ne 104857600 ]; then
+    echo "[GPT] Atualizando disk_c.img para layout UEFI Boot (EFI 33MB + C:\\ 64MB)..."
+    rm -f disk_c.img
+    NEED_FORMAT=1
+fi
+
+if [ "$NEED_FORMAT" = "1" ]; then
+    dd if=/dev/zero of=disk_c.img bs=1M count=100 status=none
+    /usr/sbin/sgdisk -Z \
+        -n 1:2048:69631   -t 1:ef00 -c 1:"EFI_SYSTEM" \
+        -n 2:71680:202751 -t 2:0700 -c 2:"YASMIN_OS_C" \
+        disk_c.img >/dev/null
+    mformat -i "$EFI_IMG"  -F -c 1 -T 67584 -v YASMIN_EFI ::
+    mformat -i "$PART_IMG" -F -T 131072 -v YASMIN_C ::
+    mmd -i "$PART_IMG" ::/YASMIN
+    mmd -i "$PART_IMG" ::/LINUX
+    mmd -i "$PART_IMG" ::/WINDOWS
+    mmd -i "$PART_IMG" ::/ETC
+    printf "Bem-vindo ao Yasmin OS v1.5 (TLS 1.3 + Navegador + Boot UEFI HD)!\nTeste no Prompt C:\\>:\n  browser.elf\n  setup.elf\n  https ...\n" > /tmp/leiame.txt
+    printf "Yasmin OS 1.5\nKernel: Hibrido Preemptivo Rust AMD64\nRede: Intel e1000e + TLS 1.3 + Sockets Ring 3 + UEFI Boot\n" > /tmp/versao.txt
+    printf "[AERO]\nTEMA=WINDOWS_VISTA\nBLUR=REAL_2PASS\nVFS=ENABLED\nGPT=ENABLED\n" > /tmp/config.ini
+    mcopy -i "$PART_IMG" /tmp/leiame.txt ::/LEIAME.TXT
+    mcopy -i "$PART_IMG" /tmp/versao.txt ::/VERSAO.TXT
+    mcopy -i "$PART_IMG" /tmp/config.ini ::/YASMIN/CONFIG.INI
     rm -f /tmp/leiame.txt /tmp/versao.txt /tmp/config.ini
 fi
 
-mcopy -o -i disk_c.img apps_linux/ola.elf ::/LINUX/OLA.ELF
-mcopy -o -i disk_c.img apps_linux/calc.elf ::/LINUX/CALC.ELF
-mcopy -o -i disk_c.img apps_linux/paint.elf ::/LINUX/PAINT.ELF
-mcopy -o -i disk_c.img apps_windows/olawin.exe ::/WINDOWS/OLAWIN.EXE
-mcopy -o -i disk_c.img apps_windows/wininfo.exe ::/WINDOWS/WININFO.EXE
-mcopy -o -i disk_c.img apps_windows/mensagem.exe ::/WINDOWS/MENSAGEM.EXE
-mcopy -o -i disk_c.img apps_windows/calcwin.exe ::/WINDOWS/CALCWIN.EXE
+mcopy -o -i "$PART_IMG" apps_linux/ola.elf      ::/LINUX/OLA.ELF
+mcopy -o -i "$PART_IMG" apps_linux/calc.elf     ::/LINUX/CALC.ELF
+mcopy -o -i "$PART_IMG" apps_linux/paint.elf    ::/LINUX/PAINT.ELF
+mcopy -o -i "$PART_IMG" apps_linux/monitor.elf  ::/LINUX/MONITOR.ELF
+mmd -D s -i "$PART_IMG" ::/WINDOWS/SYSTEM32 2>/dev/null || true
+mcopy -o -i "$PART_IMG" apps_linux/notepad.elf  ::/LINUX/NOTEPAD.ELF
+mcopy -o -i "$PART_IMG" apps_linux/sysdemo.elf  ::/LINUX/SYSDEMO.ELF
+mcopy -o -i "$PART_IMG" apps_linux/browser.elf  ::/LINUX/BROWSER.ELF
+mcopy -o -i "$PART_IMG" apps_linux/setup.elf    ::/LINUX/SETUP.ELF
+mcopy -o -i "$PART_IMG" apps_linux/snake.elf    ::/LINUX/SNAKE.ELF
+mcopy -o -i "$PART_IMG" apps_linux/httpd.elf    ::/LINUX/HTTPD.ELF
+mcopy -o -i "$PART_IMG" apps_linux/chip8.elf    ::/LINUX/CHIP8.ELF
+mcopy -o -i "$PART_IMG" apps_linux/linuxreal.elf ::/LINUX/LINUXRL.ELF
+mcopy -o -i "$PART_IMG" apps_linux/busybox.elf   ::/LINUX/BUSYBOX.ELF
+printf "REM Script de Demonstracao Yasmin OS v3.0\necho === Yasmin OS v3.0 Batch Script ===\ndrives\nhwcheck\n" > /tmp/demo.bat
+mcopy -o -i "$PART_IMG" /tmp/demo.bat           ::/YASMIN/DEMO.BAT
+printf "REM Programa em Yasmin BASIC\nPRINT \"=== Yasmin BASIC v3.0 ===\"\nLET S = 0\nFOR I = 1 TO 4\nLET S = S + I\nPRINT S\nNEXT\nBEEP 660 50\nPRINT \"Fim do programa BASIC!\"\n" > /tmp/demo.bas
+mcopy -o -i "$PART_IMG" /tmp/demo.bas           ::/YASMIN/DEMO.BAS
+rm -f /tmp/demo.bat /tmp/demo.bas
+mcopy -o -i "$PART_IMG" apps_windows/yasminrt.dll ::/WINDOWS/SYSTEM32/YASMINRT.DLL
+mcopy -o -i "$PART_IMG" apps_windows/dlltest.exe  ::/WINDOWS/DLLTEST.EXE
+mcopy -o -i "$PART_IMG" apps_linux/ls.elf       ::/LINUX/LS.ELF
+mcopy -o -i "$PART_IMG" apps_linux/cat.elf      ::/LINUX/CAT.ELF
+mcopy -o -i "$PART_IMG" apps_linux/wc.elf       ::/LINUX/WC.ELF
+mcopy -o -i "$PART_IMG" apps_windows/olawin.exe   ::/WINDOWS/OLAWIN.EXE
+mcopy -o -i "$PART_IMG" apps_windows/wininfo.exe  ::/WINDOWS/WININFO.EXE
+mcopy -o -i "$PART_IMG" apps_windows/winvfs.exe   ::/WINDOWS/WINVFS.EXE
+mcopy -o -i "$PART_IMG" apps_windows/mensagem.exe ::/WINDOWS/MENSAGEM.EXE
+mcopy -o -i "$PART_IMG" apps_windows/calcwin.exe  ::/WINDOWS/CALCWIN.EXE
+mcopy -o -i "$PART_IMG" apps_windows/minas.exe    ::/WINDOWS/MINAS.EXE
+mcopy -o -i "$PART_IMG" apps_windows/pongwin.exe  ::/WINDOWS/PONGWIN.EXE
+mcopy -o -i "$PART_IMG" apps_windows/regdemo.exe  ::/WINDOWS/REGDEMO.EXE
+python3 - << 'PY' 2>/dev/null || true
+import math, wave, struct
+from PIL import Image, ImageDraw
+im = Image.new("RGB", (640, 400), (14, 48, 86))
+px = im.load()
+for y in range(400):
+    for x in range(640):
+        px[x, y] = (int(24 + x * 180 / 640), int(48 + y * 130 / 400), int(128 + (640 - x) * 110 / 640))
+d = ImageDraw.Draw(im)
+d.ellipse([210, 90, 430, 310], fill=(255, 198, 92))
+im.save("/tmp/paisagem.bmp")
+im.save("/tmp/foto.png")
+with wave.open("/tmp/vista.wav", "w") as wf:
+    wf.setnchannels(2); wf.setsampwidth(2); wf.setframerate(48000)
+    frames = bytearray()
+    notes = [523.25, 659.25, 783.99, 987.77]
+    for i in range(16000):
+        t = i / 48000.0
+        env = min(1.0, i / 400.0) * max(0.0, 1.0 - i / 16000.0)
+        val = sum(math.sin(2 * math.pi * f * t) for f in notes) * 0.22 * env
+        s = int(max(-32000, min(32000, val * 32000)))
+        frames += struct.pack("<hh", s, s)
+    wf.writeframes(bytes(frames))
+PY
+[ -f /tmp/paisagem.bmp ] && mcopy -o -i "$PART_IMG" /tmp/paisagem.bmp ::/YASMIN/PAISAGEM.BMP
+[ -f /tmp/foto.png ]     && mcopy -o -i "$PART_IMG" /tmp/foto.png     ::/YASMIN/FOTO.PNG
+[ -f /tmp/vista.wav ]    && mcopy -o -i "$PART_IMG" /tmp/vista.wav    ::/YASMIN/VISTA.WAV
+python3 -c 'import zipfile; z=zipfile.ZipFile("/tmp/pacote.zip","w"); z.writestr("LEIAME_ZIP.TXT","Extraido pelo Yasmin OS v3.2!"); z.writestr("INFO.INI","VERSION=3.2\n"); z.close()' 2>/dev/null || true
+[ -f /tmp/pacote.zip ]   && mcopy -o -i "$PART_IMG" /tmp/pacote.zip   ::/YASMIN/PACOTE.ZIP
+rm -f /tmp/paisagem.bmp /tmp/foto.png /tmp/vista.wav /tmp/pacote.zip
+if mdir -i "$EFI_IMG" ::/BOOT/YASMIN.ELF >/dev/null 2>&1; then
+    mcopy -o -i "$EFI_IMG" iso_root/boot/yasmin-kernel ::/BOOT/YASMIN.ELF
+fi
 
-echo "=== [4/4] Iniciando Yasmin OS v0.9 no QEMU (UEFI + SATA AHCI + Relogio Local RTC) ==="
+if [ "${YASMIN_BUILD_ONLY:-0}" = "1" ]; then
+    echo "=== [OK] Build Yasmin OS v1.1 concluido (yasmin-os.iso + disk_c.img GPT prontos)! ==="
+    exit 0
+fi
+
+echo "=== [4/4] Iniciando Yasmin OS v1.1 no QEMU (UEFI + SATA GPT + VFS + Relogio Local RTC) ==="
 SATA_ARGS="-drive id=disk_c,file=disk_c.img,if=none,format=raw -device ide-hd,drive=disk_c,bus=ide.0"
 
 if [ -f "/usr/share/OVMF/OVMF_CODE_4M.fd" ] && [ -f "/usr/share/OVMF/OVMF_VARS_4M.fd" ]; then

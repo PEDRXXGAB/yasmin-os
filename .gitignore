@@ -3,3 +3,8 @@
 /limine
 *.iso
 *.img
+*:Zone.Identifier
+apps_linux/*.elf
+apps_windows/*.exe
+apps_windows/*.dll
+apps_windows/*.a

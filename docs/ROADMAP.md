@@ -10,9 +10,13 @@
 - [x] v0.7 — Relógio real CMOS RTC + `USER32.dll!MessageBoxA` + Escrita persistente SATA AHCI/FAT32
 - [x] v0.8 — Apps Gráficos Ring 3 (`CALCWIN.EXE` com `USER32`/`GDI32` e `PAINT.ELF` Linux)
 - [x] v0.9 — Leitor ACPI (`RSDP/XSDT/MADT`), SMP multi-core e Medidor de CPU % via `RDTSC`
+- [x] v1.0 — Multitarefa Preemptiva Real (`CR3` isolado por processo, `FXSAVE`/`FXRSTOR`, isolamento de falhas `#PF`/`#GP`, compositor Aero multi-janelas simultâneas, `MONITOR.ELF`, `ps` e `kill`)
+- [x] v1.1 — VFS Completo (`open`/`read`/`write`/`close`/`lseek`/`stat`/`getdents64`/`mkdir`/`unlink`/`dup2`/pipes), APIs Win32 de arquivos (`CreateFileA`/`ReadFile`/`WriteFile`), `argc`/`argv`, utilitários Ring 3 (`LS.ELF`, `CAT.ELF`, `WC.ELF`, `WINVFS.EXE`), leitor de partições `GPT/MBR` e `install`
+- [x] v1.2 — Desktop Aero Interativo (Redimensionamento pelas bordas, menus de contexto com botão direito, seletor `Alt+Tab` com vidro Aero, tecla Windows e `NOTEPAD.ELF` em Ring 3 conectado ao VFS)
+- [x] v1.3 — Rede TCP/IP & Hardware: Driver Intel `e1000`/`e1000e` DMA (`8086:10D3`), pilha `ARP`/`IPv4`/`ICMP`/`UDP`/`DHCP`/`DNS`/`TCP`/`HTTP`, comandos `ipconfig`/`dhcp`/`ping`/`http` e teclado `ABNT2`
+- [x] v1.4 — Carregador dinâmico de `.DLL` reais em `C:\WINDOWS\SYSTEM32` (`.reloc` + Export Table + `DllMain` -> `YASMINRT.DLL` / `DLLTEST.EXE`) e SDK `yasmin_libc.h` (`malloc`, `printf`, `fopen`/`fwrite`)
+- [x] v1.5 — Sockets TCP/TLS 1.3 (`embedded-tls` `no_std`) para Ring 3 + `WS2_32.DLL` + Navegador Gráfico (`BROWSER.ELF`) + Instalador Gráfico de Boot UEFI/Limine direto em SSD/HD (`SETUP.ELF` gravando `BOOTX64.EFI`/`YASMIN.ELF`/`limine.conf` na `EFI_SYSTEM` GPT)
 
-## Próximos Passos (v1.0+)
-- [ ] Escalonador Preemptivo Multi-Core (SMP) para vários processos Ring 3 simultâneos
-- [ ] Porte de `musl` (libc Linux) para utilitários CLI padrão
-- [ ] Expansão das DLLs Win32 (`KERNEL32`, `USER32`, `GDI32`) e suporte a DLLs em `C:\WINDOWS\SYSTEM32`
-- [ ] Drivers USB (`xHCI`), Teclado `ABNT2`, Áudio Intel HDA e Rede
+## Próximos Passos (v1.6 -> v2.0)
+- [ ] v1.6 — Drivers USB `xHCI`, `NVMe` e Áudio `Intel HDA` para notebooks modernos + balanceamento multi-core SMP (`swapgs`)
+- [ ] v2.0 — Porte completo de `musl` libc / `rustc` target `x86_64-unknown-yasmin` e loja de apps nativa

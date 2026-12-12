@@ -9,18 +9,22 @@ mod drivers;
 mod fs;
 mod gui;
 mod memory;
+mod net;
+mod sched;
 mod serial;
 mod shell;
 mod subsystems;
 
 use alloc::format;
 use core::panic::PanicInfo;
-use limine::request::{FramebufferRequest, HhdmRequest, MemmapRequest};
+use limine::request::{FramebufferRequest, HhdmRequest, MemmapRequest, ModulesRequest};
 use limine::{BaseRevision, RequestsEndMarker, RequestsStartMarker};
 use x86_64::instructions::interrupts;
 
 use crate::arch::smp::{RawMpRequest, RawRsdpRequest};
-use crate::gui::desktop::{ClickAction, Desktop, WindowId};
+use crate::drivers::keyboard::KeyEvent;
+use crate::gui::app_host::{self, AppEvent};
+use crate::gui::desktop::{ClickAction, Desktop, ResizeEdge, WindowId, WindowRect};
 
 #[used]
 #[unsafe(link_section = ".requests_start_marker")]
@@ -41,6 +45,10 @@ static MEMMAP_REQUEST: MemmapRequest = MemmapRequest::new();
 #[used]
 #[unsafe(link_section = ".requests")]
 static HHDM_REQUEST: HhdmRequest = HhdmRequest::new();
+
+#[used]
+#[unsafe(link_section = ".requests")]
+static MODULE_REQUEST: ModulesRequest = ModulesRequest::new();
 
 #[used]
 #[unsafe(link_section = ".requests")]
@@ -65,7 +73,7 @@ static _END_MARKER: RequestsEndMarker = RequestsEndMarker::new();
 
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn kmain() -> ! {
-    serial_println!("\n=== Yasmin OS v0.9 (ACPI + SMP Multi-Core + Win32 & Linux GUI) ===");
+    serial_println!("\n=== Yasmin OS v1.0 (Preemptive Multitasking + Isolated CR3 + Multi-Window Aero) ===");
 
     let rev_ok = BASE_REVISION.is_supported()
         || BASE_REVISION.actual_revision().is_some_and(|r| r >= 4);
@@ -92,17 +100,57 @@ pub unsafe extern "C" fn kmain() -> ! {
         hcf();
     }
 
+    sched::init();
+
     // 1. Le ACPI RSDP/XSDT/MADT e acorda todos os nucleos secundarios (SMP)!
     let rsdp_ptr = RSDP_REQUEST.response.load(core::sync::atomic::Ordering::Acquire);
     let rsdp_addr = if !rsdp_ptr.is_null() { unsafe { (*rsdp_ptr).address } } else { 0 };
     let acpi_info = arch::acpi::init(rsdp_addr, hhdm_offset);
     arch::smp::init(MP_REQUEST.response.load(core::sync::atomic::Ordering::Acquire));
 
-    // 2. Hardware PCI + SATA AHCI + FAT32 C:\
+    // 2. Hardware PCI + SATA AHCI + FAT32 C:\ + Modulos de Boot UEFI (para Instalador)
+    if let Some(mresp) = MODULE_REQUEST.response() {
+        let mut boot_efi: Option<&'static [u8]> = None;
+        let mut kern_bin: Option<&'static [u8]> = None;
+        let mut lim_cfg: Option<&'static [u8]> = None;
+        for f in mresp.modules() {
+            let path = f.path();
+            let slice: &'static [u8] = unsafe {
+                let d = f.data();
+                core::slice::from_raw_parts(d.as_ptr(), d.len())
+            };
+            if path.ends_with("BOOTX64.EFI") {
+                boot_efi = Some(slice);
+            } else if path.ends_with("yasmin-kernel") || path.ends_with("YASMIN.ELF") {
+                kern_bin = Some(slice);
+            } else if path.ends_with("limine.conf") {
+                lim_cfg = Some(slice);
+            }
+        }
+        fs::installer::register_boot_modules(boot_efi, kern_bin, lim_cfg);
+    }
     let pci_count = drivers::pci::scan_all();
     serial_println!("[PCI] {} dispositivos encontrados.", pci_count);
-    if drivers::ahci::init().is_some() {
+    let ahci_ok = drivers::ahci::init().is_some();
+    let nvme_ok = drivers::nvme::init().is_some();
+    if ahci_ok || nvme_ok {
         let _ = fs::fat32::init_drive_c();
+        // Sonda particoes secundarias ext2 / exFAT em discos adicionais
+        let parts = fs::partition::scan_disk();
+        for p in parts.iter().skip(2) {
+            if let Some(vol) = fs::extra_fs::probe_exfat(p.first_lba) {
+                fs::extra_fs::register_drive_d(vol);
+                break;
+            }
+            if let Some(vol) = fs::extra_fs::probe_ext2(p.first_lba) {
+                fs::extra_fs::register_drive_d(vol);
+                break;
+            }
+        }
+    }
+    let _xhci_hids = drivers::xhci::init();
+    if drivers::audio::init().is_some() {
+        drivers::audio::play_startup_chime();
     }
 
     // 3. PS/2 + Local APIC + I/O APIC (usando endereco real lido da ACPI MADT!)
@@ -119,33 +167,177 @@ pub unsafe extern "C" fn kmain() -> ! {
     let mut sh = shell::Shell::new(cpu.as_str(), desktop.width, desktop.height, max_lines);
 
     desktop.redraw_all(&sh);
-    serial_println!("[OK] Desktop Yasmin OS v0.9 pronto!");
+    serial_println!("[OK] Desktop Multitarefa Yasmin OS v1.0 pronto!");
 
     arch::pic::flush_ps2();
     arch::cpu_meter::init();
     interrupts::enable();
 
+    // 4. Placa de Rede Intel e1000/e1000e ou VirtIO-Net + Pilha TCP/IP + DHCP automatico
+    net::init();
+    if let Some(st) = net::status() {
+        if st.dhcp_ok {
+            desktop.show_toast(
+                "Yasmin OS v2.1 Conectado",
+                &format!("Rede IPv4: {}.{}.{}.{}", st.ip[0], st.ip[1], st.ip[2], st.ip[3]),
+            );
+            desktop.redraw_all(&sh);
+        }
+    }
+
     let mut last_sec = 0u64;
+    let mut last_anim_tick = 0u64;
     let mut dragging: Option<(WindowId, usize, usize)> = None;
+    let mut resizing: Option<(WindowId, ResizeEdge, usize, usize, WindowRect)> = None;
 
     loop {
         interrupts::without_interrupts(|| arch::pic::drain_pending_to_drivers());
+        drivers::xhci::poll();
 
+        // 1. Roteamento de Teclado (Atalhos Globais Aero + Console, Bloco de Notas ou Janela Ring 3)
         let mut dirty_console = false;
         let mut dirty_notepad = false;
         while let Some(ev) = drivers::keyboard::pop_event() {
+            if desktop.screensaver_active {
+                desktop.dismiss_screensaver(&sh);
+                continue;
+            }
+            match ev {
+                KeyEvent::AltTab => {
+                    desktop.step_alt_tab(&sh);
+                    continue;
+                }
+                KeyEvent::AltReleased => {
+                    desktop.commit_alt_tab(&sh);
+                    continue;
+                }
+                KeyEvent::WinTab => {
+                    desktop.step_flip3d(&sh);
+                    continue;
+                }
+                KeyEvent::WinL => {
+                    desktop.lock_session(&sh);
+                    continue;
+                }
+                KeyEvent::CtrlShiftEsc => {
+                    desktop.open_or_focus(WindowId::TaskManager, &sh);
+                    continue;
+                }
+                KeyEvent::PrintScreen => {
+                    desktop.save_screenshot_bmp(&sh);
+                    continue;
+                }
+                KeyEvent::CtrlC => {
+                    desktop.handle_clipboard_copy(&sh);
+                    continue;
+                }
+                KeyEvent::CtrlV => {
+                    desktop.handle_clipboard_paste(&mut sh);
+                    continue;
+                }
+                KeyEvent::WinReleased => {
+                    desktop.commit_flip3d(&sh);
+                    continue;
+                }
+                KeyEvent::WinKey => {
+                    desktop.cancel_alt_tab(&sh);
+                    desktop.cancel_flip3d(&sh);
+                    desktop.close_context_menu(&sh);
+                    desktop.menu_open = !desktop.menu_open;
+                    desktop.menu_hover = None;
+                    desktop.redraw_all(&sh);
+                    continue;
+                }
+                KeyEvent::Escape => {
+                    if desktop.flip3d.is_some() {
+                        desktop.cancel_flip3d(&sh);
+                        continue;
+                    }
+                    if desktop.alt_tab.is_some() {
+                        desktop.cancel_alt_tab(&sh);
+                        continue;
+                    }
+                    if desktop.context_menu.is_some() {
+                        desktop.close_context_menu(&sh);
+                        continue;
+                    }
+                    if desktop.menu_open {
+                        desktop.menu_open = false;
+                        desktop.menu_hover = None;
+                        desktop.redraw_all(&sh);
+                        continue;
+                    }
+                }
+                _ => {}
+            }
+
+            if desktop.handle_lock_key(ev, &sh) || desktop.handle_oobe_key(ev, &sh) || desktop.handle_tray_popup_key(ev, &sh) {
+                continue;
+            }
+            if let Some(act) = desktop.handle_start_menu_key(ev, &sh) {
+                if let ClickAction::RunApp { name, bytes, is_windows } = act {
+                    let _ = if is_windows {
+                        subsystems::windows::spawn_pe(&name, &bytes, false)
+                    } else {
+                        subsystems::linux::spawn_elf(&name, &bytes, false)
+                    };
+                }
+                continue;
+            }
             if desktop.is_console_active() {
                 if sh.handle_key(ev) { dirty_console = true; }
             } else if desktop.is_notepad_active() {
                 if desktop.handle_notepad_key(ev) { dirty_notepad = true; }
+            } else if let Some(slot) = desktop.active_app_slot() {
+                let ch = match ev {
+                    KeyEvent::Char(c) if c.is_ascii() => c as u8,
+                    KeyEvent::Enter => b'\r',
+                    KeyEvent::Backspace => 8,
+                    KeyEvent::Tab => b'\t',
+                    KeyEvent::Escape => 27,
+                    KeyEvent::Up => b'w',
+                    KeyEvent::Down => b's',
+                    _ => 0,
+                };
+                if ch != 0 {
+                    if let Some(pid) = app_host::push_event(slot, AppEvent::KeyChar(ch)) {
+                        sched::wake_pid(pid);
+                    }
+                }
             }
         }
         if dirty_console { desktop.redraw_console_only(&sh); }
         if dirty_notepad { desktop.redraw_notepad_only(); }
 
+        // 2. Roteamento de Mouse (Arraste, Redimensionamento Aero, Clique Direito e Cliques em Ring 3!)
         if let Some(ms) = drivers::mouse::poll_snapshot() {
+            if desktop.screensaver_active && (ms.moved || ms.left_pressed || ms.right_pressed) {
+                desktop.dismiss_screensaver(&sh);
+            }
+            if ms.scroll != 0 {
+                desktop.handle_scroll(ms.scroll, &sh);
+            }
             if ms.left_released {
+                if let Some((id, _, _)) = dragging.take() {
+                    desktop.finish_drag_snap(id, &sh);
+                }
+                resizing = None;
+            }
+
+            if ms.right_pressed {
                 dragging = None;
+                resizing = None;
+                if let Some(ClickAction::RunApp { name, bytes, is_windows }) = desktop.handle_right_click(ms.x, ms.y, &mut sh) {
+                    let spawn_res = if is_windows {
+                        subsystems::windows::spawn_pe(&name, &bytes, false)
+                    } else {
+                        subsystems::linux::spawn_elf(&name, &bytes, false)
+                    };
+                    if let Err(e) = spawn_res {
+                        desktop.notepad.load_file(&name, format!("Erro ao iniciar '{}': {}", name, e).as_bytes());
+                        desktop.open_or_focus(WindowId::Notepad, &sh);
+                    }
+                }
             }
 
             if ms.left_pressed {
@@ -153,53 +345,23 @@ pub unsafe extern "C" fn kmain() -> ! {
                     ClickAction::StartDrag(id, ox, oy) => {
                         dragging = Some((id, ox, oy));
                     }
+                    ClickAction::StartResize(id, edge, sx, sy, orig) => {
+                        resizing = Some((id, edge, sx, sy, orig));
+                    }
                     ClickAction::Reboot => arch::pic::reboot(),
+                    ClickAction::Shutdown => arch::pic::poweroff(),
                     ClickAction::RunApp { name, bytes, is_windows } => {
                         dragging = None;
-                        gui::app_host::mount_host(desktop, sh);
-                        if is_windows {
-                            let exec_res = subsystems::windows::run_pe(&name, &bytes);
-                            let (mut d, s) = gui::app_host::unmount_host();
-                            d.close_window(WindowId::AppWindow, &s);
-                            match exec_res {
-                                Ok(res) => {
-                                    if let Some(mb) = res.message_box {
-                                        d.dialog = Some(mb);
-                                        d.redraw_all(&s);
-                                    } else if !res.used_gui_window {
-                                        let rep = subsystems::windows::format_exec_report(&name, &res);
-                                        d.notepad.load_file(&format!("{} (Windows Ring 3)", name), rep.as_bytes());
-                                        d.open_or_focus(WindowId::Notepad, &s);
-                                    }
-                                }
-                                Err(e) => {
-                                    d.notepad.load_file(&name, format!("Erro PE64: {}", e).as_bytes());
-                                    d.open_or_focus(WindowId::Notepad, &s);
-                                }
-                            }
-                            desktop = d;
-                            sh = s;
+                        resizing = None;
+                        let spawn_res = if is_windows {
+                            subsystems::windows::spawn_pe(&name, &bytes, false)
                         } else {
-                            let exec_res = subsystems::linux::run_elf(&name, &bytes);
-                            let (mut d, s) = gui::app_host::unmount_host();
-                            d.close_window(WindowId::AppWindow, &s);
-                            match exec_res {
-                                Ok(res) => {
-                                    if !res.used_gui_window {
-                                        let rep = subsystems::linux::format_exec_report(&name, &res);
-                                        d.notepad.load_file(&format!("{} (Linux Ring 3)", name), rep.as_bytes());
-                                        d.open_or_focus(WindowId::Notepad, &s);
-                                    }
-                                }
-                                Err(e) => {
-                                    d.notepad.load_file(&name, format!("Erro ELF64: {}", e).as_bytes());
-                                    d.open_or_focus(WindowId::Notepad, &s);
-                                }
-                            }
-                            desktop = d;
-                            sh = s;
+                            subsystems::linux::spawn_elf(&name, &bytes, false)
+                        };
+                        if let Err(e) = spawn_res {
+                            desktop.notepad.load_file(&name, format!("Erro ao iniciar '{}': {}", name, e).as_bytes());
+                            desktop.open_or_focus(WindowId::Notepad, &sh);
                         }
-                        last_sec = arch::idt::uptime_seconds();
                     }
                     ClickAction::None => {}
                 }
@@ -207,10 +369,25 @@ pub unsafe extern "C" fn kmain() -> ! {
 
             if let Some((id, ox, oy)) = dragging {
                 if ms.left_down && ms.moved {
+                    desktop.update_drag_snap(ms.x, ms.y);
                     desktop.move_window(id, ms.x.saturating_sub(ox), ms.y.saturating_sub(oy), &sh);
                 }
+            } else if let Some((id, edge, sx, sy, orig)) = resizing {
+                if ms.left_down && ms.moved {
+                    desktop.resize_window(id, edge, ms.x, ms.y, sx, sy, orig, &sh);
+                }
             } else if ms.moved {
-                desktop.handle_hover(ms.x, ms.y);
+                if ms.left_down {
+                    if let Some(slot) = desktop.active_app_slot() {
+                        if let Some((cx, cy)) = desktop.app_client_hit(slot, ms.x, ms.y) {
+                            if let Some(pid) = app_host::push_event(slot, AppEvent::MouseMove { x: cx, y: cy, left_down: true }) {
+                                sched::wake_pid(pid);
+                            }
+                        }
+                    }
+                } else {
+                    desktop.handle_hover(ms.x, ms.y);
+                }
             }
 
             if ms.moved {
@@ -218,7 +395,67 @@ pub unsafe extern "C" fn kmain() -> ! {
             }
         }
 
-        // Atualiza relogio RTC + Medidor real de CPU (%) 1 vez por segundo!
+        // 3. Executa fatias de escalonamento dos processos Ring 3 ativos!
+        let mut ran_user = false;
+        for _ in 0..4 {
+            if sched::schedule_from_desktop() {
+                ran_user = true;
+            } else {
+                break;
+            }
+        }
+
+        // 4. Sincroniza janelas Ring 3 (aberturas, fechamentos e frames dirty com Z-order Aero!)
+        desktop.sync_app_windows(&sh);
+
+        // 5. Colhe processos finalizados (liberando 100% do CR3 isolado + exibindo MessageBox / stdout CLI!)
+        let reaped = sched::reap_zombies();
+        if !reaped.is_empty() {
+            let mut console_updated = false;
+            for r in reaped {
+                if let Some(mb) = r.message_box {
+                    desktop.dialog = Some(mb);
+                    desktop.redraw_all(&sh);
+                } else if r.launched_from_shell {
+                    if !r.had_gui_window || !r.output.is_empty() || r.exit_code != 0 {
+                        sh.push_line(&format!(
+                            "[PID {}] '{}' finalizou (exit={}, {} pags livres)",
+                            r.pid, r.name, r.exit_code, r.pages_freed
+                        ));
+                        for line in r.output.split('\n').filter(|l| !l.is_empty()).take(10) {
+                            sh.push_line(line.trim_end_matches('\r'));
+                        }
+                        console_updated = true;
+                    }
+                } else if !r.had_gui_window {
+                    let rep = match r.kind {
+                        sched::ProcKind::WindowsPe => subsystems::windows::format_reaped_report(&r),
+                        _ => subsystems::linux::format_reaped_report(&r),
+                    };
+                    desktop.notepad.load_file(&format!("{} (PID {})", r.name, r.pid), rep.as_bytes());
+                    desktop.open_or_focus(WindowId::Notepad, &sh);
+                }
+            }
+            if console_updated {
+                if desktop.is_console_active() {
+                    desktop.redraw_console_only(&sh);
+                } else {
+                    desktop.redraw_all(&sh);
+                }
+            }
+        }
+
+        // 6. Atualiza animacoes suaves DWM, relogio RTC, CPU (%) e rede em background!
+        let now_ticks = arch::idt::ticks();
+        if now_ticks.saturating_sub(last_anim_tick) >= 2 {
+            last_anim_tick = now_ticks;
+            if desktop.screensaver_active {
+                desktop.redraw_all(&sh);
+            } else {
+                desktop.tick_animations(&sh);
+            }
+        }
+        net::poll_background();
         let now_sec = arch::idt::uptime_seconds();
         if now_sec != last_sec {
             last_sec = now_sec;
@@ -227,17 +464,21 @@ pub unsafe extern "C" fn kmain() -> ! {
             desktop.draw_taskbar_tray(now_sec, kb);
         }
 
-        interrupts::disable();
-        if drivers::keyboard::has_event()
-            || drivers::mouse::has_event()
-            || arch::idt::uptime_seconds() != last_sec
-        {
-            interrupts::enable();
-        } else {
-            let t0 = arch::cpu_meter::rdtsc();
-            interrupts::enable_and_hlt();
-            let t1 = arch::cpu_meter::rdtsc();
-            arch::cpu_meter::add_idle_cycles(t1.saturating_sub(t0));
+        // 7. Economia real de energia (HLT) apenas quando nao ha eventos nem tarefas Prontas!
+        if !ran_user && !app_host::needs_compositor_sync() {
+            interrupts::disable();
+            if drivers::keyboard::has_event()
+                || drivers::mouse::has_event()
+                || app_host::needs_compositor_sync()
+                || arch::idt::uptime_seconds() != last_sec
+            {
+                interrupts::enable();
+            } else {
+                let t0 = arch::cpu_meter::rdtsc();
+                interrupts::enable_and_hlt();
+                let t1 = arch::cpu_meter::rdtsc();
+                arch::cpu_meter::add_idle_cycles(t1.saturating_sub(t0));
+            }
         }
     }
 }

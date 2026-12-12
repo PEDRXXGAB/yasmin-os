@@ -6,11 +6,42 @@ pub enum KeyEvent {
     Char(char),
     Backspace,
     Enter,
+    Tab,
+    Escape,
+    /// Alt+Tab pressionado (cada Tab extra com Alt segurado gera outro AltTab)
+    AltTab,
+    /// Alt solto (confirma a selecao do seletor Alt+Tab)
+    AltReleased,
+    /// Win+Tab pressionado (abre/avança o WinFlip 3D)
+    WinTab,
+    /// Win+L pressionado (bloqueia a sessao -> Tela de Login)
+    WinL,
+    /// Tecla Win solta apos Win+Tab (confirma a janela no Flip 3D)
+    WinReleased,
+    /// Tecla Windows (abre/fecha o Menu Iniciar)
+    WinKey,
+    /// Ctrl+C / Ctrl+V (Area de Transferencia Global)
+    CtrlC,
+    CtrlV,
+    /// PrintScreen (Captura de tela BMP)
+    PrintScreen,
+    /// Setas Cima / Baixo (historico do Terminal)
+    Up,
+    Down,
+    /// Ctrl+Shift+Esc (Gerenciador de Tarefas Estilo Vista)
+    CtrlShiftEsc,
 }
 
 struct KeyboardState {
     shift: bool,
     caps: bool,
+    alt: bool,
+    ctrl: bool,
+    win: bool,
+    win_used: bool,
+    e0: bool,
+    abnt2: bool,
+    dead: Option<char>,
     buf: [Option<KeyEvent>; 64],
     head: usize,
     tail: usize,
@@ -18,7 +49,20 @@ struct KeyboardState {
 
 impl KeyboardState {
     const fn new() -> Self {
-        Self { shift: false, caps: false, buf: [None; 64], head: 0, tail: 0 }
+        Self {
+            shift: false,
+            caps: false,
+            alt: false,
+            ctrl: false,
+            win: false,
+            win_used: false,
+            e0: false,
+            abnt2: true,
+            dead: None,
+            buf: [None; 64],
+            head: 0,
+            tail: 0,
+        }
     }
 
     fn push(&mut self, ev: KeyEvent) {
@@ -48,10 +92,59 @@ static KEYBOARD: Mutex<KeyboardState> = Mutex::new(KeyboardState::new());
 
 pub fn handle_scancode(sc: u8) {
     let mut kb = KEYBOARD.lock();
+    if sc == 0xE0 {
+        kb.e0 = true;
+        return;
+    }
+    let extended = kb.e0;
+    kb.e0 = false;
+
+    // Teclas estendidas (prefixo 0xE0): AltGr, Windows esquerda/direita, Enter do teclado numerico
+    if extended {
+        match sc {
+            0x38 => kb.alt = true,
+            0xB8 => {
+                kb.alt = false;
+                kb.push(KeyEvent::AltReleased);
+            }
+            0x5B | 0x5C => {
+                if !kb.win {
+                    kb.win = true;
+                    kb.win_used = false;
+                }
+            }
+            0xDB | 0xDC => {
+                kb.win = false;
+                if kb.win_used {
+                    kb.push(KeyEvent::WinReleased);
+                } else {
+                    kb.push(KeyEvent::WinKey);
+                }
+                kb.win_used = false;
+            }
+            0x1C => kb.push(KeyEvent::Enter),
+            0x37 => kb.push(KeyEvent::PrintScreen),
+            0x48 => kb.push(KeyEvent::Up),
+            0x50 => kb.push(KeyEvent::Down),
+            0x1D => kb.ctrl = true,
+            0x9D => kb.ctrl = false,
+            _ => {}
+        }
+        return;
+    }
+
     match sc {
         0x2A | 0x36 => { kb.shift = true; return; }
         0xAA | 0xB6 => { kb.shift = false; return; }
+        0x1D => { kb.ctrl = true; return; }
+        0x9D => { kb.ctrl = false; return; }
         0x3A => { kb.caps = !kb.caps; return; }
+        0x38 => { kb.alt = true; return; }
+        0xB8 => {
+            kb.alt = false;
+            kb.push(KeyEvent::AltReleased);
+            return;
+        }
         _ => {}
     }
     if (sc & 0x80) != 0 {
@@ -60,14 +153,110 @@ pub fn handle_scancode(sc: u8) {
 
     let upper = kb.shift ^ kb.caps;
     let event = match sc {
-        0x0E => Some(KeyEvent::Backspace),
-        0x1C => Some(KeyEvent::Enter),
-        0x39 => Some(KeyEvent::Char(' ')),
-        _ => scancode_to_char(sc, kb.shift, upper).map(KeyEvent::Char),
+        0x0E => { kb.dead = None; Some(KeyEvent::Backspace) }
+        0x1C => { kb.dead = None; Some(KeyEvent::Enter) }
+        0x0F if kb.win => { kb.win_used = true; Some(KeyEvent::WinTab) }
+        0x26 if kb.win => { kb.win_used = true; Some(KeyEvent::WinL) }
+        0x2E if kb.ctrl => Some(KeyEvent::CtrlC),
+        0x2F if kb.ctrl => Some(KeyEvent::CtrlV),
+        0x0F if kb.alt => Some(KeyEvent::AltTab),
+        0x0F => Some(KeyEvent::Tab),
+        0x01 if kb.ctrl && kb.shift => { kb.dead = None; Some(KeyEvent::CtrlShiftEsc) }
+        0x01 => { kb.dead = None; Some(KeyEvent::Escape) }
+        0x39 => {
+            if let Some(d) = kb.dead.take() {
+                Some(KeyEvent::Char(d))
+            } else {
+                Some(KeyEvent::Char(' '))
+            }
+        }
+        _ => {
+            if kb.abnt2 {
+                // Dead keys do teclado ABNT2: 0x1A ('´' / '`'), 0x28 ('~' / '^')
+                if sc == 0x1A {
+                    let dk = if kb.shift { '`' } else { '\'' };
+                    if kb.dead == Some(dk) {
+                        kb.dead = None;
+                        Some(KeyEvent::Char(dk))
+                    } else {
+                        kb.dead = Some(dk);
+                        None
+                    }
+                } else if sc == 0x28 {
+                    let dk = if kb.shift { '^' } else { '~' };
+                    if kb.dead == Some(dk) {
+                        kb.dead = None;
+                        Some(KeyEvent::Char(dk))
+                    } else {
+                        kb.dead = Some(dk);
+                        None
+                    }
+                } else if let Some(ch) = scancode_to_char_abnt2(sc, kb.shift, upper) {
+                    if let Some(dk) = kb.dead.take() {
+                        if let Some(comp) = compose_dead_key(dk, ch) {
+                            Some(KeyEvent::Char(comp))
+                        } else {
+                            kb.push(KeyEvent::Char(dk));
+                            Some(KeyEvent::Char(ch))
+                        }
+                    } else {
+                        Some(KeyEvent::Char(ch))
+                    }
+                } else {
+                    None
+                }
+            } else {
+                scancode_to_char(sc, kb.shift, upper).map(KeyEvent::Char)
+            }
+        }
     };
     if let Some(ev) = event {
         kb.push(ev);
     }
+}
+
+pub fn set_abnt2(enabled: bool) {
+    interrupts::without_interrupts(|| {
+        let mut kb = KEYBOARD.lock();
+        kb.abnt2 = enabled;
+        kb.dead = None;
+    });
+}
+
+pub fn is_abnt2() -> bool {
+    interrupts::without_interrupts(|| KEYBOARD.lock().abnt2)
+}
+
+fn compose_dead_key(dead: char, base: char) -> Option<char> {
+    match (dead, base) {
+        ('\'', 'a') => Some('á'), ('\'', 'A') => Some('Á'),
+        ('\'', 'e') => Some('é'), ('\'', 'E') => Some('É'),
+        ('\'', 'i') => Some('í'), ('\'', 'I') => Some('Í'),
+        ('\'', 'o') => Some('ó'), ('\'', 'O') => Some('Ó'),
+        ('\'', 'u') => Some('ú'), ('\'', 'U') => Some('Ú'),
+        ('`', 'a') => Some('à'), ('`', 'A') => Some('À'),
+        ('~', 'a') => Some('ã'), ('~', 'A') => Some('Ã'),
+        ('~', 'o') => Some('õ'), ('~', 'O') => Some('Õ'),
+        ('^', 'a') => Some('â'), ('^', 'A') => Some('Â'),
+        ('^', 'e') => Some('ê'), ('^', 'E') => Some('Ê'),
+        ('^', 'o') => Some('ô'), ('^', 'O') => Some('Ô'),
+        _ => None,
+    }
+}
+
+fn scancode_to_char_abnt2(sc: u8, shift: bool, upper: bool) -> Option<char> {
+    match sc {
+        0x27 => return Some(if upper { 'Ç' } else { 'ç' }),
+        0x29 => return Some(if shift { '"' } else { '\'' }),
+        0x1B => return Some(if shift { '{' } else { '[' }),
+        0x2B => return Some(if shift { '}' } else { ']' }),
+        0x35 => return Some(if shift { ':' } else { ';' }),
+        0x56 => return Some(if shift { '|' } else { '\\' }),
+        0x73 => return Some(if shift { '?' } else { '/' }),
+        0x07 if shift => return Some('¨'),
+        _ => {}
+    }
+    scancode_to_char(sc, shift, upper)
 }
 
 pub fn pop_event() -> Option<KeyEvent> {

@@ -45,15 +45,34 @@ unsafe impl Sync for RawRsdpRequest {}
 
 static TOTAL_CPUS: AtomicUsize = AtomicUsize::new(1);
 static ONLINE_CPUS: AtomicUsize = AtomicUsize::new(1);
+static AP_JOBS_DONE: AtomicUsize = AtomicUsize::new(0);
+static AP_JOB_FN: AtomicU64 = AtomicU64::new(0);
+static AP_JOB_ARG: AtomicU64 = AtomicU64::new(0);
+
+/// Envia uma funcao de trabalho paralelo para execucao nos nucleos secundarios (APs)
+pub fn dispatch_ap_job(func: fn(u64), arg: u64) {
+    AP_JOB_ARG.store(arg, Ordering::Release);
+    AP_JOB_FN.store(func as usize as u64, Ordering::Release);
+}
+
+pub fn ap_jobs_completed() -> usize {
+    AP_JOBS_DONE.load(Ordering::Relaxed)
+}
 
 /// Ponto de entrada executado em hardware real em cada nucleo secundario (AP)!
-unsafe extern "C" fn ap_entry(_info: *const RawMpInfo) -> ! {
+unsafe extern "C" fn ap_entry(info: *const RawMpInfo) -> ! {
     crate::arch::enable_sse();
+    let lapic_id = if !info.is_null() { unsafe { (*info).lapic_id } } else { 1 };
     ONLINE_CPUS.fetch_add(1, Ordering::SeqCst);
     loop {
-        unsafe {
-            core::arch::asm!("cli; hlt", options(nomem, nostack));
+        let f_addr = AP_JOB_FN.swap(0, Ordering::AcqRel);
+        if f_addr != 0 {
+            let arg = AP_JOB_ARG.load(Ordering::Acquire);
+            let f: fn(u64) = unsafe { core::mem::transmute(f_addr as usize) };
+            f(arg ^ (lapic_id as u64));
+            AP_JOBS_DONE.fetch_add(1, Ordering::Relaxed);
         }
+        core::hint::spin_loop();
     }
 }
 
