@@ -23,6 +23,7 @@ const TRB_CMD_COMPLETION: u32 = 33;
 enum HidKind {
     Keyboard,
     Mouse,
+    Tablet,
 }
 
 struct Ring {
@@ -312,6 +313,8 @@ impl XhciController {
                     Some(HidKind::Keyboard)
                 } else if cls == 3 && proto == 2 {
                     Some(HidKind::Mouse)
+                } else if cls == 3 && proto == 0 {
+                    Some(HidKind::Tablet)
                 } else {
                     None
                 };
@@ -369,7 +372,11 @@ impl XhciController {
         int_ring.push((buf_p & 0xFFFF_FFFF) as u32, (buf_p >> 32) as u32, 8, (TRB_NORMAL << 10) | (1 << 5) | (1 << 2));
         self.ring_doorbell(slot_id, ep_dci);
 
-        let kname = match kind { HidKind::Keyboard => "Teclado USB HID", HidKind::Mouse => "Mouse USB HID" };
+        let kname = match kind {
+            HidKind::Keyboard => "Teclado USB HID",
+            HidKind::Mouse => "Mouse USB HID",
+            HidKind::Tablet => "USB-Tablet Absoluto",
+        };
         serial_println!("[xHCI] Porta {} -> {} ativo (Slot={}, EP={} IN)", port, kname, slot_id, ep_num);
         self.hids.push(HidDevice {
             slot_id,
@@ -409,6 +416,11 @@ impl XhciController {
                         match hid.kind {
                             HidKind::Mouse => {
                                 mouse::push_usb_delta(pkt[0], pkt[1] as i8, pkt[2] as i8, pkt[3] as i8);
+                            }
+                            HidKind::Tablet => {
+                                let ax = u16::from_le_bytes([pkt[1], pkt[2]]);
+                                let ay = u16::from_le_bytes([pkt[3], pkt[4]]);
+                                mouse::inject_usb_tablet(pkt[0], ax, ay, pkt[5] as i8);
                             }
                             HidKind::Keyboard => {
                                 process_hid_kbd_packet(pkt, &mut hid.prev_mods, &mut hid.prev_keys);

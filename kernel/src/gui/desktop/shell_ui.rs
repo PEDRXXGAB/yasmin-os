@@ -280,7 +280,7 @@ impl Desktop {
             let (bix, biy) = ((br.x + 6) as i32, (br.y + 4) as i32);
             match id {
                 WindowId::Explorer => qoi::blit_rgba(self.back_buf, self.width, self.height, &self.theme.folder, bix, biy),
-                WindowId::Notepad => qoi::blit_rgba(self.back_buf, self.width, self.height, &self.theme.file, bix, biy),
+                WindowId::Notepad | WindowId::WordPad => qoi::blit_rgba(self.back_buf, self.width, self.height, &self.theme.file, bix, biy),
                 WindowId::Console => qoi::blit_rgba(self.back_buf, self.width, self.height, &self.theme.console_mini, bix, biy + 1),
                 WindowId::Personalize => qoi::blit_rgba(self.back_buf, self.width, self.height, &self.theme.control_mini, bix, biy + 1),
                 WindowId::PhotoViewer => qoi::blit_rgba(self.back_buf, self.width, self.height, &self.theme.file, bix, biy),

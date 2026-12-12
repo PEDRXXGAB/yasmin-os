@@ -329,4 +329,101 @@ impl Desktop {
             self.redraw_all(sh);
         }
     }
+
+    // ---- #5 YASMIN WORDPAD (EDITOR RICH TEXT FORMATADO .MD) ----
+
+    pub fn is_wordpad_active(&self) -> bool {
+        !self.menu_open && self.dialog.is_none() && self.top_visible_window() == Some(WindowId::WordPad)
+    }
+
+    pub fn handle_wordpad_key(&mut self, ev: KeyEvent, sh: &Shell) -> bool {
+        if !self.is_wordpad_active() { return false; }
+        if self.wordpad_lines.is_empty() { self.wordpad_lines.push(String::new()); }
+        match ev {
+            KeyEvent::Char(c) if !c.is_control() => {
+                if let Some(last) = self.wordpad_lines.last_mut() {
+                    if last.len() < 64 { last.push(c); }
+                }
+                self.redraw_all(sh);
+                true
+            }
+            KeyEvent::Backspace => {
+                if let Some(last) = self.wordpad_lines.last_mut() {
+                    if last.pop().is_none() && self.wordpad_lines.len() > 1 {
+                        self.wordpad_lines.pop();
+                    }
+                }
+                self.redraw_all(sh);
+                true
+            }
+            KeyEvent::Enter => {
+                if self.wordpad_lines.len() < 16 {
+                    self.wordpad_lines.push(String::new());
+                }
+                self.redraw_all(sh);
+                true
+            }
+            _ => false,
+        }
+    }
+
+    pub(super) fn draw_wordpad_content(&mut self, bx: usize, by: usize, bw: usize, bh: usize) {
+        // Barra azul estilo WordPad Vista
+        self.fill_vgrad(bx + 1, by + 1, bw.saturating_sub(2), 30, (44, 108, 178), (24, 72, 134));
+        self.draw_text_shadow_bold(bx + 12, by + 8, "Yasmin WordPad (Rich Text)", 12, (255, 255, 255), 210);
+
+        let btns = ["+ Título H1", "Negrito", "Cor", "Salvar .MD"];
+        let mut cx = bx + bw.saturating_sub(320);
+        for b in btns {
+            self.fill_rect_alpha(cx, by + 4, 74, 22, (255, 255, 255), 42);
+            self.draw_text_shadow(cx + 8, by + 8, b, 10, (255, 255, 255), 66);
+            cx += 78;
+        }
+
+        let paper_bg = if self.dark_theme { (20, 26, 36) } else { (255, 255, 255) };
+        let fg_base = match self.wordpad_color {
+            1 => (22, 94, 178),
+            2 => (186, 42, 42),
+            _ => if self.dark_theme { (236, 244, 252) } else { (24, 34, 48) },
+        };
+        self.fill_rect(bx + 1, by + 32, bw.saturating_sub(2), bh.saturating_sub(34), paper_bg);
+
+        let lines = self.wordpad_lines.clone();
+        let mut y = by + 44;
+        for (i, line) in lines.iter().enumerate() {
+            if y + 24 >= by + bh { break; }
+            let is_last = i + 1 == lines.len();
+            let disp = if is_last { format!("{}|", line) } else { line.clone() };
+            if let Some(h1) = disp.strip_prefix("# ") {
+                self.draw_text_bold(bx + 18, y, h1, 18, (22, 92, 168), bw - 36);
+                y += 28;
+            } else if let Some(btxt) = disp.strip_prefix("**") {
+                self.draw_text_bold(bx + 18, y, btxt, 13, fg_base, bw - 36);
+                y += 22;
+            } else {
+                self.draw_text_aa(bx + 18, y, &disp, 13, fg_base, bw - 36);
+                y += 22;
+            }
+        }
+    }
+
+    pub(super) fn handle_wordpad_click(&mut self, mx: usize, my: usize, bx: usize, by: usize, bw: usize, sh: &Shell) {
+        if my >= by && my < by + 32 {
+            let sx = bx + bw.saturating_sub(320);
+            if mx >= sx && mx < sx + 74 {
+                self.wordpad_lines.push(String::from("# Novo Título"));
+            } else if mx >= sx + 78 && mx < sx + 152 {
+                self.wordpad_lines.push(String::from("**Texto em Negrito"));
+            } else if mx >= sx + 156 && mx < sx + 230 {
+                self.wordpad_color = (self.wordpad_color + 1) % 3;
+            } else if mx >= sx + 234 && mx < sx + 308 {
+                let txt = self.wordpad_lines.join("\n");
+                let root = fat32::root_cluster();
+                let ydir = fat32::find_entry(root, "YASMIN").filter(|e| e.is_dir).map(|e| e.first_cluster).unwrap_or(root);
+                let _ = fat32::save_file_exact(ydir, "DOCUMENTO.MD", txt.as_bytes());
+                self.show_toast("Yasmin WordPad", "Salvo em C:\\YASMIN\\DOCUMENTO.MD!");
+            }
+            self.redraw_all(sh);
+        }
+    }
 }

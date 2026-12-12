@@ -75,6 +75,30 @@ pub fn set_bounds(width: usize, height: usize) {
     });
 }
 
+/// Injeta coordenadas absolutas de USB-Tablet (0..32767) sem captura de mouse!
+pub fn inject_usb_tablet(buttons: u8, abs_x: u16, abs_y: u16, wheel: i8) {
+    interrupts::without_interrupts(|| {
+        let mut m = MOUSE.lock();
+        let nx = ((abs_x as usize) * m.max_w) / 32768;
+        let ny = ((abs_y as usize) * m.max_h) / 32768;
+        if nx != m.x || ny != m.y {
+            m.x = nx.min(m.max_w.saturating_sub(1));
+            m.y = ny.min(m.max_h.saturating_sub(1));
+            m.moved = true;
+        }
+        let left = (buttons & 1) != 0;
+        let right = (buttons & 2) != 0;
+        if left && !m.left_down { m.left_pressed = true; }
+        if !left && m.left_down { m.left_released = true; }
+        if right && !m.right_down { m.right_pressed = true; }
+        m.left_down = left;
+        m.right_down = right;
+        if wheel != 0 {
+            m.scroll = m.scroll.saturating_add(wheel);
+        }
+    });
+}
+
 #[allow(dead_code)]
 pub fn position() -> (usize, usize) {
     interrupts::without_interrupts(|| {

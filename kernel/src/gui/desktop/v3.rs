@@ -161,26 +161,42 @@ impl Desktop {
         self.fill_vgrad(bx + 1, by + 1, bw.saturating_sub(2), 40, (24, 44, 72), (8, 18, 32));
         self.draw_text_shadow_bold(bx + 16, by + 11, "Yasmin Media Player 11", 15, (236, 248, 255), bw - 32);
 
-        // Area visualizadora (equalizador colorido animado)
+        // Area visualizadora: Equalizador de Audio OU Player de Video/Animacao Aurora!
         let vx = bx + 12;
         let vy = by + 48;
         let vw = bw.saturating_sub(24);
         let vh = bh.saturating_sub(148).max(80);
         self.fill_rect(vx, vy, vw, vh, (10, 16, 28));
         let t = idt::ticks() as usize;
-        let n_bars = 16usize;
-        let bar_w = (vw.saturating_sub(24)) / n_bars;
-        for i in 0..n_bars {
-            let h_pct = if self.media_playing {
-                20 + ((t * (3 + (i % 5)) + i * 29) % 75)
-            } else {
-                12 + (i % 4) * 5
-            };
-            let bh_bar = (vh.saturating_sub(24) * h_pct) / 100;
-            let px = vx + 12 + i * bar_w;
-            let py = vy + vh - 12 - bh_bar;
-            let top_c = if i % 3 == 0 { (92, 224, 255) } else if i % 3 == 1 { (216, 114, 255) } else { (94, 242, 164) };
-            self.fill_vgrad(px, py, bar_w.saturating_sub(4), bh_bar, top_c, (24, 88, 164));
+        if self.media_video_mode {
+            // Modo Video / Animacao Visual (Ondas Aurora 30 FPS)
+            for row in (0..vh).step_by(4) {
+                let wave = ((t * 3 + row * 2) % 180) as i32;
+                let intensity = if wave < 90 { wave } else { 180 - wave } as u8;
+                let r = (30 + intensity).min(240);
+                let g = (40 + (intensity / 2)).min(220);
+                let b = (110 + intensity).min(255);
+                self.fill_rect(vx, vy + row, vw, 4, (r, g, b));
+            }
+            let cx = vx + 30 + ((t * 4) % vw.saturating_sub(60).max(1));
+            let cy = vy + vh / 2;
+            self.fill_rect(cx.saturating_sub(14), cy.saturating_sub(14), 28, 28, (255, 236, 138));
+            self.draw_text_shadow_bold(vx + 12, vy + vh - 24, "Modo Vídeo / Animação Aurora (MJPEG/GIF Engine)", 11, (255, 255, 255), vw - 24);
+        } else {
+            let n_bars = 16usize;
+            let bar_w = (vw.saturating_sub(24)) / n_bars;
+            for i in 0..n_bars {
+                let h_pct = if self.media_playing {
+                    20 + ((t * (3 + (i % 5)) + i * 29) % 75)
+                } else {
+                    12 + (i % 4) * 5
+                };
+                let bh_bar = (vh.saturating_sub(24) * h_pct) / 100;
+                let px = vx + 12 + i * bar_w;
+                let py = vy + vh - 12 - bh_bar;
+                let top_c = if i % 3 == 0 { (92, 224, 255) } else if i % 3 == 1 { (216, 114, 255) } else { (94, 242, 164) };
+                self.fill_vgrad(px, py, bar_w.saturating_sub(4), bh_bar, top_c, (24, 88, 164));
+            }
         }
 
         let track_lbl = format!("Faixa: {}  |  Dispositivo: {}", self.media_track, audio::device_name());
@@ -194,10 +210,10 @@ impl Desktop {
         let st = format!("Volume: {}%  |  Estado: {}", vol, if self.media_playing { "Reproduzindo (AC'97 DMA)" } else { "Pronto" });
         self.draw_text_aa(bx + 16, cy + 10, &st, 11, (194, 224, 248), bw - 32);
 
-        let btns = ["Tocar VISTA.WAV", "Acorde Aero", "Mudo", "Vol -", "Vol +"];
+        let btns = ["Tocar WAV", "Vídeo/Anim", "Mudo", "Vol -", "Vol +"];
         let mut xcur = bx + 16;
         for (i, b) in btns.iter().enumerate() {
-            let w_b = if i == 0 { 126 } else if i == 1 { 98 } else { 66 };
+            let w_b = if i == 0 { 104 } else if i == 1 { 104 } else { 66 };
             let (c1, c2) = if i == 0 { ((76, 178, 248), (28, 106, 186)) } else { ((58, 86, 116), (32, 52, 74)) };
             self.fill_vgrad(xcur, cy + 38, w_b, 30, c1, c2);
             self.draw_text_shadow_bold(xcur + 10, cy + 46, b, 11, (255, 255, 255), w_b - 12);
@@ -208,7 +224,7 @@ impl Desktop {
     pub(super) fn handle_media_player_click(&mut self, mx: usize, my: usize, bx: usize, by: usize, bh: usize, sh: &Shell) {
         let cy = by + bh.saturating_sub(88);
         if my < cy + 38 || my >= cy + 68 { return; }
-        let widths = [126usize, 98, 66, 66, 66];
+        let widths = [104usize, 104, 66, 66, 66];
         let mut xcur = bx + 16;
         for (i, &w_b) in widths.iter().enumerate() {
             if mx >= xcur && mx < xcur + w_b {
@@ -226,9 +242,9 @@ impl Desktop {
                         }
                     }
                     1 => {
-                        self.media_track = String::from("Tema de Inicialização Yasmin OS");
+                        self.media_video_mode = !self.media_video_mode;
                         self.media_playing = true;
-                        audio::play_startup_chime();
+                        self.media_track = String::from(if self.media_video_mode { "Vídeo Demo Aurora" } else { "C:\\YASMIN\\VISTA.WAV" });
                     }
                     2 => audio::toggle_mute(),
                     3 => audio::set_volume(audio::volume().saturating_sub(15)),

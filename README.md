@@ -1,6 +1,14 @@
-# Yasmin OS (v4.0)
+# Yasmin OS (v5.0)
 
-> **Sistema operacional AMD64 independente escrito do zero em Rust — sem kernel Linux, sem Windows NT e sem Unix — com multitarefa preemptiva real (`CR3` isolado), SMP multi-core, NVMe/AHCI, USB xHCI, Áudio AC'97/HDA, VFS + `/proc` + `/dev` + Pipes + GPT, tema Windows Vista Aero + Obsidian Dark (WinFlip 3D, Aero Snap, Aero Peek, Bolhas Aero, OOBE Live ISO, Login Multi-Usuário, Bandeja com Bateria/Wi-Fi/Bluetooth/Notificações), TCP/IP + TLS 1.3 + Browser v5, Suíte Yasmin Calc (`.CSV`), Disk Manager GPT, Yasmin Piano Aero, BusyBox Linux `glibc -static` real e subsistema Windows PE32+ (Registro `ADVAPI32`, Unicode `*W`, `LoadLibrary`/`GetProcAddress`, `winprobe`).**
+> **Sistema operacional AMD64 independente escrito do zero em Rust — sem kernel Linux, sem Windows NT e sem Unix — com multitarefa preemptiva real (`CR3` isolado), SMP multi-core, NVMe/AHCI, USB xHCI (HID + USB-Tablet absoluto + Mass Storage), Áudio AC'97/HDA, VFS + RAMDisk `/ram` + `/proc` + Pipes + GPT, tema Windows Vista Aero + Obsidian Dark, TCP/IP (Cliente + Servidor `listen/accept` + TLS 1.3), Painel Web Admin (`HTTPD.ELF` + API JSON), Servidor FTP (`FTPD.ELF`), Yasmin Live Messenger (`MSN.ELF`), Motor Gráfico 3D (`RAY3D.ELF`), Suíte de Escritório (`Yasmin Calc` `.CSV` + `Yasmin WordPad`), Linux `glibc -static` real (`BusyBox`) e Win32 PE32+ Pro (`ADVAPI32` Registro, Unicode `*W`, `LoadLibrary`/`GetProcAddress`, `winprobe`).**
+
+## Destaques da v5.0
+
+- **Painel Web Admin (`HTTPD.ELF` v3.0):** Acesse `http://localhost:8080` ou `/api/status` (JSON) direto do navegador do seu PC para ver CPU, RAM e processos ao vivo servidos pelo kernel do Yasmin OS!
+- **Yasmin Live Messenger (`MSN.ELF`):** Chat nostálgico estilo *Windows Live Messenger (Vista)* com *Chamar Atenção* (som AC'97) e escuta TCP real na porta `9000` (`nc localhost 9000`).
+- **Yasmin 3D Raycaster (`RAY3D.ELF`):** Motor 3D em primeira pessoa (estilo Wolfenstein 3D) com paredes coloridas, sombreamento por distância e minimapa em tempo real em Ring 3!
+- **Yasmin WordPad & Media Player 11 Vídeo:** Editor Rich Text (`# Título H1`, `**Negrito`, cores, salvar `.MD`) e modo **Vídeo / Animação Aurora** no *Yasmin Media Player 11*.
+- **FTPD v2 (`PASV`/`LIST`/`STOR`), USB-Tablet Absoluto (`xHCI`), `execve`/`wait4`, SDK Rust (`sdk/yasmin-user`), `WALKTHROUGH.md` e CI Automatizado (`scripts/test_ci.py` 7/7 PASS).**
 
 ## Destaques da v4.0 (Novidades)
 

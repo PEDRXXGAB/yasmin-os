@@ -87,7 +87,7 @@ const FAVORITE_LINKS: [&str; 6] = [
     "Pendrive (D:)",
 ];
 
-pub const TOTAL_WINDOW_SLOTS: usize = 14 + MAX_APP_WINDOWS;
+pub const TOTAL_WINDOW_SLOTS: usize = 15 + MAX_APP_WINDOWS;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum WindowId {
@@ -105,6 +105,7 @@ pub enum WindowId {
     MediaPlayer,
     CalcSheet,
     DiskManager,
+    WordPad,
     App(usize),
 }
 
@@ -125,7 +126,8 @@ impl WindowId {
             Self::MediaPlayer => 11,
             Self::CalcSheet => 12,
             Self::DiskManager => 13,
-            Self::App(slot) => 14 + slot.min(MAX_APP_WINDOWS - 1),
+            Self::WordPad => 14,
+            Self::App(slot) => 15 + slot.min(MAX_APP_WINDOWS - 1),
         }
     }
 
@@ -145,6 +147,7 @@ impl WindowId {
             Self::MediaPlayer => String::from("Media Player 11"),
             Self::CalcSheet => String::from("Yasmin Calc"),
             Self::DiskManager => String::from("Discos GPT"),
+            Self::WordPad => String::from("Yasmin WordPad"),
             Self::App(slot) => app_host::slot_title_and_kind(slot).0,
         }
     }
@@ -443,7 +446,10 @@ pub struct Desktop {
     pub taskmgr_tab: usize,
     pub cpu_history: [u8; 32],
     pub media_playing: bool,
+    pub media_video_mode: bool,
     pub media_track: String,
+    pub wordpad_lines: Vec<String>,
+    pub wordpad_color: u8,
     pub power_mode: u8, // 0=Economia, 1=Moderado, 2=Alto Desempenho
     pub wifi_selected: usize,
     pub wifi_pass: String,
@@ -552,6 +558,9 @@ impl Desktop {
         let dm_w = 540usize.min(work_w.saturating_sub(120));
         let dm_h = 340usize.min(bar_y.saturating_sub(68));
         rects[13] = WindowRect { x: 204usize.min(work_w.saturating_sub(dm_w)), y: 82, w: dm_w, h: dm_h };
+        let wp_w = 560usize.min(work_w.saturating_sub(120));
+        let wp_h = 360usize.min(bar_y.saturating_sub(64));
+        rects[14] = WindowRect { x: 186usize.min(work_w.saturating_sub(wp_w)), y: 70, w: wp_w, h: wp_h };
 
         let menu_w = 398usize.min(w.saturating_sub(16));
         let menu_h = 368usize.min(bar_y.saturating_sub(28));
@@ -612,7 +621,14 @@ impl Desktop {
             taskmgr_tab: 0,
             cpu_history: [6, 12, 18, 9, 14, 22, 16, 11, 8, 15, 20, 12, 7, 10, 14, 19, 13, 9, 11, 16, 24, 18, 12, 8, 10, 15, 11, 9, 13, 17, 12, 8],
             media_playing: false,
+            media_video_mode: false,
             media_track: String::from("C:\\YASMIN\\VISTA.WAV"),
+            wordpad_lines: vec![
+                String::from("# Yasmin OS v5.0 — Documento Rich Text"),
+                String::from("**Bem-vindo ao Yasmin WordPad!"),
+                String::from("Digite aqui ou clique em '+ Título H1', 'Negrito' e 'Salvar .MD'."),
+            ],
+            wordpad_color: 0,
             power_mode: 1,
             wifi_selected: 0,
             wifi_pass: String::new(),
@@ -2209,6 +2225,11 @@ impl Desktop {
             if id == WindowId::DiskManager {
                 let (bx, bby) = (r.x + border, r.y + top_h);
                 self.handle_disk_manager_click(mx, my, bx, bby, sh);
+                return ClickAction::None;
+            }
+            if id == WindowId::WordPad {
+                let (bx, bby, bw) = (r.x + border, r.y + top_h, r.w.saturating_sub(border * 2));
+                self.handle_wordpad_click(mx, my, bx, bby, bw, sh);
                 return ClickAction::None;
             }
 

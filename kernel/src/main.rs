@@ -271,7 +271,7 @@ pub unsafe extern "C" fn kmain() -> ! {
                 _ => {}
             }
 
-            if desktop.handle_lock_key(ev, &sh) || desktop.handle_oobe_key(ev, &sh) || desktop.handle_tray_popup_key(ev, &sh) || desktop.handle_calc_key(ev, &sh) {
+            if desktop.handle_lock_key(ev, &sh) || desktop.handle_oobe_key(ev, &sh) || desktop.handle_tray_popup_key(ev, &sh) || desktop.handle_calc_key(ev, &sh) || desktop.handle_wordpad_key(ev, &sh) {
                 continue;
             }
             if let Some(act) = desktop.handle_start_menu_key(ev, &sh) {

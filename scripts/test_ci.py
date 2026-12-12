@@ -82,7 +82,7 @@ try:
         try:
             with urllib.request.urlopen("http://127.0.0.1:18080/", timeout=3) as r:
                 http_body = r.read().decode(errors="ignore")
-                if "Yasmin OS v4.1 HTTP Server" in http_body:
+                if "Yasmin OS v5.0" in http_body:
                     http_ok = True
                     break
         except Exception as e:

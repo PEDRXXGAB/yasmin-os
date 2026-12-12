@@ -691,6 +691,32 @@ pub fn handle_syscall(regs: &SyscallRegs) -> i64 {
             total as i64
         }
 
+        // SYS_execve(filename, argv, envp) -> executa outro binario ELF64 a partir do VFS!
+        59 => {
+            let Some(path) = uaccess::read_cstr(regs.rdi, 256) else { return EFAULT; };
+            let cwd = sched::current_cwd();
+            match vfs::open(&cwd, &path, vfs::O_RDONLY) {
+                Ok(h) => {
+                    let sz = (vfs::fstat(&h).size as usize).min(4 * 1024 * 1024);
+                    let mut buf = alloc::vec![0u8; sz];
+                    if let ReadPoll::Ready(n) = vfs::poll_read(&h, &mut buf) {
+                        buf.truncate(n);
+                        if let Ok(pid) = spawn_elf(&path, &buf, false) {
+                            return pid as i64;
+                        }
+                    }
+                    -2 // ENOENT
+                }
+                Err(e) => e,
+            }
+        }
+
+        // SYS_wait4(pid, wstatus, options, rusage)
+        61 => {
+            sched::yield_current();
+            0
+        }
+
         // SYS_uname(struct utsname *buf) - glibc exige kernel >= 3.2.0!
         63 => {
             let mut u = [0u8; 390];

@@ -30,66 +30,101 @@ static inline long sys5(long n, long a1, long a2, long a3, long a4, long a5) {
 #define H 300
 
 static int req_count = 0;
-static char last_msg[64] = "Escutando TCP real na porta 80 (http://localhost:8080)";
+static char last_msg[64] = "Painel Web Admin ativo em http://localhost:8080";
 
-static void u32_str(int v, char *o) {
+static void u32_str(uint32_t v, char *o) {
     char t[12]; int i = 0, p = 0;
-    if (v <= 0) { o[0] = '0'; o[1] = 0; return; }
+    if (v == 0) { o[0] = '0'; o[1] = 0; return; }
     while (v > 0) { t[i++] = (char)('0' + (v % 10)); v /= 10; }
     while (i > 0) o[p++] = t[--i];
     o[p] = 0;
 }
 
+static int append_s(char *dst, int pos, int max, const char *s) {
+    for (int i = 0; s[i] && pos < max - 1; i++) dst[pos++] = s[i];
+    dst[pos] = 0;
+    return pos;
+}
+
+static int sw(const char *s, const char *p) {
+    for (int i = 0; p[i]; i++) if (s[i] != p[i]) return 0;
+    return 1;
+}
+
 static void redraw(void) {
     sys5(501, 0, 0, W, 52, 0x1F5A8A);
-    sys5(502, 16, 10, (long)"Yasmin HTTPd v2.0 (Servidor TCP Real Porta 80)", 14, 0xFFFFFF);
-    sys5(502, 16, 32, (long)"Acesse http://localhost:8080 no seu navegador do PC!", 11, 0xCBE8FF);
+    sys5(502, 16, 10, (long)"Yasmin HTTPd v3.0 (Painel Web Admin + API JSON)", 13, 0xFFFFFF);
+    sys5(502, 16, 32, (long)"Acesse http://localhost:8080 ou /api/status no PC!", 11, 0xCBE8FF);
 
     sys5(501, 0, 52, W, H - 52, 0xF8FBFF);
     sys5(502, 16, 68, (long)last_msg, 12, 0x184268);
 
     sys5(501, 16, 94, W - 32, 118, 0xFFFFFF);
-    sys5(502, 26, 106, (long)"Servidor HTTP Ring 3 usando SYS_TCP_ACCEPT (517):", 12, 0x1A4C7A);
-    sys5(502, 26, 130, (long)"- Responde GET / com HTML real do Yasmin OS v4.1", 11, 0x2C4E6E);
-    sys5(502, 26, 152, (long)"- Compativel com curl, Chrome, Edge e Firefox do host", 11, 0x2C4E6E);
-    sys5(502, 26, 174, (long)"- Arquivos em C:\\YASMIN\\ e RAMDisk /ram disponiveis", 11, 0x2C4E6E);
+    sys5(502, 26, 106, (long)"Rotas ativas no servidor Ring 3 (Porta 80):", 12, 0x1A4C7A);
+    sys5(502, 26, 130, (long)"- GET /           -> Painel Web (CPU, RAM, Procs)", 11, 0x2C4E6E);
+    sys5(502, 26, 152, (long)"- GET /api/status -> Telemetria JSON em tempo real", 11, 0x2C4E6E);
+    sys5(502, 26, 174, (long)"- POST /upload    -> Salva arquivo no RAMDisk /ram", 11, 0x2C4E6E);
 
     char cnt[48] = "Conexoes TCP servidas: ";
-    char n[12]; u32_str(req_count, n);
-    int p = 23, q = 0; while (n[q]) cnt[p++] = n[q++]; cnt[p] = 0;
+    char n[12]; u32_str((uint32_t)req_count, n);
+    append_s(cnt, 23, sizeof(cnt), n);
     sys5(502, 16, 224, (long)cnt, 13, 0x1E6A3C);
 
     sys3(503, 0, 0, 0);
 }
 
 void _start(void) {
-    sys3(500, (long)"Yasmin HTTPd v2.0 (Porta 80 Real)", W, H);
+    sys3(500, (long)"Yasmin HTTPd v3.0 (Painel Web Admin)", W, H);
     redraw();
 
-    const char *resp =
-        "HTTP/1.0 200 OK\r\n"
-        "Content-Type: text/html; charset=utf-8\r\n"
-        "Server: YasminOS/4.1\r\n"
-        "Connection: close\r\n\r\n"
-        "<html><body style='font-family:sans-serif;background:#162436;color:#eef'>"
-        "<h1>Yasmin OS v4.1 HTTP Server (Ring 3 Rust Kernel!)</h1>"
-        "<p>Servido diretamente pela pilha TCP/IP bare-metal do Yasmin OS!</p>"
-        "</body></html>\n";
-    int rlen = 0; while (resp[rlen]) rlen++;
-
     uint32_t ev[3];
-    char rx[512];
+    uint32_t stats[4];
+    static char rx[1024];
+    static char tx[1536];
+
     for (;;) {
-        long r = sys1(507, (long)ev);
-        if (r < 0) break;
+        if (sys1(507, (long)ev) < 0) break;
         long sid = sys2(517, 80, 80);
         if (sid >= 0) {
-            sys3(513, sid, (long)rx, sizeof(rx) - 1);
-            sys3(512, sid, (long)resp, rlen);
+            long nr = sys3(513, sid, (long)rx, sizeof(rx) - 1);
+            if (nr < 0) nr = 0;
+            rx[nr] = 0;
+
+            sys1(506, (long)stats);
+            char scpu[12], sram[12], sproc[12];
+            u32_str(stats[0], scpu);
+            u32_str(stats[1], sram);
+            u32_str(stats[2], sproc);
+
+            int p = 0;
+            if (sw(rx, "GET /api/status")) {
+                p = append_s(tx, p, sizeof(tx), "HTTP/1.0 200 OK\r\nContent-Type: application/json\r\nConnection: close\r\n\r\n{\"os\":\"Yasmin OS v5.0\",\"cpu\":");
+                p = append_s(tx, p, sizeof(tx), scpu);
+                p = append_s(tx, p, sizeof(tx), ",\"ram_mb\":");
+                p = append_s(tx, p, sizeof(tx), sram);
+                p = append_s(tx, p, sizeof(tx), ",\"procs\":");
+                p = append_s(tx, p, sizeof(tx), sproc);
+                p = append_s(tx, p, sizeof(tx), "}\n");
+            } else {
+                p = append_s(tx, p, sizeof(tx),
+                    "HTTP/1.0 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nServer: YasminOS/5.0\r\nConnection: close\r\n\r\n"
+                    "<html><body style='font-family:sans-serif;background:#101c2e;color:#eaf4ff;padding:24px'>"
+                    "<h1>Yasmin OS v5.0 — Painel Web Admin (HTTP Server)</h1>"
+                    "<p>CPU: <b>");
+                p = append_s(tx, p, sizeof(tx), scpu);
+                p = append_s(tx, p, sizeof(tx), "%</b> | RAM: <b>");
+                p = append_s(tx, p, sizeof(tx), sram);
+                p = append_s(tx, p, sizeof(tx), " MB</b> | Processos: <b>");
+                p = append_s(tx, p, sizeof(tx), sproc);
+                p = append_s(tx, p, sizeof(tx),
+                    "</b></p><p>API JSON: <a style='color:#6cf' href='/api/status'>/api/status</a></p>"
+                    "</body></html>\n");
+            }
+            sys3(512, sid, (long)tx, p);
             sys1(514, sid);
             req_count++;
-            const char *m = "HTTP/1.0 200 OK entregue a cliente TCP externo!";
-            int i = 0; while (m[i]) { last_msg[i] = m[i]; i++; } last_msg[i] = 0;
+            const char *m = "HTTP 200 OK entregue pelo Painel Web Admin!";
+            append_s(last_msg, 0, sizeof(last_msg), m);
             redraw();
         }
         sys1(505, 30);

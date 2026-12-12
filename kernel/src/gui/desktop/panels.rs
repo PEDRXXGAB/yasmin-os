@@ -464,7 +464,7 @@ impl Desktop {
         let ban_y = by + 28;
         self.fill_vgrad(bx + 1, ban_y, bw.saturating_sub(2), 68, (46, 148, 72), (24, 108, 52));
         self.draw_text_shadow_bold(bx + 20, ban_y + 14, "Yasmin Update (GitHub)", 18, (255, 255, 255), bw - 40);
-        self.draw_text_aa(bx + 20, ban_y + 42, "Versão instalada: Yasmin OS v4.0 (Rust AMD64 Aero Vista)", 12, (224, 252, 232), bw - 40);
+        self.draw_text_aa(bx + 20, ban_y + 42, "Versão instalada: Yasmin OS v5.0 (Rust AMD64 Aero Vista)", 12, (224, 252, 232), bw - 40);
 
         let cy = ban_y + 84;
         let repo = self.update_repo.clone();
@@ -550,9 +550,13 @@ impl Desktop {
         if q.is_empty() { return out; }
 
         let builtins = [
+            ("Yasmin WordPad (Rich Text)", "@WORDPAD"),
+            ("Yasmin Live Messenger (MSN)", "MSN.ELF"),
+            ("Yasmin 3D Raycaster (Wolf3D)", "RAY3D.ELF"),
             ("Yasmin Calc (Planilha .CSV)", "@CALC"),
             ("Gerenciador de Discos GPT", "@DISKMGR"),
             ("Yasmin Piano Aero (Sintetizador)", "PIANO.ELF"),
+            ("Servidor FTP (FTPD Porta 21)", "FTPD.ELF"),
             ("Gerenciador de Tarefas", "@TASKMGR"),
             ("Yasmin Media Player 11", "@MEDIA"),
             ("Yasmin Store (Loja de Apps)", "@STORE"),
@@ -563,7 +567,7 @@ impl Desktop {
             ("Pong Windows (Win32 .EXE)", "PONGWIN.EXE"),
             ("Snake Aero (Jogo)", "SNAKE.ELF"),
             ("Yasmin Paint v2", "PAINT.ELF"),
-            ("Servidor HTTP Local", "HTTPD.ELF"),
+            ("Servidor HTTP Admin", "HTTPD.ELF"),
             ("Calculadora Windows", "CALCWIN.EXE"),
             ("Campo Minado Windows", "MINAS.EXE"),
             ("Instalador UEFI (Setup)", "SETUP.ELF"),
@@ -625,6 +629,7 @@ impl Desktop {
 
     pub(super) fn launch_search_target(&mut self, target: &str, sh: &Shell) -> ClickAction {
         match target {
+            "@WORDPAD" => { self.open_or_focus(WindowId::WordPad, sh); ClickAction::None }
             "@CALC" => { self.open_or_focus(WindowId::CalcSheet, sh); ClickAction::None }
             "@DISKMGR" => { self.open_or_focus(WindowId::DiskManager, sh); ClickAction::None }
             "@TASKMGR" => { self.open_or_focus(WindowId::TaskManager, sh); ClickAction::None }

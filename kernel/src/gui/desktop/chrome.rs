@@ -162,7 +162,7 @@ impl Desktop {
         match id {
             WindowId::Explorer => qoi::blit_rgba(self.back_buf, self.width, self.height, &self.theme.folder, ix, iy),
             WindowId::SysMonitor => qoi::blit_rgba(self.back_buf, self.width, self.height, &self.theme.logo_mini, ix + 1, iy + 1),
-            WindowId::Notepad => qoi::blit_rgba(self.back_buf, self.width, self.height, &self.theme.file, ix, iy),
+            WindowId::Notepad | WindowId::WordPad => qoi::blit_rgba(self.back_buf, self.width, self.height, &self.theme.file, ix, iy),
             WindowId::Console => qoi::blit_rgba(self.back_buf, self.width, self.height, &self.theme.console_mini, ix, iy + 1),
             WindowId::Personalize => qoi::blit_rgba(self.back_buf, self.width, self.height, &self.theme.control_mini, ix, iy + 1),
             WindowId::PhotoViewer => qoi::blit_rgba(self.back_buf, self.width, self.height, &self.theme.file, ix, iy),
@@ -193,6 +193,7 @@ impl Desktop {
             WindowId::MediaPlayer => String::from("Yasmin Media Player 11"),
             WindowId::CalcSheet => String::from("Yasmin Calc - Planilha Eletrônica (.CSV)"),
             WindowId::DiskManager => String::from("Gerenciador de Discos e Partições GPT"),
+            WindowId::WordPad => String::from("Yasmin WordPad - Editor Rich Text"),
             WindowId::App(slot) => crate::gui::app_host::slot_title_and_kind(slot).0,
         };
         self.draw_text_aero_title(r.x + 34, r.y + 7, &title_str, 13, r.w.saturating_sub(148));
@@ -251,6 +252,7 @@ impl Desktop {
             WindowId::MediaPlayer => self.draw_media_player_content(bx, bby, bw, bbh),
             WindowId::CalcSheet => self.draw_calc_content(bx, bby, bw, bbh),
             WindowId::DiskManager => self.draw_disk_manager_content(bx, bby, bw, bbh),
+            WindowId::WordPad => self.draw_wordpad_content(bx, bby, bw, bbh),
             WindowId::App(slot) => self.draw_app_canvas_content(slot, bx, bby, bw, bbh),
         }
     }

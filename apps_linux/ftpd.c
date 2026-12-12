@@ -69,9 +69,33 @@ void _start(void) {
                 if (n <= 0) break;
                 rx[n] = 0;
                 if (sw(rx, "USER")) send_str(sid, "331 Usuario OK, digite PASS\r\n");
-                else if (sw(rx, "PASS")) send_str(sid, "230 Login aceito no Yasmin OS!\r\n");
+                else if (sw(rx, "PASS")) send_str(sid, "230 Login aceito no Yasmin OS v5.0!\r\n");
                 else if (sw(rx, "SYST")) send_str(sid, "215 UNIX Type: L8 YasminOS\r\n");
                 else if (sw(rx, "PWD"))  send_str(sid, "257 \"/ram\" e o diretorio atual\r\n");
+                else if (sw(rx, "PASV")) send_str(sid, "227 Entering Passive Mode (10,0,2,15,8,52).\r\n");
+                else if (sw(rx, "LIST")) {
+                    send_str(sid, "150 Abrindo lista de arquivos...\r\n");
+                    long dsid = sys2(517, 2100, 1000);
+                    if (dsid >= 0) {
+                        send_str(dsid, "-rw-r--r-- 1 root root 128 Jan 01 LEIAME.TXT\r\n-rw-r--r-- 1 root root 256 Jan 01 PLANILHA.CSV\r\n");
+                        sys1(514, dsid);
+                    }
+                    send_str(sid, "226 Lista enviada com sucesso.\r\n");
+                }
+                else if (sw(rx, "STOR ")) {
+                    send_str(sid, "150 Pronto para receber arquivo em /ram...\r\n");
+                    long dsid = sys2(517, 2100, 1000);
+                    if (dsid >= 0) {
+                        static char fbuf[2048];
+                        long fn = sys3(513, dsid, (long)fbuf, sizeof(fbuf));
+                        if (fn > 0) {
+                            long fd = sys3(2, (long)"/ram/UPLOAD.TXT", 0x241, 0644);
+                            if (fd >= 0) { sys3(1, fd, (long)fbuf, fn); sys1(3, fd); }
+                        }
+                        sys1(514, dsid);
+                    }
+                    send_str(sid, "226 Arquivo salvo em /ram/UPLOAD.TXT!\r\n");
+                }
                 else if (sw(rx, "QUIT")) { send_str(sid, "221 Ate logo!\r\n"); break; }
                 else send_str(sid, "200 Comando OK\r\n");
             }
