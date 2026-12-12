@@ -21,6 +21,8 @@ gcc $CFLAGS_ELF apps_linux/msn.c     -o apps_linux/msn.elf
 gcc $CFLAGS_ELF apps_linux/ray3d.c   -o apps_linux/ray3d.elf
 gcc $CFLAGS_ELF apps_linux/chip8.c   -o apps_linux/chip8.elf
 gcc $CFLAGS_ELF apps_linux/piano.c   -o apps_linux/piano.elf
+gcc $CFLAGS_ELF apps_linux/tetris.c  -o apps_linux/tetris.elf
+gcc $CFLAGS_ELF apps_linux/velha.c   -o apps_linux/velha.elf
 gcc -O2 -static apps_linux/linuxreal.c -o apps_linux/linuxreal.elf
 gcc -O2 -static apps_linux/busybox.c   -o apps_linux/busybox.elf
 
@@ -110,6 +112,11 @@ mcopy -o -i "$PART_IMG" apps_linux/msn.elf      ::/LINUX/MSN.ELF
 mcopy -o -i "$PART_IMG" apps_linux/ray3d.elf    ::/LINUX/RAY3D.ELF
 mcopy -o -i "$PART_IMG" apps_linux/chip8.elf    ::/LINUX/CHIP8.ELF
 mcopy -o -i "$PART_IMG" apps_linux/piano.elf    ::/LINUX/PIANO.ELF
+mcopy -o -i "$PART_IMG" apps_linux/tetris.elf   ::/LINUX/TETRIS.ELF
+mcopy -o -i "$PART_IMG" apps_linux/velha.elf    ::/LINUX/VELHA.ELF
+printf "REM Script de inicializacao automatica Yasmin OS v6.0\necho [AUTOEXEC] Yasmin OS v6.0 inicializado com sucesso!\n" > /tmp/autoexec.bat
+mcopy -o -i "$PART_IMG" /tmp/autoexec.bat       ::/YASMIN/AUTOEXEC.BAT
+rm -f /tmp/autoexec.bat
 mcopy -o -i "$PART_IMG" apps_linux/linuxreal.elf ::/LINUX/LINUXRL.ELF
 mcopy -o -i "$PART_IMG" apps_linux/busybox.elf   ::/LINUX/BUSYBOX.ELF
 printf "REM Script de Demonstracao Yasmin OS v3.0\necho === Yasmin OS v3.0 Batch Script ===\ndrives\nhwcheck\n" > /tmp/demo.bat

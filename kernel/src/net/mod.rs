@@ -69,6 +69,15 @@ struct NetStack {
 }
 
 static NET: Mutex<Option<NetStack>> = Mutex::new(None);
+static FIREWALL_BLOCK_INBOUND: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+
+pub fn set_firewall_enabled(on: bool) {
+    FIREWALL_BLOCK_INBOUND.store(on, core::sync::atomic::Ordering::Relaxed);
+}
+
+pub fn is_firewall_enabled() -> bool {
+    FIREWALL_BLOCK_INBOUND.load(core::sync::atomic::Ordering::Relaxed)
+}
 
 fn be16(b: &[u8], off: usize) -> u16 {
     u16::from_be_bytes([b[off], b[off + 1]])
@@ -851,6 +860,9 @@ impl ErrorType for TcpStream {
 impl TcpStream {
     /// Escuta uma porta TCP local ate receber um SYN (servidor HTTP/FTP Ring 3!)
     pub fn accept(local_port: u16, timeout_ticks: u64) -> Result<Self, &'static str> {
+        if is_firewall_enabled() {
+            return Err("BLOQUEADO PELO YASMIN FIREWALL");
+        }
         let mut guard = NET.lock();
         let net = guard.as_mut().ok_or("REDE INDISPONIVEL")?;
         if net.ip == [0; 4] {

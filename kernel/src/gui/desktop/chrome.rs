@@ -166,8 +166,8 @@ impl Desktop {
             WindowId::Console => qoi::blit_rgba(self.back_buf, self.width, self.height, &self.theme.console_mini, ix, iy + 1),
             WindowId::Personalize => qoi::blit_rgba(self.back_buf, self.width, self.height, &self.theme.control_mini, ix, iy + 1),
             WindowId::PhotoViewer => qoi::blit_rgba(self.back_buf, self.width, self.height, &self.theme.file, ix, iy),
-            WindowId::ControlPanel | WindowId::Updater | WindowId::Osk | WindowId::TaskManager | WindowId::DiskManager => qoi::blit_rgba(self.back_buf, self.width, self.height, &self.theme.control_mini, ix, iy + 1),
-            WindowId::Store | WindowId::MediaPlayer | WindowId::CalcSheet => qoi::blit_rgba(self.back_buf, self.width, self.height, &self.theme.logo_mini, ix + 1, iy + 1),
+            WindowId::ControlPanel | WindowId::Updater | WindowId::Osk | WindowId::TaskManager | WindowId::DiskManager | WindowId::Firewall => qoi::blit_rgba(self.back_buf, self.width, self.height, &self.theme.control_mini, ix, iy + 1),
+            WindowId::Store | WindowId::MediaPlayer | WindowId::CalcSheet | WindowId::Assistant => qoi::blit_rgba(self.back_buf, self.width, self.height, &self.theme.logo_mini, ix + 1, iy + 1),
             WindowId::App(slot) => {
                 let (_, is_win) = crate::gui::app_host::slot_title_and_kind(slot);
                 if is_win {
@@ -194,6 +194,8 @@ impl Desktop {
             WindowId::CalcSheet => String::from("Yasmin Calc - Planilha Eletrônica (.CSV)"),
             WindowId::DiskManager => String::from("Gerenciador de Discos e Partições GPT"),
             WindowId::WordPad => String::from("Yasmin WordPad - Editor Rich Text"),
+            WindowId::Assistant => String::from("Yasmin Assistant (AI Local)"),
+            WindowId::Firewall => String::from("Yasmin Firewall & Monitor de Rede"),
             WindowId::App(slot) => crate::gui::app_host::slot_title_and_kind(slot).0,
         };
         self.draw_text_aero_title(r.x + 34, r.y + 7, &title_str, 13, r.w.saturating_sub(148));
@@ -253,6 +255,8 @@ impl Desktop {
             WindowId::CalcSheet => self.draw_calc_content(bx, bby, bw, bbh),
             WindowId::DiskManager => self.draw_disk_manager_content(bx, bby, bw, bbh),
             WindowId::WordPad => self.draw_wordpad_content(bx, bby, bw, bbh),
+            WindowId::Assistant => self.draw_assistant_content(bx, bby, bw, bbh),
+            WindowId::Firewall => self.draw_firewall_content(bx, bby, bw, bbh),
             WindowId::App(slot) => self.draw_app_canvas_content(slot, bx, bby, bw, bbh),
         }
     }

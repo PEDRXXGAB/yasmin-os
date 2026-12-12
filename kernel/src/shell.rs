@@ -428,6 +428,11 @@ impl Shell {
         true
     }
 
+    pub fn run_autoexec(&mut self) {
+        if !fat32::is_mounted() { return; }
+        let _ = self.run_batch_script("AUTOEXEC.BAT");
+    }
+
     fn run_batch_script(&mut self, filename: &str) -> bool {
         let up = filename.to_ascii_uppercase();
         if !up.ends_with(".BAT") && !up.ends_with(".SH") {

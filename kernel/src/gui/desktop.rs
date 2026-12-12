@@ -8,6 +8,7 @@ mod session;
 mod shell_ui;
 mod v3;
 mod v4;
+mod v6;
 
 use alloc::format;
 use alloc::string::{String, ToString};
@@ -87,7 +88,7 @@ const FAVORITE_LINKS: [&str; 6] = [
     "Pendrive (D:)",
 ];
 
-pub const TOTAL_WINDOW_SLOTS: usize = 15 + MAX_APP_WINDOWS;
+pub const TOTAL_WINDOW_SLOTS: usize = 17 + MAX_APP_WINDOWS;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum WindowId {
@@ -106,6 +107,8 @@ pub enum WindowId {
     CalcSheet,
     DiskManager,
     WordPad,
+    Assistant,
+    Firewall,
     App(usize),
 }
 
@@ -127,7 +130,9 @@ impl WindowId {
             Self::CalcSheet => 12,
             Self::DiskManager => 13,
             Self::WordPad => 14,
-            Self::App(slot) => 15 + slot.min(MAX_APP_WINDOWS - 1),
+            Self::Assistant => 15,
+            Self::Firewall => 16,
+            Self::App(slot) => 17 + slot.min(MAX_APP_WINDOWS - 1),
         }
     }
 
@@ -148,6 +153,8 @@ impl WindowId {
             Self::CalcSheet => String::from("Yasmin Calc"),
             Self::DiskManager => String::from("Discos GPT"),
             Self::WordPad => String::from("Yasmin WordPad"),
+            Self::Assistant => String::from("Yasmin AI"),
+            Self::Firewall => String::from("Firewall"),
             Self::App(slot) => app_host::slot_title_and_kind(slot).0,
         }
     }
@@ -450,6 +457,10 @@ pub struct Desktop {
     pub media_track: String,
     pub wordpad_lines: Vec<String>,
     pub wordpad_color: u8,
+    pub active_workspace: u8,
+    pub win_workspace: [u8; TOTAL_WINDOW_SLOTS],
+    pub assist_input: String,
+    pub assist_reply: String,
     pub power_mode: u8, // 0=Economia, 1=Moderado, 2=Alto Desempenho
     pub wifi_selected: usize,
     pub wifi_pass: String,
@@ -561,6 +572,12 @@ impl Desktop {
         let wp_w = 560usize.min(work_w.saturating_sub(120));
         let wp_h = 360usize.min(bar_y.saturating_sub(64));
         rects[14] = WindowRect { x: 186usize.min(work_w.saturating_sub(wp_w)), y: 70, w: wp_w, h: wp_h };
+        let ai_w = 512usize.min(work_w.saturating_sub(120));
+        let ai_h = 326usize.min(bar_y.saturating_sub(68));
+        rects[15] = WindowRect { x: 210usize.min(work_w.saturating_sub(ai_w)), y: 74, w: ai_w, h: ai_h };
+        let fw_w = 532usize.min(work_w.saturating_sub(120));
+        let fw_h = 318usize.min(bar_y.saturating_sub(68));
+        rects[16] = WindowRect { x: 196usize.min(work_w.saturating_sub(fw_w)), y: 82, w: fw_w, h: fw_h };
 
         let menu_w = 398usize.min(w.saturating_sub(16));
         let menu_h = 368usize.min(bar_y.saturating_sub(28));
@@ -629,6 +646,10 @@ impl Desktop {
                 String::from("Digite aqui ou clique em '+ Título H1', 'Negrito' e 'Salvar .MD'."),
             ],
             wordpad_color: 0,
+            active_workspace: 0,
+            win_workspace: [0u8; TOTAL_WINDOW_SLOTS],
+            assist_input: String::new(),
+            assist_reply: String::from("Olá! Como posso ajudar no Yasmin OS v6.0 hoje?"),
             power_mode: 1,
             wifi_selected: 0,
             wifi_pass: String::new(),
@@ -1247,7 +1268,11 @@ impl Desktop {
             self.draw_sidebar_full();
         }
         let order = self.z_order.clone();
-        for id in order { self.draw_window(id, sh); }
+        for id in order {
+            if self.win_workspace[id.index()] == self.active_workspace {
+                self.draw_window(id, sh);
+            }
+        }
         self.draw_snap_preview();
         self.draw_taskbar_full();
         self.draw_aero_peek();
@@ -1497,6 +1522,13 @@ impl Desktop {
         let btn_w = 196usize;
         let btn_x = bx + bw.saturating_sub(btn_w + 16);
         let btn_y = cy + view_h + 10;
+        // Botoes de Filtros Rapidos na Galeria de Fotos (P&B, Sepia, Inverter)
+        let f_btns = ["P&B", "Sépia", "Inverter"];
+        for (fi, fb) in f_btns.iter().enumerate() {
+            let fx = bx + 16 + fi * 68;
+            self.fill_vgrad(fx, btn_y, 62, 24, (74, 142, 206), (36, 92, 152));
+            self.draw_text_shadow(fx + 10, btn_y + 5, fb, 10, (255, 255, 255), 54);
+        }
         self.fill_rect(btn_x, btn_y, btn_w, 26, (44, 114, 178));
         self.fill_vgrad(btn_x + 1, btn_y + 1, btn_w - 2, 24, (112, 188, 248), (42, 126, 204));
         self.draw_text_shadow_bold(btn_x + 14, btn_y + 6, "Definir como Papel de Parede", 11, (255, 255, 255), btn_w - 20);
@@ -1553,6 +1585,7 @@ impl Desktop {
         let idx = id.index();
         let was_hidden = self.minimized[idx] || !self.z_order.contains(&id);
         self.minimized[idx] = false;
+        self.win_workspace[idx] = self.active_workspace;
         if was_hidden {
             self.win_anim[idx] = 124;
         }
@@ -1894,6 +1927,15 @@ impl Desktop {
                 return ClickAction::None;
             }
             if mx >= 121 && mx <= 144 { self.step_flip3d(sh); return ClickAction::None; }
+            // Seletor de Areas de Trabalho Virtuais [1][2][3][4] (antes da bandeja)
+            let ws_x0 = self.width.saturating_sub(212 + 88);
+            if mx >= ws_x0 && mx < ws_x0 + 84 {
+                let ws = ((mx - ws_x0) / 21).min(3) as u8;
+                self.active_workspace = ws;
+                self.show_toast("Área de Trabalho", &format!("Desktop Virtual {} ativo", ws + 1));
+                self.redraw_all(sh);
+                return ClickAction::None;
+            }
             let open_list = self.z_order.clone();
             for (i, id) in open_list.iter().enumerate() {
                 if self.taskbar_button_rect(i).contains(mx, my) {
@@ -2108,24 +2150,47 @@ impl Desktop {
                         } else if entry.name.ends_with(".ZIP") || entry.name.ends_with(".zip") {
                             if let Ok(bytes) = fat32::read_file(&entry, 2 * 1024 * 1024) {
                                 let mut names = Vec::new();
+                                let mut extracted = 0usize;
                                 let mut off = 0usize;
                                 while off + 30 < bytes.len() && &bytes[off..off + 4] == b"PK\x03\x04" {
+                                    let method = u16::from_le_bytes([bytes[off+8], bytes[off+9]]);
                                     let comp_sz = u32::from_le_bytes([bytes[off+18], bytes[off+19], bytes[off+20], bytes[off+21]]) as usize;
                                     let name_len = u16::from_le_bytes([bytes[off+26], bytes[off+27]]) as usize;
                                     let extra_len = u16::from_le_bytes([bytes[off+28], bytes[off+29]]) as usize;
                                     let nstart = off + 30;
+                                    let dstart = nstart + name_len + extra_len;
                                     if nstart + name_len <= bytes.len() {
                                         if let Ok(n) = core::str::from_utf8(&bytes[nstart..nstart + name_len]) {
                                             names.push(String::from(n));
+                                            if !n.ends_with('/') && dstart + comp_sz <= bytes.len() {
+                                                let raw = &bytes[dstart..dstart + comp_sz];
+                                                let dec = if method == 0 {
+                                                    Some(raw.to_vec())
+                                                } else if method == 8 {
+                                                    miniz_oxide::inflate::decompress_to_vec(raw).ok()
+                                                } else {
+                                                    None
+                                                };
+                                                if let Some(out_b) = dec {
+                                                    let short = n.rsplit('/').next().unwrap_or(n);
+                                                    if fat32::save_file_exact(self.explorer.cwd_cluster, short, &out_b).is_ok() {
+                                                        extracted += 1;
+                                                    }
+                                                }
+                                            }
                                         }
                                     }
                                     let step = 30 + name_len + extra_len + comp_sz;
                                     if step == 0 { break; }
                                     off += step;
                                 }
+                                self.explorer.refresh();
                                 self.dialog = Some(WinMessageBox {
-                                    title: format!("Yasmin ZIP - {}", entry.name),
-                                    text: format!("Arquivo ZIP ({} KB) com {} item(ns):\n{}", bytes.len() / 1024, names.len(), names.join(", ")),
+                                    title: format!("Yasmin ZIP (WinRAR) - {}", entry.name),
+                                    text: format!(
+                                        "Extraído(s) {} de {} arquivo(s) para {}!\nConteúdo: {}",
+                                        extracted, names.len(), self.explorer.cwd_path, names.join(", ")
+                                    ),
                                     flags: 0,
                                 });
                                 self.redraw_all(sh);
@@ -2232,6 +2297,19 @@ impl Desktop {
                 self.handle_wordpad_click(mx, my, bx, bby, bw, sh);
                 return ClickAction::None;
             }
+            if id == WindowId::Assistant {
+                let (bx, bby, bw, bh) = (r.x + border, r.y + top_h, r.w.saturating_sub(border * 2), r.h.saturating_sub(top_h + border));
+                if let Some(act) = self.handle_assistant_click(mx, my, bx, bby, bw, bh, sh) {
+                    return act;
+                }
+                return ClickAction::None;
+            }
+            if id == WindowId::Firewall {
+                let (bx, bby, bw) = (r.x + border, r.y + top_h, r.w.saturating_sub(border * 2));
+                self.handle_firewall_click(mx, my, bx, bby, sh);
+                let _ = bw;
+                return ClickAction::None;
+            }
 
             // Botao "Definir como Papel de Parede" na Galeria de Fotos
             if id == WindowId::PhotoViewer {
@@ -2241,6 +2319,15 @@ impl Desktop {
                 let btn_w = 196usize;
                 let btn_x = bx + bw.saturating_sub(btn_w + 16);
                 let btn_y = cy + view_h + 10;
+                if my >= btn_y && my < btn_y + 26 {
+                    for fi in 0..3u8 {
+                        let fx = bx + 16 + (fi as usize) * 68;
+                        if mx >= fx && mx < fx + 62 {
+                            self.apply_photo_filter(fi, sh);
+                            return ClickAction::None;
+                        }
+                    }
+                }
                 if mx >= btn_x && mx < btn_x + btn_w && my >= btn_y && my < btn_y + 26 {
                     if let Some(ref img) = self.photo_img {
                         qoi::fill_bg_from_image(self.bg_buf, self.width, self.height, img);

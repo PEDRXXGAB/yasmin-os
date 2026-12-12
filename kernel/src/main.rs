@@ -71,6 +71,13 @@ static MP_REQUEST: RawMpRequest = RawMpRequest {
 #[unsafe(link_section = ".requests_end_marker")]
 static _END_MARKER: RequestsEndMarker = RequestsEndMarker::new();
 
+use core::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+
+static PANIC_FB: AtomicU64 = AtomicU64::new(0);
+static PANIC_W: AtomicUsize = AtomicUsize::new(0);
+static PANIC_H: AtomicUsize = AtomicUsize::new(0);
+static PANIC_PITCH: AtomicUsize = AtomicUsize::new(0);
+
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn kmain() -> ! {
     serial_println!("\n=== Yasmin OS v1.0 (Preemptive Multitasking + Isolated CR3 + Multi-Window Aero) ===");
@@ -159,6 +166,10 @@ pub unsafe extern "C" fn kmain() -> ! {
 
     let Some(fb_resp) = FRAMEBUFFER_REQUEST.response() else { hcf(); };
     let Some(fb) = fb_resp.framebuffers().first() else { hcf(); };
+    PANIC_FB.store(fb.address() as u64, Ordering::Relaxed);
+    PANIC_W.store(fb.width as usize, Ordering::Relaxed);
+    PANIC_H.store(fb.height as usize, Ordering::Relaxed);
+    PANIC_PITCH.store(fb.pitch as usize, Ordering::Relaxed);
     let Some(mut desktop) = Desktop::from_limine(fb, cpu.as_str()) else { hcf(); };
 
     drivers::mouse::set_bounds(desktop.width, desktop.height);
@@ -175,6 +186,7 @@ pub unsafe extern "C" fn kmain() -> ! {
 
     // 4. Placa de Rede Intel e1000/e1000e ou VirtIO-Net + Pilha TCP/IP + DHCP automatico
     net::init();
+    sh.run_autoexec();
     if let Some(st) = net::status() {
         if st.dhcp_ok {
             desktop.show_toast(
@@ -271,6 +283,16 @@ pub unsafe extern "C" fn kmain() -> ! {
                 _ => {}
             }
 
+            if let Some(act) = desktop.handle_assistant_key(ev, &sh) {
+                if let ClickAction::RunApp { name, bytes, is_windows } = act {
+                    let _ = if is_windows {
+                        subsystems::windows::spawn_pe(&name, &bytes, false)
+                    } else {
+                        subsystems::linux::spawn_elf(&name, &bytes, false)
+                    };
+                }
+                continue;
+            }
             if desktop.handle_lock_key(ev, &sh) || desktop.handle_oobe_key(ev, &sh) || desktop.handle_tray_popup_key(ev, &sh) || desktop.handle_calc_key(ev, &sh) || desktop.handle_wordpad_key(ev, &sh) {
                 continue;
             }
@@ -493,5 +515,25 @@ fn hcf() -> ! {
 #[panic_handler]
 fn panic(info: &PanicInfo) -> ! {
     serial_println!("[KERNEL PANIC] {}", info);
+    let fb = PANIC_FB.load(Ordering::Relaxed);
+    let w = PANIC_W.load(Ordering::Relaxed);
+    let h = PANIC_H.load(Ordering::Relaxed);
+    let pitch = PANIC_PITCH.load(Ordering::Relaxed);
+    if fb != 0 && w > 0 && h > 0 && pitch >= w * 4 {
+        // Tela de Diagnostico Yasmin BSOD (Roxo/Azul Profundo + Faixa de Alerta)
+        for y in 0..h {
+            let row = (fb as *mut u8).wrapping_add(y * pitch) as *mut u32;
+            let col: u32 = if y >= 60 && y < 120 {
+                0x002B_1B58
+            } else if y == 120 || y == 121 {
+                0x00E8_5D9E
+            } else {
+                0x0016_0D2E
+            };
+            for x in 0..w {
+                unsafe { row.add(x).write_volatile(col); }
+            }
+        }
+    }
     hcf();
 }

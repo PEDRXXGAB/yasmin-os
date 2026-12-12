@@ -1,6 +1,16 @@
-# Yasmin OS (v5.0)
+# Yasmin OS (v6.0)
 
-> **Sistema operacional AMD64 independente escrito do zero em Rust — sem kernel Linux, sem Windows NT e sem Unix — com multitarefa preemptiva real (`CR3` isolado), SMP multi-core, NVMe/AHCI, USB xHCI (HID + USB-Tablet absoluto + Mass Storage), Áudio AC'97/HDA, VFS + RAMDisk `/ram` + `/proc` + Pipes + GPT, tema Windows Vista Aero + Obsidian Dark, TCP/IP (Cliente + Servidor `listen/accept` + TLS 1.3), Painel Web Admin (`HTTPD.ELF` + API JSON), Servidor FTP (`FTPD.ELF`), Yasmin Live Messenger (`MSN.ELF`), Motor Gráfico 3D (`RAY3D.ELF`), Suíte de Escritório (`Yasmin Calc` `.CSV` + `Yasmin WordPad`), Linux `glibc -static` real (`BusyBox`) e Win32 PE32+ Pro (`ADVAPI32` Registro, Unicode `*W`, `LoadLibrary`/`GetProcAddress`, `winprobe`).**
+> **Sistema operacional AMD64 independente escrito do zero em Rust — sem kernel Linux, sem Windows NT e sem Unix — com multitarefa preemptiva real (`CR3` isolado), SMP multi-core, NVMe/AHCI, USB xHCI (HID + USB-Tablet absoluto + Mass Storage), Áudio AC'97/HDA, VFS + RAMDisk `/ram` + `/proc` + Pipes + GPT, tema Windows Vista Aero + Obsidian Dark, Workspaces Virtuais (`1`..`4`), Yasmin Assistant, Yasmin Firewall, Extrator `.ZIP` real (`miniz_oxide`), `AUTOEXEC.BAT`, Yasmin BSOD, TCP/IP (Cliente + Servidor `listen/accept` + TLS 1.3), Painel Web Admin (`HTTPD.ELF` + API JSON), Servidor FTP (`FTPD.ELF`), Yasmin Live Messenger (`MSN.ELF`), Motor Gráfico 3D (`RAY3D.ELF`), Jogos Ring 3 (`TETRIS.ELF`, `VELHA.ELF`, `SNAKE.ELF`), Suíte de Escritório (`Yasmin Calc` `.CSV` + `Yasmin WordPad`), Linux `glibc -static` real (`BusyBox`) e Win32 PE32+ Pro (`ADVAPI32` Registro, Unicode `*W`, `LoadLibrary`/`GetProcAddress`, `winprobe`).**
+
+## Destaques da v6.0
+
+- **Áreas de Trabalho Virtuais (`Workspaces 1 / 2 / 3 / 4`):** Seletor `[1][2][3][4]` clicável direto na Barra de Tarefas Aero para separar janelas em até 4 desktops independentes.
+- **Yasmin Assistant:** Assistente local inteligente em linguagem natural que interpreta comandos como *"abrir calculadora"*, *"ver ram"*, *"ativar firewall"*, *"jogar tetris"*, *"jogar velha"* e *"modo escuro"*, com chips de ação rápida.
+- **Yasmin Firewall & Monitor de Rede:** Painel com barras de tráfego `RX`/`TX` em tempo real, status das portas de servidor (`80`, `21`, `9000`) e botão real que bloqueia conexões TCP `SYN` de entrada direto na pilha `net/mod.rs`.
+- **Extrator `.ZIP` Real (`miniz_oxide`):** Descompactação real de arquivos `Stored` (método 0) e `Deflate` (método 8) de pacotes `.ZIP` direto para o disco FAT32 ao clicar no Explorador de Arquivos.
+- **Filtros de Imagem no Visualizador de Fotos:** Filtros de pixel em tempo real (**P&B**, **Sépia**, **Inverter**) aplicados diretamente sobre o buffer RGBA da foto aberta.
+- **Jogos Clássicos Ring 3 (`TETRIS.ELF` + `VELHA.ELF`):** Tetris completo com rotação, pontuação, prévia da próxima peça e som AC'97 + Jogo da Velha gráfico contra IA.
+- **Script de Inicialização (`C:\YASMIN\AUTOEXEC.BAT`) & Tela de Kernel Panic (*Yasmin BSOD*):** Execução automática de comandos no boot e tela de diagnóstico estilizada desenhada direto no framebuffer UEFI GOP em caso de falha crítica.
 
 ## Destaques da v5.0
 
