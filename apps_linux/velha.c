@@ -141,12 +141,13 @@ void _start(void) {
     reset_board();
     render();
 
+    uint32_t ev[3];
     for (;;) {
-        long ev = sys1(504, 0); // wait_event
-        long kind = ev >> 32;
-        if (kind == 1) {
-            int mx = (int)((ev >> 16) & 0xFFFF);
-            int my = (int)(ev & 0xFFFF);
+        long ty = sys1(504, (long)ev); // wait_event
+        if (ty == 0) sys1(231, 0);
+        if (ty == 1) {
+            int mx = (int)ev[1];
+            int my = (int)ev[2];
             if (mx >= W - 102 && mx <= W - 16 && my >= 298 && my <= 326) {
                 reset_board();
                 render();
@@ -173,8 +174,6 @@ void _start(void) {
                     }
                 }
             }
-        } else if (kind == 3) {
-            sys1(231, 0);
         }
     }
 }

@@ -86,6 +86,22 @@ impl Desktop {
         } else if q.contains("velha") {
             self.assist_reply = String::from("Iniciando Jogo da Velha IA (VELHA.ELF)!");
             if let Some(a) = self.try_launch_system_app("VELHA.ELF") { act = a; }
+        } else if q.contains("space") || q.contains("nave") {
+            self.assist_reply = String::from("Iniciando Yasmin Starfighter (SPACE.ELF)!");
+            if let Some(a) = self.try_launch_system_app("SPACE.ELF") { act = a; }
+        } else if q.contains("telnet") {
+            self.assist_reply = String::from("Iniciando Servidor Telnet Remoto (TELNETD.ELF :2323)!");
+            if let Some(a) = self.try_launch_system_app("TELNETD.ELF") { act = a; }
+        } else if q.contains("code") || q.contains("ide") || q.contains("editor") {
+            self.assist_reply = String::from("Abrindo Yasmin Code IDE (Syntax Highlighting + Executar)!");
+            self.open_or_focus(WindowId::CodeEditor, sh);
+        } else if q.contains("relogio") || q.contains("crono") || q.contains("alarme") || q.contains("clima") {
+            self.assist_reply = String::from("Abrindo Relogio, Cronometro, Alarme & Clima!");
+            self.open_or_focus(WindowId::ClockApp, sh);
+        } else if q.contains("print") || q.contains("captura") {
+            self.assist_reply = String::from("Capturando tela para C:\\YASMIN\\CAPTURA.BMP!");
+            self.capture_screenshot_bmp(sh);
+            return ClickAction::None;
         } else if q.contains("3d") || q.contains("ray") {
             self.assist_reply = String::from("Iniciando Yasmin 3D Raycaster!");
             if let Some(a) = self.try_launch_system_app("RAY3D.ELF") { act = a; }

@@ -220,8 +220,8 @@ impl Desktop {
 
     pub(super) fn taskbar_button_rect(&self, idx: usize) -> WindowRect {
         let count = self.z_order.len().max(5);
-        let max_area = self.width.saturating_sub(348);
-        let btn_w = (max_area / count).saturating_sub(4).clamp(74, 162);
+        let max_area = self.width.saturating_sub(458);
+        let btn_w = (max_area / count).saturating_sub(4).clamp(64, 156);
         WindowRect {
             x: 150 + idx * (btn_w + 4),
             y: self.bar_y + 2,
@@ -280,11 +280,11 @@ impl Desktop {
             let (bix, biy) = ((br.x + 6) as i32, (br.y + 4) as i32);
             match id {
                 WindowId::Explorer => qoi::blit_rgba(self.back_buf, self.width, self.height, &self.theme.folder, bix, biy),
-                WindowId::Notepad | WindowId::WordPad => qoi::blit_rgba(self.back_buf, self.width, self.height, &self.theme.file, bix, biy),
+                WindowId::Notepad | WindowId::WordPad | WindowId::CodeEditor => qoi::blit_rgba(self.back_buf, self.width, self.height, &self.theme.file, bix, biy),
                 WindowId::Console => qoi::blit_rgba(self.back_buf, self.width, self.height, &self.theme.console_mini, bix, biy + 1),
                 WindowId::Personalize => qoi::blit_rgba(self.back_buf, self.width, self.height, &self.theme.control_mini, bix, biy + 1),
                 WindowId::PhotoViewer => qoi::blit_rgba(self.back_buf, self.width, self.height, &self.theme.file, bix, biy),
-                WindowId::ControlPanel | WindowId::Updater | WindowId::Osk | WindowId::TaskManager | WindowId::DiskManager | WindowId::Firewall => qoi::blit_rgba(self.back_buf, self.width, self.height, &self.theme.control_mini, bix, biy + 1),
+                WindowId::ControlPanel | WindowId::Updater | WindowId::Osk | WindowId::TaskManager | WindowId::DiskManager | WindowId::Firewall | WindowId::ClockApp => qoi::blit_rgba(self.back_buf, self.width, self.height, &self.theme.control_mini, bix, biy + 1),
                 WindowId::Store | WindowId::MediaPlayer | WindowId::CalcSheet | WindowId::Assistant => qoi::blit_rgba(self.back_buf, self.width, self.height, &self.theme.logo_mini, bix + 1, biy + 1),
                 WindowId::App(slot) if crate::gui::app_host::slot_title_and_kind(*slot).1 => {
                     qoi::blit_rgba(self.back_buf, self.width, self.height, &self.theme.winapp_mini, bix, biy + 1);

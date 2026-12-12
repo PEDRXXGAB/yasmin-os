@@ -1,6 +1,16 @@
-# Yasmin OS (v6.0)
+# Yasmin OS (v7.0)
 
-> **Sistema operacional AMD64 independente escrito do zero em Rust — sem kernel Linux, sem Windows NT e sem Unix — com multitarefa preemptiva real (`CR3` isolado), SMP multi-core, NVMe/AHCI, USB xHCI (HID + USB-Tablet absoluto + Mass Storage), Áudio AC'97/HDA, VFS + RAMDisk `/ram` + `/proc` + Pipes + GPT, tema Windows Vista Aero + Obsidian Dark, Workspaces Virtuais (`1`..`4`), Yasmin Assistant, Yasmin Firewall, Extrator `.ZIP` real (`miniz_oxide`), `AUTOEXEC.BAT`, Yasmin BSOD, TCP/IP (Cliente + Servidor `listen/accept` + TLS 1.3), Painel Web Admin (`HTTPD.ELF` + API JSON), Servidor FTP (`FTPD.ELF`), Yasmin Live Messenger (`MSN.ELF`), Motor Gráfico 3D (`RAY3D.ELF`), Jogos Ring 3 (`TETRIS.ELF`, `VELHA.ELF`, `SNAKE.ELF`), Suíte de Escritório (`Yasmin Calc` `.CSV` + `Yasmin WordPad`), Linux `glibc -static` real (`BusyBox`) e Win32 PE32+ Pro (`ADVAPI32` Registro, Unicode `*W`, `LoadLibrary`/`GetProcAddress`, `winprobe`).**
+> **Sistema operacional AMD64 independente escrito do zero em Rust — sem kernel Linux, sem Windows NT e sem Unix — com multitarefa preemptiva real (`CR3` isolado), SMP multi-core, NVMe/AHCI, USB xHCI (HID + USB-Tablet absoluto + Mass Storage), Áudio AC'97/HDA, VFS + RAMDisk `/ram` + `/proc` + Pipes + GPT, tema Windows Vista Aero + Obsidian Dark, Workspaces Virtuais (`1`..`4`), Clipboard Global (`Ctrl+C`/`Ctrl+V` + syscalls `518`/`519`), Yasmin Code IDE, Relógio/Cronômetro/Alarme/Clima Aero, Ferramenta de Captura (`.BMP`), Gerenciador de Pacotes `ypkg`, Servidor Telnet Remoto (`TELNETD.ELF :2323`), Yasmin Starfighter (`SPACE.ELF`), Yasmin Assistant, Yasmin Firewall, Extrator `.ZIP` real, `AUTOEXEC.BAT`, Yasmin BSOD, TCP/IP + TLS 1.3, Painel Web Admin (`HTTPD.ELF`), FTP (`FTPD.ELF`), Live Messenger (`MSN.ELF`), Motor 3D (`RAY3D.ELF`), Linux `glibc -static` (`BusyBox`) e Win32 PE32+ Pro.**
+
+## Destaques da v7.0
+
+- **Servidor de Shell Remoto (`TELNETD.ELF` — Porta `2323`):** Conecte do seu PC via `nc localhost 2323` e execute comandos remotos (`ver`, `stats`, `clip`, `beep`) diretamente no Yasmin OS via TCP real (`SYS_TCP_ACCEPT`).
+- **Yasmin Code IDE (`WindowId::CodeEditor`):** Editor com numeração de linhas, destaque colorido de sintaxe (`.BAS`/`.BAT`), `Ctrl+C`/`Ctrl+V`, salvar no FAT32 e botão **▶ Executar** com saída ao vivo no rodapé!
+- **Ferramenta de Captura (`.BMP` 24-bit):** Salva captura real do framebuffer em `C:\YASMIN\CAPTURA.BMP` (640×400) com alerta na Central de Notificações.
+- **Área de Transferência Global (`Clipboard` + Syscalls `518`/`519`):** Compartilhamento de texto `Ctrl+C`/`Ctrl+V` entre apps nativos e aplicativos Ring 3.
+- **Relógio, Cronômetro, Alarme & Clima ao Vivo (`WindowId::ClockApp`):** Cronômetro preciso (100Hz), temporizador com alarme AC'97 e consulta de clima real (`wttr.in` via HTTP + comando `clima`).
+- **Gerenciador de Pacotes `ypkg`:** Comandos `ypkg list`, `ypkg info <pkg>`, `ypkg install <pkg>` e `ypkg remove <pkg>` no Prompt `C:\>`.
+- **Yasmin Starfighter (`SPACE.ELF`):** Jogo arcade 2D de nave espacial em Ring 3 com ondas de invasores, laser, pontuação e efeitos sonoros AC'97.
 
 ## Destaques da v6.0
 

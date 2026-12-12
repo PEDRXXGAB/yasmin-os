@@ -1020,6 +1020,32 @@ pub fn handle_syscall(regs: &SyscallRegs) -> i64 {
             let tmo = regs.rsi.clamp(10, 2000);
             net::socket::accept(port, tmo).map_or(-1, |id| id as i64)
         }
+        518 => {
+            // yasmin_clip_set(ptr, len) -> 0 se OK
+            let len = (regs.rsi as usize).min(4096);
+            if let Some(bytes) = uaccess::read_bytes(regs.rdi, len) {
+                if let Ok(s) = core::str::from_utf8(&bytes) {
+                    crate::gui::clipboard::set_text(s);
+                    return 0;
+                }
+            }
+            -1
+        }
+        519 => {
+            // yasmin_clip_get(buf_ptr, max_len) -> bytes escritos
+            let max_len = (regs.rsi as usize).min(4096);
+            if max_len == 0 || !vmm::user_range_ok(regs.rdi, max_len, true) {
+                return EFAULT;
+            }
+            let txt = crate::gui::clipboard::get_text();
+            let b = txt.as_bytes();
+            let n = b.len().min(max_len.saturating_sub(1));
+            if n > 0 && !uaccess::write_bytes(regs.rdi, &b[..n]) {
+                return EFAULT;
+            }
+            let _ = uaccess::write_bytes(regs.rdi + n as u64, &[0]);
+            n as i64
+        }
         520 => {
             // yasmin_install_system(out_buf_ptr, max_len) -> 0 se OK
             let max_len = (regs.rsi as usize).min(4096);

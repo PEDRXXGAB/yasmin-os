@@ -9,6 +9,7 @@ mod shell_ui;
 mod v3;
 mod v4;
 mod v6;
+mod v7;
 
 use alloc::format;
 use alloc::string::{String, ToString};
@@ -88,7 +89,7 @@ const FAVORITE_LINKS: [&str; 6] = [
     "Pendrive (D:)",
 ];
 
-pub const TOTAL_WINDOW_SLOTS: usize = 17 + MAX_APP_WINDOWS;
+pub const TOTAL_WINDOW_SLOTS: usize = 19 + MAX_APP_WINDOWS;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum WindowId {
@@ -109,6 +110,8 @@ pub enum WindowId {
     WordPad,
     Assistant,
     Firewall,
+    CodeEditor,
+    ClockApp,
     App(usize),
 }
 
@@ -132,7 +135,9 @@ impl WindowId {
             Self::WordPad => 14,
             Self::Assistant => 15,
             Self::Firewall => 16,
-            Self::App(slot) => 17 + slot.min(MAX_APP_WINDOWS - 1),
+            Self::CodeEditor => 17,
+            Self::ClockApp => 18,
+            Self::App(slot) => 19 + slot.min(MAX_APP_WINDOWS - 1),
         }
     }
 
@@ -155,6 +160,8 @@ impl WindowId {
             Self::WordPad => String::from("Yasmin WordPad"),
             Self::Assistant => String::from("Yasmin AI"),
             Self::Firewall => String::from("Firewall"),
+            Self::CodeEditor => String::from("Yasmin Code"),
+            Self::ClockApp => String::from("Relogio"),
             Self::App(slot) => app_host::slot_title_and_kind(slot).0,
         }
     }
@@ -461,6 +468,17 @@ pub struct Desktop {
     pub win_workspace: [u8; TOTAL_WINDOW_SLOTS],
     pub assist_input: String,
     pub assist_reply: String,
+    pub code_filename: String,
+    pub code_text: String,
+    pub code_output: String,
+    pub sw_running: bool,
+    pub sw_start_ticks: u64,
+    pub sw_accum_ticks: u64,
+    pub timer_running: bool,
+    pub timer_preset_secs: u64,
+    pub timer_target_ticks: u64,
+    pub weather_city: String,
+    pub weather_text: String,
     pub power_mode: u8, // 0=Economia, 1=Moderado, 2=Alto Desempenho
     pub wifi_selected: usize,
     pub wifi_pass: String,
@@ -578,6 +596,12 @@ impl Desktop {
         let fw_w = 532usize.min(work_w.saturating_sub(120));
         let fw_h = 318usize.min(bar_y.saturating_sub(68));
         rects[16] = WindowRect { x: 196usize.min(work_w.saturating_sub(fw_w)), y: 82, w: fw_w, h: fw_h };
+        let ce_w = 576usize.min(work_w.saturating_sub(110));
+        let ce_h = 368usize.min(bar_y.saturating_sub(64));
+        rects[17] = WindowRect { x: 148usize.min(work_w.saturating_sub(ce_w)), y: 58, w: ce_w, h: ce_h };
+        let cl_w = 436usize.min(work_w.saturating_sub(120));
+        let cl_h = 328usize.min(bar_y.saturating_sub(68));
+        rects[18] = WindowRect { x: 256usize.min(work_w.saturating_sub(cl_w)), y: 92, w: cl_w, h: cl_h };
 
         let menu_w = 398usize.min(w.saturating_sub(16));
         let menu_h = 368usize.min(bar_y.saturating_sub(28));
@@ -649,7 +673,18 @@ impl Desktop {
             active_workspace: 0,
             win_workspace: [0u8; TOTAL_WINDOW_SLOTS],
             assist_input: String::new(),
-            assist_reply: String::from("Olá! Como posso ajudar no Yasmin OS v6.0 hoje?"),
+            assist_reply: String::from("Olá! Como posso ajudar no Yasmin OS v7.0 hoje?"),
+            code_filename: String::from("DEMO.BAS"),
+            code_text: String::from("REM Yasmin Code IDE v7.0\nPRINT \"=== Ola do Yasmin Code! ===\"\nLET S = 0\nFOR I = 1 TO 5\nLET S = S + I\nNEXT\nPRINT S\nBEEP 780 50"),
+            code_output: String::from("Clique em '> Executar' para rodar Yasmin BASIC ou .BAT!"),
+            sw_running: false,
+            sw_start_ticks: 0,
+            sw_accum_ticks: 0,
+            timer_running: false,
+            timer_preset_secs: 30,
+            timer_target_ticks: 0,
+            weather_city: String::from("Sao_Paulo"),
+            weather_text: String::from("24 C • Ensolarado"),
             power_mode: 1,
             wifi_selected: 0,
             wifi_pass: String::new(),
@@ -2308,6 +2343,20 @@ impl Desktop {
                 let (bx, bby, bw) = (r.x + border, r.y + top_h, r.w.saturating_sub(border * 2));
                 self.handle_firewall_click(mx, my, bx, bby, sh);
                 let _ = bw;
+                return ClickAction::None;
+            }
+            if id == WindowId::CodeEditor {
+                let (bx, bby) = (r.x + border, r.y + top_h);
+                if mx >= bx && my >= bby {
+                    return self.handle_code_editor_click(mx - bx, my - bby, sh);
+                }
+                return ClickAction::None;
+            }
+            if id == WindowId::ClockApp {
+                let (bx, bby, bw) = (r.x + border, r.y + top_h, r.w.saturating_sub(border * 2));
+                if mx >= bx && my >= bby {
+                    return self.handle_clock_app_click(mx - bx, my - bby, bw, sh);
+                }
                 return ClickAction::None;
             }
 

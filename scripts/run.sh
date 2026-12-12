@@ -23,6 +23,8 @@ gcc $CFLAGS_ELF apps_linux/chip8.c   -o apps_linux/chip8.elf
 gcc $CFLAGS_ELF apps_linux/piano.c   -o apps_linux/piano.elf
 gcc $CFLAGS_ELF apps_linux/tetris.c  -o apps_linux/tetris.elf
 gcc $CFLAGS_ELF apps_linux/velha.c   -o apps_linux/velha.elf
+gcc $CFLAGS_ELF apps_linux/telnetd.c -o apps_linux/telnetd.elf
+gcc $CFLAGS_ELF apps_linux/space.c   -o apps_linux/space.elf
 gcc -O2 -static apps_linux/linuxreal.c -o apps_linux/linuxreal.elf
 gcc -O2 -static apps_linux/busybox.c   -o apps_linux/busybox.elf
 
@@ -114,6 +116,8 @@ mcopy -o -i "$PART_IMG" apps_linux/chip8.elf    ::/LINUX/CHIP8.ELF
 mcopy -o -i "$PART_IMG" apps_linux/piano.elf    ::/LINUX/PIANO.ELF
 mcopy -o -i "$PART_IMG" apps_linux/tetris.elf   ::/LINUX/TETRIS.ELF
 mcopy -o -i "$PART_IMG" apps_linux/velha.elf    ::/LINUX/VELHA.ELF
+mcopy -o -i "$PART_IMG" apps_linux/telnetd.elf  ::/LINUX/TELNETD.ELF
+mcopy -o -i "$PART_IMG" apps_linux/space.elf    ::/LINUX/SPACE.ELF
 printf "REM Script de inicializacao automatica Yasmin OS v6.0\necho [AUTOEXEC] Yasmin OS v6.0 inicializado com sucesso!\n" > /tmp/autoexec.bat
 mcopy -o -i "$PART_IMG" /tmp/autoexec.bat       ::/YASMIN/AUTOEXEC.BAT
 rm -f /tmp/autoexec.bat
@@ -179,7 +183,7 @@ fi
 echo "=== [4/4] Iniciando Yasmin OS v1.1 no QEMU (UEFI + SATA GPT + VFS + Relogio Local RTC) ==="
 SATA_ARGS="-drive id=disk_c,file=disk_c.img,if=none,format=raw -device ide-hd,drive=disk_c,bus=ide.0"
 
-NET_ARGS="-netdev user,id=net0,hostfwd=tcp::8080-:80,hostfwd=tcp::2121-:21,hostfwd=tcp::2100-:2100,hostfwd=tcp::9000-:9000 -device e1000e,netdev=net0 -device AC97 -device qemu-xhci -device usb-tablet"
+NET_ARGS="-netdev user,id=net0,hostfwd=tcp::8080-:80,hostfwd=tcp::2121-:21,hostfwd=tcp::2100-:2100,hostfwd=tcp::2323-:2323,hostfwd=tcp::9000-:9000 -device e1000e,netdev=net0 -device AC97 -device qemu-xhci -device usb-tablet"
 if [ -f "/usr/share/OVMF/OVMF_CODE_4M.fd" ] && [ -f "/usr/share/OVMF/OVMF_VARS_4M.fd" ]; then
     [ -f target/OVMF_VARS_4M.fd ] || cp /usr/share/OVMF/OVMF_VARS_4M.fd target/OVMF_VARS_4M.fd
     qemu-system-x86_64 -M q35 -smp 4 -m 512M -rtc base=localtime \

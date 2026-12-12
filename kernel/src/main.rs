@@ -296,6 +296,9 @@ pub unsafe extern "C" fn kmain() -> ! {
             if desktop.handle_lock_key(ev, &sh) || desktop.handle_oobe_key(ev, &sh) || desktop.handle_tray_popup_key(ev, &sh) || desktop.handle_calc_key(ev, &sh) || desktop.handle_wordpad_key(ev, &sh) {
                 continue;
             }
+            if desktop.handle_code_editor_key(ev, &mut sh).is_some() {
+                continue;
+            }
             if let Some(act) = desktop.handle_start_menu_key(ev, &sh) {
                 if let ClickAction::RunApp { name, bytes, is_windows } = act {
                     let _ = if is_windows {
@@ -484,6 +487,7 @@ pub unsafe extern "C" fn kmain() -> ! {
             arch::cpu_meter::sample_percent();
             let kb = memory::pmm::current_stats().map_or(0, |m| m.allocated_by_kernel_bytes / 1024);
             desktop.draw_taskbar_tray(now_sec, kb);
+            desktop.tick_clock_app(&sh);
         }
 
         // 7. Economia real de energia (HLT) apenas quando nao ha eventos nem tarefas Prontas!

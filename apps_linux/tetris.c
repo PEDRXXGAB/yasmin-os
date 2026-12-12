@@ -247,14 +247,15 @@ void _start(void) {
     render();
 
     int tick = 0;
+    uint32_t ev[3];
     for (;;) {
-        long ev = sys1(507, 0); // poll_event
+        long r = sys1(507, (long)ev); // poll_event
         int dirty = 0;
-        if (ev > 0) {
-            long kind = ev >> 32;
-            if (kind == 1) { // clique
-                int mx = (int)((ev >> 16) & 0xFFFF);
-                int my = (int)(ev & 0xFFFF);
+        if (r < 0) sys1(231, 0);
+        if (r > 0) {
+            if (ev[0] == 1) { // clique
+                int mx = (int)ev[1];
+                int my = (int)ev[2];
                 int px = BX + COLS * CELL + 14;
                 if (mx >= px && mx <= px + 114 && my >= BY + 282 && my <= BY + 308) {
                     reset_game();
@@ -275,8 +276,8 @@ void _start(void) {
                         dirty = 1;
                     }
                 }
-            } else if (kind == 2) { // teclado
-                char ch = (char)(ev & 0xFF);
+            } else if (ev[0] == 3) { // teclado
+                char ch = (char)(ev[1] & 0xFF);
                 if (ch == 'r' || ch == 'R') { reset_game(); dirty = 1; }
                 else if (!game_over) {
                     if (ch == 'a' || ch == 'A') { if (fits(cur_type, cur_rot, cur_x - 1, cur_y)) cur_x--; dirty = 1; }
@@ -288,8 +289,6 @@ void _start(void) {
                         dirty = 1;
                     }
                 }
-            } else if (kind == 3) {
-                sys1(231, 0);
             }
         }
         tick++;

@@ -576,6 +576,11 @@ impl Desktop {
             ("Campo Minado Windows", "MINAS.EXE"),
             ("Instalador UEFI (Setup)", "SETUP.ELF"),
             ("Painel de Controle", "@CONTROLPANEL"),
+            ("Yasmin Code (IDE)", "@CODE"),
+            ("Relogio e Cronometro", "@CLOCK"),
+            ("Ferramenta de Captura (BMP)", "@CAPTURE"),
+            ("Yasmin Starfighter (Space)", "SPACE.ELF"),
+            ("Servidor Telnet Remoto", "TELNETD.ELF"),
             ("Yasmin Update (GitHub)", "@UPDATER"),
             ("Personalizar Wallpaper", "@PERSONALIZE"),
             ("Prompt de Comando", "@CONSOLE"),
@@ -635,6 +640,9 @@ impl Desktop {
         match target {
             "@ASSISTANT" => { self.open_or_focus(WindowId::Assistant, sh); ClickAction::None }
             "@FIREWALL" => { self.open_or_focus(WindowId::Firewall, sh); ClickAction::None }
+            "@CODE" => { self.open_or_focus(WindowId::CodeEditor, sh); ClickAction::None }
+            "@CLOCK" => { self.open_or_focus(WindowId::ClockApp, sh); ClickAction::None }
+            "@CAPTURE" => { self.capture_screenshot_bmp(sh); ClickAction::None }
             "@WORDPAD" => { self.open_or_focus(WindowId::WordPad, sh); ClickAction::None }
             "@CALC" => { self.open_or_focus(WindowId::CalcSheet, sh); ClickAction::None }
             "@DISKMGR" => { self.open_or_focus(WindowId::DiskManager, sh); ClickAction::None }

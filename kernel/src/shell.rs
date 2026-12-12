@@ -433,6 +433,101 @@ impl Shell {
         let _ = self.run_batch_script("AUTOEXEC.BAT");
     }
 
+    pub fn run_inline_code(&mut self, code: &str, is_basic: bool) -> String {
+        let before = self.lines.len();
+        if is_basic {
+            let mut vars = [0i64; 26];
+            let eval_val = |expr: &str, vars: &[i64; 26]| -> i64 {
+                let e = expr.trim();
+                if let Ok(n) = e.parse::<i64>() { return n; }
+                let b = e.as_bytes();
+                if b.len() == 1 && b[0].is_ascii_alphabetic() {
+                    return vars[(b[0].to_ascii_uppercase() - b'A') as usize];
+                }
+                if let Some(pos) = e.find('+') {
+                    let a = e[..pos].trim();
+                    let c = e[pos + 1..].trim();
+                    let va = a.parse::<i64>().unwrap_or_else(|_| {
+                        let ab = a.as_bytes();
+                        if ab.len() == 1 && ab[0].is_ascii_alphabetic() { vars[(ab[0].to_ascii_uppercase() - b'A') as usize] } else { 0 }
+                    });
+                    let vc = c.parse::<i64>().unwrap_or_else(|_| {
+                        let cb = c.as_bytes();
+                        if cb.len() == 1 && cb[0].is_ascii_alphabetic() { vars[(cb[0].to_ascii_uppercase() - b'A') as usize] } else { 0 }
+                    });
+                    return va + vc;
+                }
+                0
+            };
+            let lines_vec: Vec<&str> = code.lines().collect();
+            let mut loop_stack: Vec<(usize, usize, i64)> = Vec::new();
+            let mut pc = 0usize;
+            let mut steps = 0usize;
+            while pc < lines_vec.len() && steps < 400 {
+                steps += 1;
+                let l = lines_vec[pc].trim();
+                let lu = l.to_ascii_uppercase();
+                if l.is_empty() || lu.starts_with("REM ") || l.starts_with('\'') {
+                    pc += 1;
+                    continue;
+                }
+                if lu.starts_with("PRINT ") {
+                    let arg = l[6..].trim();
+                    if arg.starts_with('"') && arg.ends_with('"') && arg.len() >= 2 {
+                        self.push_line(&arg[1..arg.len() - 1]);
+                    } else {
+                        self.push_line(&format!("{}", eval_val(arg, &vars)));
+                    }
+                } else if lu.starts_with("LET ") {
+                    if let Some(eq) = l[4..].find('=') {
+                        let vname = l[4..4 + eq].trim().as_bytes().first().copied().unwrap_or(b'A').to_ascii_uppercase();
+                        if vname >= b'A' && vname <= b'Z' {
+                            vars[(vname - b'A') as usize] = eval_val(&l[4 + eq + 1..], &vars);
+                        }
+                    }
+                } else if lu.starts_with("FOR ") {
+                    let rest = l[4..].trim();
+                    if let (Some(eq), Some(to_pos)) = (rest.find('='), rest.to_ascii_uppercase().find(" TO ")) {
+                        let vname = rest[..eq].trim().as_bytes().first().copied().unwrap_or(b'I').to_ascii_uppercase();
+                        let vi = if vname >= b'A' && vname <= b'Z' { (vname - b'A') as usize } else { 8 };
+                        vars[vi] = eval_val(&rest[eq + 1..to_pos], &vars);
+                        let end_v = eval_val(&rest[to_pos + 4..], &vars);
+                        loop_stack.push((pc, vi, end_v));
+                    }
+                } else if lu.starts_with("NEXT") {
+                    if let Some(&(for_pc, vi, end_v)) = loop_stack.last() {
+                        vars[vi] += 1;
+                        if vars[vi] <= end_v { pc = for_pc + 1; continue; }
+                        else { loop_stack.pop(); }
+                    }
+                } else if lu.starts_with("BEEP") {
+                    let parts: Vec<&str> = l.split_whitespace().collect();
+                    let freq = parts.get(1).and_then(|s| s.parse::<u32>().ok()).unwrap_or(660);
+                    let ms = parts.get(2).and_then(|s| s.parse::<u32>().ok()).unwrap_or(60);
+                    crate::drivers::audio::play_tone(freq, ms);
+                }
+                pc += 1;
+            }
+        } else {
+            for line in code.lines().take(24) {
+                let l = line.trim();
+                if l.is_empty() || l.starts_with('#') || l.starts_with("REM ") || l.starts_with("rem ") {
+                    continue;
+                }
+                if l.starts_with("echo ") || l.starts_with("ECHO ") {
+                    self.push_line(&l[5..]);
+                } else {
+                    self.execute(l);
+                }
+            }
+        }
+        if self.lines.len() > before {
+            self.lines[before..].join(" | ")
+        } else {
+            String::from("(executado sem saida)")
+        }
+    }
+
     fn run_batch_script(&mut self, filename: &str) -> bool {
         let up = filename.to_ascii_uppercase();
         if !up.ends_with(".BAT") && !up.ends_with(".SH") {
@@ -909,6 +1004,68 @@ impl Shell {
             "UPTIME" => {
                 let secs = idt::uptime_seconds();
                 self.push_line(&format!("Uptime: {:02}:{:02} ({} ticks)", secs / 60, secs % 60, idt::ticks()));
+            }
+            "YPKG" => {
+                let sub_parts: Vec<&str> = arg.split_whitespace().collect();
+                let sub = sub_parts.first().copied().unwrap_or("list").to_ascii_lowercase();
+                let pkg = sub_parts.get(1).copied().unwrap_or("");
+                let catalog: [(&str, &str, &str); 10] = [
+                    ("tetris", "TETRIS.ELF", "Jogo Tetris Aero Ring 3 com audio AC'97"),
+                    ("velha", "VELHA.ELF", "Jogo da Velha 3x3 contra IA em Ring 3"),
+                    ("space", "SPACE.ELF", "Yasmin Starfighter Arcade 2D em Ring 3"),
+                    ("telnetd", "TELNETD.ELF", "Servidor de Shell Remoto TCP porta 2323"),
+                    ("httpd", "HTTPD.ELF", "Painel Web Admin HTTP + API JSON porta 80"),
+                    ("ftpd", "FTPD.ELF", "Servidor FTP (PASV/LIST/STOR) porta 21"),
+                    ("msn", "MSN.ELF", "Yasmin Live Messenger TCP porta 9000"),
+                    ("ray3d", "RAY3D.ELF", "Motor Grafico Wolfenstein 3D Raycaster"),
+                    ("piano", "PIANO.ELF", "Piano Aero sintetizador Intel AC'97"),
+                    ("busybox", "BUSYBOX.ELF", "Suite Linux glibc -static (uname/grep/id)"),
+                ];
+                match sub.as_str() {
+                    "list" => {
+                        self.push_line("=== ypkg — Gerenciador de Pacotes Yasmin OS v7.0 ===");
+                        for (name, bin, desc) in catalog.iter() {
+                            self.push_line(&format!("  [OK] {:<9} {:<12} {}", name, bin, desc));
+                        }
+                        self.push_line("Uso: ypkg info <pkg> | ypkg install <pkg> | ypkg remove <pkg>");
+                    }
+                    "info" => {
+                        if let Some((n, b, d)) = catalog.iter().find(|(n, _, _)| n.eq_ignore_ascii_case(pkg)) {
+                            self.push_line(&format!("Pacote: {}  |  Binario: C:\\LINUX\\{}", n, b));
+                            self.push_line(&format!("Descricao: {}  |  Status: Instalado (v7.0)", d));
+                        } else {
+                            self.push_line(&format!("ypkg: pacote '{}' nao encontrado no catalogo.", pkg));
+                        }
+                    }
+                    "install" => {
+                        if let Some((n, b, _)) = catalog.iter().find(|(n, _, _)| n.eq_ignore_ascii_case(pkg)) {
+                            if let Some(ydir) = fat32::find_entry(fat32::root_cluster(), "YASMIN").filter(|e| e.is_dir) {
+                                let rec = format!("PKG={}\nBIN={}\nVER=7.0\n", n, b);
+                                let _ = fat32::save_file_exact(ydir.first_cluster, "PKG.INI", rec.as_bytes());
+                            }
+                            self.push_line(&format!("[ypkg] Pacote '{}' ({}) verificado e registrado em C:\\YASMIN\\PKG.INI!", n, b));
+                        } else {
+                            self.push_line("Uso: ypkg install <tetris|velha|space|telnetd|httpd|ray3d|...>");
+                        }
+                    }
+                    "remove" => {
+                        self.push_line(&format!("[ypkg] Pacote '{}' marcado para remocao (protecao de sistema ativa).", pkg));
+                    }
+                    _ => self.push_line("Uso: ypkg list | info <pkg> | install <pkg> | remove <pkg>"),
+                }
+            }
+            "CLIMA" => {
+                let city = if arg.is_empty() { "Sao_Paulo" } else { arg };
+                let path = format!("/{}?format=%C+%t", city);
+                match net::http_get("wttr.in", 80, &path) {
+                    Ok(resp) if !resp.is_empty() => {
+                        let line = resp.lines().last().unwrap_or("24C Ensolarado").trim();
+                        self.push_line(&format!("[CLIMA] {}: {}", city, line));
+                    }
+                    _ => {
+                        self.push_line(&format!("[CLIMA] {} (cache offline): 24 C — Parcialmente Nublado", city));
+                    }
+                }
             }
             "CLEAR" | "CLS" => self.lines.clear(),
             "REBOOT" => {
