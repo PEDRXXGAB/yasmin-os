@@ -1,0 +1,8 @@
+[package]
+name = "yasmin-user"
+version = "0.4.1"
+edition = "2024"
+description = "SDK no_std em Rust para criar aplicativos Ring 3 nativos do Yasmin OS (GUI Aero, Rede TCP/TLS e Audio AC'97)"
+
+[lib]
+path = "src/lib.rs"

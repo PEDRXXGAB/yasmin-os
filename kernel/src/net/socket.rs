@@ -93,6 +93,17 @@ pub fn connect_reserved(sock_id: i32, ip: [u8; 4], port: u16) -> Result<(), &'st
     Ok(())
 }
 
+pub fn accept(local_port: u16, timeout_ms: u64) -> Result<i32, &'static str> {
+    let ticks = (timeout_ms / 10).max(1);
+    let tcp = TcpStream::accept(local_port, ticks)?;
+    let mut table = SOCKETS.lock();
+    let Some(idx) = table.iter().position(|s| matches!(s, SocketSlot::Empty)) else {
+        return Err("LIMITE DE SOCKETS ATINGIDO");
+    };
+    table[idx] = SocketSlot::Tcp(tcp);
+    Ok((idx + 10) as i32)
+}
+
 pub fn connect(ip: [u8; 4], port: u16, use_tls: bool, server_name: Option<&str>) -> Result<i32, &'static str> {
     let tcp = TcpStream::connect(ip, port)?;
 

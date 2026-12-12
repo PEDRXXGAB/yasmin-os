@@ -988,6 +988,12 @@ pub fn handle_syscall(regs: &SyscallRegs) -> i64 {
             crate::drivers::audio::play_tone(freq, ms);
             0
         }
+        517 => {
+            // yasmin_tcp_accept(local_port, timeout_ms) -> sock_id ou -1
+            let port = regs.rdi as u16;
+            let tmo = regs.rsi.clamp(10, 2000);
+            net::socket::accept(port, tmo).map_or(-1, |id| id as i64)
+        }
         520 => {
             // yasmin_install_system(out_buf_ptr, max_len) -> 0 se OK
             let max_len = (regs.rsi as usize).min(4096);

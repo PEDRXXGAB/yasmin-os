@@ -16,6 +16,7 @@ gcc $CFLAGS_ELF apps_linux/browser.c -o apps_linux/browser.elf
 gcc $CFLAGS_ELF apps_linux/installer.c -o apps_linux/setup.elf
 gcc $CFLAGS_ELF apps_linux/snake.c   -o apps_linux/snake.elf
 gcc $CFLAGS_ELF apps_linux/httpd.c   -o apps_linux/httpd.elf
+gcc $CFLAGS_ELF apps_linux/ftpd.c    -o apps_linux/ftpd.elf
 gcc $CFLAGS_ELF apps_linux/chip8.c   -o apps_linux/chip8.elf
 gcc $CFLAGS_ELF apps_linux/piano.c   -o apps_linux/piano.elf
 gcc -O2 -static apps_linux/linuxreal.c -o apps_linux/linuxreal.elf
@@ -102,6 +103,7 @@ mcopy -o -i "$PART_IMG" apps_linux/browser.elf  ::/LINUX/BROWSER.ELF
 mcopy -o -i "$PART_IMG" apps_linux/setup.elf    ::/LINUX/SETUP.ELF
 mcopy -o -i "$PART_IMG" apps_linux/snake.elf    ::/LINUX/SNAKE.ELF
 mcopy -o -i "$PART_IMG" apps_linux/httpd.elf    ::/LINUX/HTTPD.ELF
+mcopy -o -i "$PART_IMG" apps_linux/ftpd.elf     ::/LINUX/FTPD.ELF
 mcopy -o -i "$PART_IMG" apps_linux/chip8.elf    ::/LINUX/CHIP8.ELF
 mcopy -o -i "$PART_IMG" apps_linux/piano.elf    ::/LINUX/PIANO.ELF
 mcopy -o -i "$PART_IMG" apps_linux/linuxreal.elf ::/LINUX/LINUXRL.ELF
@@ -166,12 +168,13 @@ fi
 echo "=== [4/4] Iniciando Yasmin OS v1.1 no QEMU (UEFI + SATA GPT + VFS + Relogio Local RTC) ==="
 SATA_ARGS="-drive id=disk_c,file=disk_c.img,if=none,format=raw -device ide-hd,drive=disk_c,bus=ide.0"
 
+NET_ARGS="-netdev user,id=net0,hostfwd=tcp::8080-:80,hostfwd=tcp::2121-:21 -device e1000e,netdev=net0 -device AC97"
 if [ -f "/usr/share/OVMF/OVMF_CODE_4M.fd" ] && [ -f "/usr/share/OVMF/OVMF_VARS_4M.fd" ]; then
     [ -f target/OVMF_VARS_4M.fd ] || cp /usr/share/OVMF/OVMF_VARS_4M.fd target/OVMF_VARS_4M.fd
     qemu-system-x86_64 -M q35 -smp 4 -m 512M -rtc base=localtime \
         -drive if=pflash,unit=0,format=raw,readonly=on,file=/usr/share/OVMF/OVMF_CODE_4M.fd \
         -drive if=pflash,unit=1,format=raw,file=target/OVMF_VARS_4M.fd \
-        -cdrom yasmin-os.iso $SATA_ARGS -serial stdio -no-reboot -no-shutdown
+        -cdrom yasmin-os.iso $SATA_ARGS $NET_ARGS -serial stdio -no-reboot -no-shutdown
 else
-    qemu-system-x86_64 -M q35 -smp 4 -m 512M -rtc base=localtime -cdrom yasmin-os.iso $SATA_ARGS -serial stdio -no-reboot -no-shutdown
+    qemu-system-x86_64 -M q35 -smp 4 -m 512M -rtc base=localtime -cdrom yasmin-os.iso $SATA_ARGS $NET_ARGS -serial stdio -no-reboot -no-shutdown
 fi

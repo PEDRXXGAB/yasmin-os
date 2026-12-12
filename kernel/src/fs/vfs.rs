@@ -62,6 +62,22 @@ pub struct PipeState {
     pub writers: usize,
 }
 
+const RAMDISK_CLUSTER: u32 = 0xFFFF_FFFE;
+static RAMFS: Mutex<Vec<(String, Vec<u8>)>> = Mutex::new(Vec::new());
+
+fn ramfs_save(name: &str, data: &[u8]) {
+    let mut fs = RAMFS.lock();
+    if let Some(e) = fs.iter_mut().find(|(n, _)| n.eq_ignore_ascii_case(name)) {
+        e.1 = data.to_vec();
+    } else if fs.len() < 64 {
+        fs.push((String::from(name), data.to_vec()));
+    }
+}
+
+pub fn ramfs_list() -> Vec<(String, usize)> {
+    RAMFS.lock().iter().map(|(n, d)| (n.clone(), d.len())).collect()
+}
+
 pub enum OpenFileKind {
     ConsoleIn,
     ConsoleOut,
@@ -101,7 +117,11 @@ impl OpenFile {
         } = self.kind
         {
             if dirty && writable {
-                fat32::save_file_exact(dir_cluster, filename, data).map_err(|_| ENOSPC)?;
+                if dir_cluster == RAMDISK_CLUSTER {
+                    ramfs_save(filename, data);
+                } else {
+                    fat32::save_file_exact(dir_cluster, filename, data).map_err(|_| ENOSPC)?;
+                }
             }
         }
         if let OpenFileKind::Regular { ref mut dirty, .. } = self.kind {
@@ -123,7 +143,11 @@ impl Drop for OpenFile {
                 ..
             } => {
                 if *dirty && *writable {
-                    let _ = fat32::save_file_exact(*dir_cluster, filename, data);
+                    if *dir_cluster == RAMDISK_CLUSTER {
+                        ramfs_save(filename, data);
+                    } else {
+                        let _ = fat32::save_file_exact(*dir_cluster, filename, data);
+                    }
                     *dirty = false;
                 }
             }
@@ -315,6 +339,16 @@ pub fn stat(cwd: &str, raw_path: &str) -> Result<VfsStat, i64> {
             ino: 9997,
         });
     }
+    if comps.len() == 1 && comps[0] == "RAM" {
+        return Ok(VfsStat { is_dir: true, is_dev: false, size: 4096, ino: 9995 });
+    }
+    if comps.len() == 2 && comps[0] == "RAM" {
+        let fs = RAMFS.lock();
+        if let Some((_, d)) = fs.iter().find(|(n, _)| n.eq_ignore_ascii_case(&comps[1])) {
+            return Ok(VfsStat { is_dir: false, is_dev: false, size: d.len() as u64, ino: 9996 });
+        }
+        return Err(ENOENT);
+    }
     if comps.len() == 1 && comps[0] == "DEV" {
         return Ok(VfsStat {
             is_dir: true,
@@ -455,6 +489,60 @@ pub fn open(cwd: &str, raw_path: &str, flags: u32) -> Result<FileHandle, i64> {
                 writable: false,
                 append: false,
                 dirty: false,
+            },
+        })));
+    }
+
+    if comps.len() == 1 && comps[0] == "RAM" {
+        let fs = RAMFS.lock();
+        let entries: Vec<DirEntry> = fs
+            .iter()
+            .enumerate()
+            .map(|(i, (n, d))| DirEntry {
+                name: n.clone(),
+                is_dir: false,
+                size: d.len() as u32,
+                first_cluster: 9500 + i as u32,
+            })
+            .collect();
+        return Ok(Arc::new(Mutex::new(OpenFile {
+            kind: OpenFileKind::Directory { entries, pos: 0 },
+        })));
+    }
+    if comps.len() == 2 && comps[0] == "RAM" {
+        let acc = flags & O_ACCMODE;
+        let readable = acc == O_RDONLY || acc == O_RDWR;
+        let writable = acc == O_WRONLY || acc == O_RDWR;
+        let append = (flags & O_APPEND) != 0;
+        let existing = RAMFS
+            .lock()
+            .iter()
+            .find(|(n, _)| n.eq_ignore_ascii_case(&comps[1]))
+            .map(|(_, d)| d.clone());
+        let data = match existing {
+            Some(d) => {
+                if (flags & O_TRUNC) != 0 && writable { Vec::new() } else { d }
+            }
+            None => {
+                if (flags & O_CREAT) != 0 && writable {
+                    ramfs_save(&comps[1], &[]);
+                    Vec::new()
+                } else {
+                    return Err(ENOENT);
+                }
+            }
+        };
+        let pos = if append { data.len() } else { 0 };
+        return Ok(Arc::new(Mutex::new(OpenFile {
+            kind: OpenFileKind::Regular {
+                dir_cluster: RAMDISK_CLUSTER,
+                filename: comps[1].clone(),
+                data,
+                pos,
+                readable,
+                writable,
+                append,
+                dirty: writable && (flags & (O_CREAT | O_TRUNC)) != 0,
             },
         })));
     }

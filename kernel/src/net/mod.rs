@@ -849,6 +849,52 @@ impl ErrorType for TcpStream {
 }
 
 impl TcpStream {
+    /// Escuta uma porta TCP local ate receber um SYN (servidor HTTP/FTP Ring 3!)
+    pub fn accept(local_port: u16, timeout_ticks: u64) -> Result<Self, &'static str> {
+        let mut guard = NET.lock();
+        let net = guard.as_mut().ok_or("REDE INDISPONIVEL")?;
+        if net.ip == [0; 4] {
+            return Err("SEM IP CONFIGURADO");
+        }
+        let deadline = idt::ticks() + timeout_ticks.max(1);
+        while idt::ticks() < deadline {
+            while let Some(frame) = net.poll_rx_once() {
+                if frame.len() < 14 + 20 + 20 || be16(&frame, 12) != ETH_TYPE_IPV4 { continue; }
+                let ip = &frame[14..];
+                let ihl = ((ip[0] & 0x0F) as usize) * 4;
+                if ip.len() < ihl + 20 || ip[9] != IP_PROTO_TCP { continue; }
+                let tcp = &ip[ihl..];
+                if be16(tcp, 2) != local_port { continue; }
+                let flags = tcp[13];
+                if (flags & 0x02) != 0 && (flags & 0x10) == 0 {
+                    // SYN recebido!
+                    let mut peer_mac = [0u8; 6];
+                    peer_mac.copy_from_slice(&frame[6..12]);
+                    let mut peer_ip = [0u8; 4];
+                    peer_ip.copy_from_slice(&ip[12..16]);
+                    let peer_port = be16(tcp, 0);
+                    let peer_seq = be32(tcp, 4).wrapping_add(1);
+                    let mut my_seq = 0x5152_0000u32 ^ (idt::ticks() as u32);
+                    let syn_ack = build_tcp_segment(net.ip, peer_ip, local_port, peer_port, my_seq, peer_seq, 0x12, &[]);
+                    net.build_ipv4(peer_mac, peer_ip, IP_PROTO_TCP, &syn_ack)?;
+                    my_seq = my_seq.wrapping_add(1);
+                    return Ok(Self {
+                        dst_ip: peer_ip,
+                        dst_mac: peer_mac,
+                        src_port: local_port,
+                        dst_port: peer_port,
+                        my_seq,
+                        peer_seq,
+                        rx_buf: VecDeque::new(),
+                        closed: false,
+                    });
+                }
+            }
+            wait_ticks(1);
+        }
+        Err("TIMEOUT ACCEPT")
+    }
+
     pub fn connect(dst_ip: [u8; 4], dst_port: u16) -> Result<Self, &'static str> {
         let mut guard = NET.lock();
         let net = guard.as_mut().ok_or("REDE INDISPONIVEL")?;

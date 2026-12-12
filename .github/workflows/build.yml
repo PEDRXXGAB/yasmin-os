@@ -17,7 +17,7 @@ jobs:
       - name: Install Build Dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y build-essential nasm xorriso mtools gdisk python3-pil fonts-liberation gcc-mingw-w64-x86-64
+          sudo apt-get install -y build-essential nasm xorriso mtools gdisk python3-pil fonts-liberation gcc-mingw-w64-x86-64 qemu-system-x86 ovmf
 
       - name: Install Rust Nightly + rust-src
         uses: dtolnay/rust-toolchain@nightly
@@ -30,9 +30,13 @@ jobs:
           git clone https://github.com/limine-bootloader/limine.git --branch=v10.x-binary --depth=1 limine
           make -C limine
 
-      - name: Build Yasmin OS v3.2 (Kernel + Apps Ring 3 + ISO)
+      - name: Build Yasmin OS v4.1 (Kernel + Apps Ring 3 + ISO)
         run: |
           YASMIN_BUILD_ONLY=1 bash ./scripts/run.sh
+
+      - name: Run Automated QEMU Integration Tests
+        run: |
+          python3 ./scripts/test_ci.py
 
       - name: Upload yasmin-os.iso Artifact
         uses: actions/upload-artifact@v4
