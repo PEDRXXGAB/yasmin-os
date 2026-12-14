@@ -13,23 +13,289 @@ use crate::gui::clipboard;
 use crate::shell::Shell;
 
 impl Desktop {
+    pub fn show_history(&mut self, sh: &Shell) {
+        use super::overlay::{ContextAction, ContextItem};
+        let items: Vec<_> = clipboard::history()
+            .iter()
+            .enumerate()
+            .map(|(i, text)| ContextItem {
+                label: text
+                    .chars()
+                    .map(|c| if c.is_control() { ' ' } else { c })
+                    .take(32)
+                    .collect(),
+                action: ContextAction::PasteHistory(i),
+            })
+            .collect();
+        if items.is_empty() {
+            self.show_toast("Clipboard", "Historico vazio");
+            self.redraw_all(sh);
+        } else {
+            self.open_context_menu(self.width / 2, self.height / 3, items, sh);
+        }
+    }
+    fn draft_dir(&self) -> Result<u32, &'static str> {
+        let user: String = self.user_name.chars().take(8).collect();
+        fat32::directory(&format!("C:/USERS/{}", user))
+    }
+    pub(super) fn has_draft(&self) -> bool {
+        self.draft_dir()
+            .ok()
+            .and_then(|dir| fat32::find_entry(dir, "CODE.DRF"))
+            .is_some()
+    }
+    pub fn flush_draft(&mut self) {
+        if !self.draft_dirty {
+            return;
+        }
+        let data = format!("{}\n{}", self.code_filename, self.code_text);
+        if self
+            .draft_dir()
+            .and_then(|dir| fat32::save_file_exact(dir, "CODE.DRF", data.as_bytes()))
+            .is_ok()
+        {
+            self.draft_dirty = false;
+        }
+    }
+    pub(super) fn clear_draft(&mut self) {
+        if let Ok(dir) = self.draft_dir() {
+            let _ = fat32::remove(dir, "CODE.DRF", false);
+        }
+        self.draft_dirty = false;
+    }
+    pub(super) fn offer_draft(&mut self, sh: &Shell) -> bool {
+        use super::overlay::{ContextAction, ContextItem};
+        if !self.has_draft() {
+            return false;
+        }
+        self.open_context_menu(
+            self.width / 2,
+            self.height / 3,
+            alloc::vec![
+                ContextItem {
+                    label: "Recuperar rascunho".into(),
+                    action: ContextAction::RecoverDraft
+                },
+                ContextItem {
+                    label: "Descartar rascunho".into(),
+                    action: ContextAction::DiscardDraft
+                },
+            ],
+            sh,
+        );
+        true
+    }
+    pub(super) fn recover_code(&mut self, sh: &Shell) {
+        if let Ok(dir) = self.draft_dir() {
+            if let Some(entry) = fat32::find_entry(dir, "CODE.DRF") {
+                if let Ok(data) = fat32::read_complete(&entry, 4096) {
+                    if let Some((path, code)) = core::str::from_utf8(&data)
+                        .ok()
+                        .and_then(|s| s.split_once('\n'))
+                    {
+                        self.code_filename = path.into();
+                        self.code_text = code.into();
+                        self.code_output = "Rascunho recuperado".into();
+                    }
+                }
+            }
+        }
+        self.redraw_all(sh);
+    }
+    pub(super) fn open_document(
+        &mut self,
+        path: &str,
+        entry: &fat32::DirEntry,
+        sh: &Shell,
+    ) -> ClickAction {
+        let ext = entry
+            .name
+            .rsplit('.')
+            .next()
+            .unwrap_or("")
+            .to_ascii_uppercase();
+        let limit = match ext.as_str() {
+            "BAS" | "BAT" => 2048,
+            "CSV" => 8192,
+            _ => 8 * 1024 * 1024,
+        };
+        let bytes = match fat32::read_complete(entry, limit) {
+            Ok(data) => data,
+            Err(e) => {
+                self.show_toast("Abrir arquivo", e);
+                self.redraw_all(sh);
+                return ClickAction::None;
+            }
+        };
+        match ext.as_str() {
+            "BAS" | "BAT" => {
+                self.flush_draft();
+                if (self.draft_dirty || self.has_draft()) && self.draft_checked {
+                    self.show_toast("Yasmin Code", "Salve o programa aberto primeiro");
+                    self.redraw_all(sh);
+                } else if let Ok(code) = core::str::from_utf8(&bytes) {
+                    self.code_filename = path.into();
+                    self.code_text = code.into();
+                    self.code_output.clear();
+                    self.open_or_focus(WindowId::CodeEditor, sh);
+                }
+            }
+            "CSV" => {
+                if let Ok(txt) = core::str::from_utf8(&bytes) {
+                    self.calc_path = String::from(path);
+                    self.calc_cells.iter_mut().for_each(String::clear);
+                    for (row, line) in txt.lines().take(super::v4::CALC_ROWS).enumerate() {
+                        for (col, val) in line.split(',').take(super::v4::CALC_COLS).enumerate() {
+                            self.calc_cells[row * super::v4::CALC_COLS + col] = val.trim().into();
+                        }
+                    }
+                    self.open_or_focus(WindowId::CalcSheet, sh);
+                }
+            }
+            "BMP" | "PNG" | "JPG" | "JPEG" | "QOI" | "PPM" => {
+                self.open_photo_viewer(&entry.name, &bytes, sh)
+            }
+            "WAV" => self.play_audio_file(&entry.name, &bytes, sh),
+            "ELF" | "EXE" => {
+                return ClickAction::RunApp {
+                    name: entry.name.clone(),
+                    bytes,
+                    is_windows: ext == "EXE",
+                };
+            }
+            _ => {
+                self.notepad.load_file(path, &bytes);
+                self.open_or_focus(WindowId::Notepad, sh);
+            }
+        }
+        ClickAction::None
+    }
+    pub(super) fn save_code(&mut self, path: &str) -> Result<(), &'static str> {
+        let upper = path.to_ascii_uppercase();
+        if !upper.starts_with("C:/") && !upper.starts_with("C:\\") {
+            return Err("Informe o caminho em C:");
+        }
+        if !upper.ends_with(".BAS") && !upper.ends_with(".BAT") {
+            return Err("Use .BAS ou .BAT");
+        }
+        let (dir, name) = fat32::file_location(path)?;
+        fat32::save_file_exact(dir, name, self.code_text.as_bytes())?;
+        self.code_filename = path.into();
+        self.code_output = format!("Salvo em {}", path);
+        self.clear_draft();
+        Ok(())
+    }
+
     // ---- #2 FERRAMENTA DE CAPTURA DE TELA REAL (.BMP 24-BIT -> C:\YASMIN\CAPTURA.BMP) ----
 
+    pub fn start_snip(&mut self, sh: &Shell) {
+        self.snipping = true;
+        self.snip_anchor = None;
+        self.menu_open = false;
+        self.redraw_all(sh);
+    }
+    pub fn cancel_snip(&mut self, sh: &Shell) -> bool {
+        if !self.snipping {
+            return false;
+        }
+        self.snipping = false;
+        self.snip_anchor = None;
+        self.redraw_all(sh);
+        true
+    }
+    pub(super) fn draw_snip(&mut self) {
+        if !self.snipping {
+            return;
+        }
+        if let Some((ax, ay)) = self.snip_anchor {
+            let (ex, ey) = self.snip_end;
+            let (x, y) = (ax.min(ex), ay.min(ey));
+            let (w, h) = (ax.abs_diff(ex) + 1, ay.abs_diff(ey) + 1);
+            for (x, y, w, h) in [
+                (x, y, w, 1),
+                (x, y + h - 1, w, 1),
+                (x, y, 1, h),
+                (x + w - 1, y, 1, h),
+            ] {
+                self.fill_rect(x, y, w, h, (255, 148, 0));
+            }
+        } else {
+            self.draw_text_bold(
+                18,
+                18,
+                "Arraste para capturar | Esc cancela",
+                14,
+                (255, 255, 255),
+                360,
+            );
+        }
+    }
+    pub fn snip_mouse(&mut self, ms: &crate::drivers::mouse::MouseSnapshot, sh: &Shell) -> bool {
+        if !self.snipping {
+            return false;
+        }
+        if ms.right_pressed {
+            return self.cancel_snip(sh);
+        }
+        let (x, y) = (ms.x.min(self.width - 1), ms.y.min(self.height - 1));
+        if ms.left_pressed {
+            self.snip_anchor = Some((x, y));
+        }
+        self.snip_end = (x, y);
+        if ms.left_released {
+            let anchor = self.snip_anchor;
+            self.cancel_snip(sh);
+            if let Some((ax, ay)) = anchor {
+                self.capture_region(
+                    sh,
+                    ax.min(x),
+                    ay.min(y),
+                    ax.abs_diff(x) + 1,
+                    ay.abs_diff(y) + 1,
+                    1,
+                );
+            }
+        } else if ms.moved || ms.left_pressed {
+            self.redraw_all(sh);
+        }
+        true
+    }
     pub fn capture_screenshot_bmp(&mut self, sh: &Shell) {
+        self.capture_region(
+            sh,
+            0,
+            0,
+            (self.width / 2).max(1),
+            (self.height / 2).max(1),
+            2,
+        );
+    }
+    fn capture_region(
+        &mut self,
+        sh: &Shell,
+        left: usize,
+        top: usize,
+        dst_w: usize,
+        dst_h: usize,
+        step: usize,
+    ) {
         if !fat32::is_mounted() {
             self.notif_history.push((String::from("Captura de Tela"), String::from("Disco C:\\ nao montado para salvar CAPTURA.BMP.")));
             self.redraw_all(sh);
             return;
         }
-        let dst_w = (self.width / 2).max(1);
-        let dst_h = (self.height / 2).max(1);
         let row_bytes = dst_w * 3;
         let pad = (4 - (row_bytes % 4)) % 4;
         let stride = row_bytes + pad;
         let img_size = stride * dst_h;
         let file_size = 54 + img_size;
 
-        let mut bmp = Vec::with_capacity(file_size);
+        let mut bmp = Vec::new();
+        if bmp.try_reserve_exact(file_size).is_err() {
+            self.show_toast("Captura", "Memoria insuficiente");
+            self.redraw_all(sh);
+            return;
+        }
         // Header BITMAPFILEHEADER (14 bytes)
         bmp.extend_from_slice(b"BM");
         bmp.extend_from_slice(&(file_size as u32).to_le_bytes());
@@ -50,10 +316,10 @@ impl Desktop {
 
         // Pixels bottom-up em BGR
         for y in (0..dst_h).rev() {
-            let sy = (y * 2).min(self.height - 1);
+            let sy = top + y * step;
             let row_off = sy * self.width;
             for x in 0..dst_w {
-                let sx = (x * 2).min(self.width - 1);
+                let sx = left + x * step;
                 let px = self.back_buf[row_off + sx];
                 let r = ((px >> 16) & 0xFF) as u8;
                 let g = ((px >> 8) & 0xFF) as u8;
@@ -67,18 +333,30 @@ impl Desktop {
             }
         }
 
-        let dir = fat32::find_entry(fat32::root_cluster(), "YASMIN")
-            .filter(|e| e.is_dir)
-            .map(|e| e.first_cluster)
-            .unwrap_or_else(fat32::root_cluster);
-        if fat32::save_file_exact(dir, "CAPTURA.BMP", &bmp).is_ok() {
-            audio::play_tone(1046, 55);
-            self.notif_history.push((
-                String::from("Ferramenta de Captura"),
-                format!("Salvo C:\\YASMIN\\CAPTURA.BMP ({}x{}, {} KB)!", dst_w, dst_h, bmp.len() / 1024),
-            ));
-        } else {
-            self.notif_history.push((String::from("Ferramenta de Captura"), String::from("Falha ao gravar CAPTURA.BMP no disco.")));
+        let result = (|| -> Result<String, &'static str> {
+            let dt = rtc::read_datetime();
+            let folder = format!("{:04}{:02}{:02}", dt.year, dt.month, dt.day);
+            let base = fat32::directory("C:/YASMIN")?;
+            if fat32::find_entry(base, &folder).is_none() {
+                fat32::create_dir(base, &folder)?;
+            }
+            let path = format!("C:/YASMIN/{}", folder);
+            let dir = fat32::directory(&path)?;
+            for i in 0..=255 {
+                let name = format!(
+                    "{:02}{:02}{:02}{:02X}.BMP",
+                    dt.hour, dt.minute, dt.second, i
+                );
+                if fat32::find_entry(dir, &name).is_none() {
+                    fat32::save_file_exact(dir, &name, &bmp)?;
+                    return Ok(format!("{}/{} ({}x{})", path, name, dst_w, dst_h));
+                }
+            }
+            Err("Limite de capturas neste segundo")
+        })();
+        match result {
+            Ok(msg) => self.show_toast("Captura salva", &msg),
+            Err(e) => self.show_toast("Captura", e),
         }
         self.redraw_all(sh);
     }
@@ -92,6 +370,20 @@ impl Desktop {
     pub fn handle_code_editor_key(&mut self, ev: KeyEvent, sh: &mut Shell) -> Option<ClickAction> {
         if !self.is_code_editor_active() { return None; }
         match ev {
+            KeyEvent::SaveAs => Some(self.handle_code_editor_click(114, 10, sh)),
+            KeyEvent::NewCode => {
+                self.flush_draft();
+                if self.draft_dirty || self.has_draft() {
+                    self.code_output = String::from("Salve o programa atual antes de criar outro.");
+                } else {
+                    self.code_filename = String::from("C:/YASMIN/NOVO.BAS");
+                    self.code_text.clear();
+                    self.code_output = String::from("Novo programa BASIC");
+                }
+                self.redraw_all(sh);
+                Some(ClickAction::None)
+            }
+            KeyEvent::RunCode => Some(self.handle_code_editor_click(12, 10, sh)),
             KeyEvent::Char(c) if c == '\x03' => {
                 // Ctrl+C -> copia todo o codigo para o Clipboard Global!
                 clipboard::set_text(&self.code_text);
@@ -103,28 +395,28 @@ impl Desktop {
                 // Ctrl+V -> cola do Clipboard Global!
                 let clip = clipboard::get_text();
                 if !clip.is_empty() && self.code_text.len() + clip.len() < 2048 {
-                    self.code_text.push_str(&clip);
+                    self.code_text.push_str(&clip); self.draft_dirty = true;
                     self.code_output = String::from("[Clipboard] Texto colado (Ctrl+V)!");
                     self.redraw_all(sh);
                 }
                 Some(ClickAction::None)
             }
             KeyEvent::Char(c) if !c.is_control() => {
-                if self.code_text.len() < 2048 {
-                    self.code_text.push(c);
+                if self.code_text.len() + c.len_utf8() <= 2048 {
+                    self.code_text.push(c); self.draft_dirty = true;
                     self.redraw_all(sh);
                 }
                 Some(ClickAction::None)
             }
             KeyEvent::Enter => {
                 if self.code_text.len() < 2048 {
-                    self.code_text.push('\n');
+                    self.code_text.push('\n'); self.draft_dirty = true;
                     self.redraw_all(sh);
                 }
                 Some(ClickAction::None)
             }
             KeyEvent::Backspace => {
-                self.code_text.pop();
+                self.code_text.pop(); self.draft_dirty = true;
                 self.redraw_all(sh);
                 Some(ClickAction::None)
             }
@@ -143,7 +435,7 @@ impl Desktop {
 
         // Botao Salvar
         self.fill_rect(bx + 112, by + 6, 74, 24, (46, 96, 158));
-        self.draw_text_bold(bx + 128, by + 11, "Salvar", 11, (255, 255, 255), 60);
+        self.draw_text_bold(bx + 116, by + 11, "Salvar como", 11, (255, 255, 255), 60);
 
         // Botao Copiar (Clipboard)
         self.fill_rect(bx + 194, by + 6, 74, 24, (74, 86, 108));
@@ -154,7 +446,7 @@ impl Desktop {
         self.draw_text_bold(bx + 292, by + 11, "Colar", 11, (238, 246, 255), 54);
 
         // Nome do arquivo a direita
-        let fname = self.code_filename.clone();
+        let fname=self.code_filename.clone();
         self.draw_text_aa(bx + 354, by + 11, &fname, 11, (164, 206, 244), bw.saturating_sub(364));
 
         // Area de codigo escura + gutter de numeracao de linhas
@@ -196,29 +488,24 @@ impl Desktop {
         self.draw_text_aa(bx + 10, oy + 24, &out_txt, 11, (112, 244, 158), bw.saturating_sub(20));
     }
 
-    pub(super) fn handle_code_editor_click(&mut self, lx: usize, ly: usize, sh: &mut Shell) -> ClickAction {
+    pub(super) fn handle_code_editor_click(
+        &mut self,
+        lx: usize,
+        ly: usize,
+        sh: &mut Shell,
+    ) -> ClickAction {
         if ly >= 6 && ly <= 30 {
             if lx >= 10 && lx <= 104 {
                 // Executar codigo no Shell!
                 let is_basic = self.code_filename.to_ascii_uppercase().ends_with(".BAS");
                 let code = self.code_text.clone();
                 let res = sh.run_inline_code(&code, is_basic);
+                crate::serial_println!("[Yasmin Code] {}", res);
                 self.code_output = res;
                 audio::play_tone(880, 45);
                 self.redraw_all(sh);
             } else if lx >= 112 && lx <= 186 {
-                // Salvar em C:\YASMIN\<code_filename>
-                if fat32::is_mounted() {
-                    let dir = fat32::find_entry(fat32::root_cluster(), "YASMIN")
-                        .filter(|e| e.is_dir)
-                        .map(|e| e.first_cluster)
-                        .unwrap_or_else(fat32::root_cluster);
-                    if fat32::save_file_exact(dir, &self.code_filename, self.code_text.as_bytes()).is_ok() {
-                        self.code_output = format!("Salvo em C:\\YASMIN\\{}!", self.code_filename);
-                    } else {
-                        self.code_output = String::from("Erro ao salvar no FAT32.");
-                    }
-                }
+                self.open_picker(WindowId::CodeEditor,true,sh);
                 self.redraw_all(sh);
             } else if lx >= 194 && lx <= 268 {
                 clipboard::set_text(&self.code_text);
@@ -227,7 +514,7 @@ impl Desktop {
             } else if lx >= 276 && lx <= 342 {
                 let clip = clipboard::get_text();
                 if !clip.is_empty() && self.code_text.len() + clip.len() < 2048 {
-                    self.code_text.push_str(&clip);
+                    self.code_text.push_str(&clip); self.draft_dirty = true;
                     self.code_output = String::from("Colado da Area de Transferencia!");
                 }
                 self.redraw_all(sh);

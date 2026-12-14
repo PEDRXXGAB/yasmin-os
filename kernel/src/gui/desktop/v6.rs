@@ -51,11 +51,11 @@ impl Desktop {
         let q = query.to_ascii_lowercase();
         let mut act = ClickAction::None;
         if q.contains("escuro") || q.contains("dark") || q.contains("obsidian") {
-            self.dark_theme = true;
+            self.dark_theme = true;self.save_theme_to_disk();
             self.notepad.dark_mode = true;
             self.assist_reply = String::from("Pronto! Modo Vista Obsidian Dark ativado em todo o sistema.");
         } else if q.contains("claro") || q.contains("light") {
-            self.dark_theme = false;
+            self.dark_theme = false;self.save_theme_to_disk();
             self.notepad.dark_mode = false;
             self.assist_reply = String::from("Pronto! Modo Vista Claro clássico restaurado.");
         } else if q.contains("planilha") || q.contains("calc") || q.contains("excel") {
@@ -102,6 +102,24 @@ impl Desktop {
             self.assist_reply = String::from("Capturando tela para C:\\YASMIN\\CAPTURA.BMP!");
             self.capture_screenshot_bmp(sh);
             return ClickAction::None;
+        } else if q.contains("wei") || q.contains("bench") || q.contains("nota") {
+            self.assist_reply = String::from("Executando Indice de Experiencia do Vista (WEI)!");
+            self.open_or_focus(WindowId::WeiBench, sh);
+            self.run_wei_benchmark(sh);
+        } else if q.contains("regedit") || q.contains("registro") {
+            self.assist_reply = String::from("Abrindo Yasmin RegEdit (C:\\WINDOWS\\REGISTRY.INI)!");
+            self.load_regedit_entries();
+            self.open_or_focus(WindowId::RegEdit, sh);
+        } else if q.contains("mail") || q.contains("email") {
+            self.assist_reply = String::from("Abrindo Yasmin Mail!");
+            self.open_or_focus(WindowId::MailApp, sh);
+        } else if q.contains("vault") || q.contains("cofre") || q.contains("senha") {
+            self.assist_reply = String::from("Abrindo Cofre SHA-256 (Yasmin Vault)!");
+            self.open_or_focus(WindowId::VaultApp, sh);
+        } else if q.contains("hex") || q.contains("binario") {
+            self.assist_reply = String::from("Abrindo HexView (Inspetor ELF64/PE32+)!");
+            self.load_hex_sample(0);
+            self.open_or_focus(WindowId::HexView, sh);
         } else if q.contains("3d") || q.contains("ray") {
             self.assist_reply = String::from("Iniciando Yasmin 3D Raycaster!");
             if let Some(a) = self.try_launch_system_app("RAY3D.ELF") { act = a; }

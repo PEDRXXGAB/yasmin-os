@@ -64,11 +64,19 @@ static void save_bmp(void) {
             bmp_buf[o++] = (uint8_t)((c >> 16) & 0xFF);
         }
     }
-    long fd = sys3(2, (long)"/yasmin/DESENHO.BMP", 0x241, 0644);
+    char path[256];
+    if (sys3(531, 2, (long)path, sizeof(path)) < 0) return;
+    long fd = sys3(2, (long)path, 0x241, 0644);
     if (fd >= 0) {
-        sys3(1, fd, (long)bmp_buf, fsz);
-        sys1(3, fd);
-        const char *ok = "Salvo em C:\\YASMIN\\DESENHO.BMP!";
+        uint32_t written = 0;
+        while (written < fsz) {
+            long n = sys3(1, fd, (long)(bmp_buf + written), fsz - written);
+            if (n <= 0) break;
+            written += (uint32_t)n;
+        }
+        long closed = sys1(3, fd);
+        const char *ok = written == fsz && closed >= 0 ? "BMP salvo" : "Falha ao gravar BMP";
+
         int i = 0; while (ok[i]) { status_msg[i] = ok[i]; i++; } status_msg[i] = 0;
     } else {
         const char *er = "Erro ao salvar DESENHO.BMP";

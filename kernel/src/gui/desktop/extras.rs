@@ -29,22 +29,6 @@ const OSK_ROWS: [&str; 4] = [
     "ZXCVBNM .!",
 ];
 
-struct StoreItem {
-    name: &'static str,
-    desc: &'static str,
-    file: &'static str,
-    tag: &'static str,
-}
-
-const STORE_ITEMS: [StoreItem; 6] = [
-    StoreItem { name: "Emulador CHIP-8", desc: "CPU 4KB 64x32 com ROM Space Demo", file: "CHIP8.ELF", tag: "Emulador" },
-    StoreItem { name: "Pong Windows (.EXE)", desc: "Jogo Win32 PE32+ nativo com IA", file: "PONGWIN.EXE", tag: "Win32 .EXE" },
-    StoreItem { name: "Snake Aero (Jogo)", desc: "Jogo classico da cobrinha em Ring 3", file: "SNAKE.ELF", tag: "Jogo ELF64" },
-    StoreItem { name: "Yasmin Paint v2", desc: "Desenho livre com borracha e Salvar BMP", file: "PAINT.ELF", tag: "Graficos" },
-    StoreItem { name: "Yasmin Explorer v4", desc: "Navegador HTML/CSS com abas e links", file: "BROWSER.ELF", tag: "Internet" },
-    StoreItem { name: "Servidor HTTP Local", desc: "Servidor web embutido Ring 3 (HTTPD.ELF)", file: "HTTPD.ELF", tag: "Rede" },
-];
-
 impl Desktop {
     // ---- #8 CORES PERSONALIZAVEIS DO VIDRO AERO ----
 
@@ -285,50 +269,140 @@ impl Desktop {
 
     // ---- #13 YASMIN STORE (LOJA DE APPS E JOGOS) ----
 
-    pub(super) fn draw_store_content(&mut self, bx: usize, by: usize, bw: usize, _bh: usize) {
-        self.draw_vista_command_bar(bx, by, bw, "Yasmin Store   •   Catálogo de Apps & Jogos Nativos");
-        let ban_y = by + 28;
-        self.fill_vgrad(bx + 1, ban_y, bw.saturating_sub(2), 54, (78, 52, 168), (44, 28, 108));
-        self.draw_text_shadow_bold(bx + 18, ban_y + 10, "Yasmin Store v2.1", 17, (255, 255, 255), bw - 36);
-        self.draw_text_aa(bx + 18, ban_y + 32, "Clique em 'Abrir / Instalar' para executar e fixar no Menu Iniciar", 11, (226, 212, 255), bw - 36);
-
-        let cy = ban_y + 64;
-        let cw = (bw.saturating_sub(42)) / 2;
-        for (i, item) in STORE_ITEMS.iter().enumerate() {
-            let px = bx + 14 + (i % 2) * (cw + 12);
-            let py = cy + (i / 2) * 82;
-            self.fill_rect(px, py, cw, 74, (204, 218, 234));
-            self.fill_vgrad(px + 1, py + 1, cw - 2, 72, (252, 254, 255), (238, 245, 252));
-            self.draw_text_bold(px + 12, py + 8, item.name, 12, (24, 58, 108), cw - 24);
-            self.draw_text_aa(px + 12, py + 26, item.desc, 10, (82, 102, 122), cw - 24);
-            // Tag + Botao Abrir
-            self.fill_rect(px + 12, py + 46, 78, 20, (222, 234, 246));
-            self.draw_text_aa(px + 16, py + 50, item.tag, 10, (36, 74, 114), 72);
-            let bx_btn = px + cw - 112;
-            self.fill_vgrad(bx_btn, py + 44, 100, 22, (74, 168, 238), (28, 108, 182));
-            self.draw_text_shadow_bold(bx_btn + 10, py + 48, "Abrir / Instalar", 10, (255, 255, 255), 88);
-        }
-    }
-
-    pub(super) fn handle_store_click(&mut self, mx: usize, my: usize, bx: usize, by: usize, bw: usize, sh: &Shell) -> Option<ClickAction> {
-        let cy = by + 28 + 64;
-        let cw = (bw.saturating_sub(42)) / 2;
-        for (i, item) in STORE_ITEMS.iter().enumerate() {
-            let px = bx + 14 + (i % 2) * (cw + 12);
-            let py = cy + (i / 2) * 82;
-            if mx >= px && mx < px + cw && my >= py && my < py + 74 {
-                if !self.installed_apps.iter().any(|a| a.exe_name.eq_ignore_ascii_case(item.file)) {
-                    self.installed_apps.push(super::InstalledApp {
-                        name: String::from(item.name),
-                        exe_name: String::from(item.file),
-                    });
-                }
-                self.show_toast("Yasmin Store", &format!("Abrindo {}...", item.name));
-                self.redraw_all(sh);
-                return self.try_launch_system_app(item.file);
+    pub(super) fn draw_store_content(&mut self, bx: usize, by: usize, bw: usize, bh: usize) {
+        use crate::packages::{self, CATALOG};
+        self.draw_vista_command_bar(bx, by, bw, "Yasmin Store   |   Pacotes locais");
+        let mask = packages::installed();
+        let rows = bh.saturating_sub(60) / 30;
+        let offset = self.store_page * rows.max(1);
+        for (row, (id, _, desc)) in CATALOG.iter().skip(offset).take(rows).enumerate() {
+            let y = by + 34 + row * 30;
+            if self.store_selection == offset + row {
+                self.fill_rect(bx + 4, y - 2, bw - 8, 24, (220, 234, 250));
+            }
+            self.draw_text_bold(bx + 12, y, id, 12, (24, 58, 108), 74);
+            self.draw_text_aa(bx + 90, y, desc, 10, (60, 80, 100), bw.saturating_sub(248));
+            let installed = mask.is_ok_and(|m| m & (1 << (offset + row)) != 0);
+            self.draw_text_bold(
+                bx + bw - 148,
+                y,
+                if installed { "Abrir" } else { "Instalar" },
+                11,
+                (24, 90, 144),
+                64,
+            );
+            if installed {
+                self.draw_text_bold(bx + bw - 76, y, "Remover", 11, (144, 64, 52), 68);
             }
         }
-        None
+        self.draw_text_bold(
+            bx + 12,
+            by + bh - 24,
+            "< Anterior       Proxima >     Enter: instalar/abrir    Backspace: remover",
+            11,
+            (24, 58, 108),
+            bw.saturating_sub(24),
+        );
+    }
+
+    pub fn store_key(
+        &mut self,
+        ev: crate::drivers::keyboard::KeyEvent,
+        sh: &Shell,
+    ) -> Option<ClickAction> {
+        use crate::drivers::keyboard::KeyEvent;
+        if self.menu_open
+            || self.dialog.is_some()
+            || self.top_visible_window() != Some(WindowId::Store)
+        {
+            return None;
+        }
+        let rows = ((self.rects[WindowId::Store.index()]
+            .h
+            .saturating_sub(Self::window_top_chrome_h(WindowId::Store) + 8 + 60))
+            / 30)
+            .max(1);
+        match ev {
+            KeyEvent::Down => {
+                self.store_selection =
+                    (self.store_selection + 1).min(crate::packages::CATALOG.len() - 1)
+            }
+            KeyEvent::Up => self.store_selection = self.store_selection.saturating_sub(1),
+            KeyEvent::Enter => return self.store_action(self.store_selection, false, sh),
+            KeyEvent::Backspace => return self.store_action(self.store_selection, true, sh),
+            _ => return None,
+        }
+        self.store_page = self.store_selection / rows;
+        self.redraw_all(sh);
+        Some(ClickAction::None)
+    }
+    pub(super) fn handle_store_click(
+        &mut self,
+        mx: usize,
+        my: usize,
+        bx: usize,
+        by: usize,
+        bw: usize,
+        sh: &Shell,
+    ) -> Option<ClickAction> {
+        use crate::packages::CATALOG;
+        let bh = self.rects[WindowId::Store.index()]
+            .h
+            .saturating_sub(Self::window_top_chrome_h(WindowId::Store) + 8);
+        let rows = (bh.saturating_sub(60) / 30).max(1);
+        if my >= by + bh - 28 {
+            if mx < bx + 84 {
+                self.store_page = self.store_page.saturating_sub(1);
+            } else if mx < bx + 200 && (self.store_page + 1) * rows < CATALOG.len() {
+                self.store_page += 1;
+            }
+        } else if my >= by + 34 && mx >= bx + bw - 148 {
+            let index = self.store_page * rows + (my - by - 34) / 30;
+            if index >= CATALOG.len() {
+                return None;
+            }
+            self.store_selection = index;
+            return self.store_action(index, mx >= bx + bw - 76, sh);
+        }
+        self.store_selection = (self.store_page * rows).min(CATALOG.len() - 1);
+        self.redraw_all(sh);
+        Some(ClickAction::None)
+    }
+    fn store_action(&mut self, index: usize, remove: bool, sh: &Shell) -> Option<ClickAction> {
+        use crate::packages::{self, CATALOG};
+        let &(id, file, _) = CATALOG.get(index)?;
+        match packages::installed() {
+            Ok(mask) => {
+                let installed = mask & (1 << index) != 0;
+                if installed && !remove {
+                    return self.try_launch_system_app(file);
+                }
+                if !installed && remove {
+                    return None;
+                }
+                match packages::set(index, !installed) {
+                    Ok(()) => {
+                        crate::serial_println!(
+                            "Store {} {}",
+                            id,
+                            if installed { "removido" } else { "instalado" }
+                        );
+                        self.show_toast(
+                            "Yasmin Store",
+                            &format!(
+                                "{} {}",
+                                id,
+                                if installed { "removido" } else { "instalado" }
+                            ),
+                        );
+                    }
+                    Err(e) => self.show_toast("Yasmin Store", e),
+                }
+            }
+            Err(e) => self.show_toast("Yasmin Store", e),
+        }
+        self.redraw_all(sh);
+        Some(ClickAction::None)
     }
 
     // ---- #17 LEMBRETES PERSISTENTES (C:\YASMIN\AGENDA.INI) ----

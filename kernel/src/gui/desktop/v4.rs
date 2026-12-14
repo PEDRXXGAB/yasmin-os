@@ -211,43 +211,22 @@ impl Desktop {
         self.draw_text_aa(bx + 12, foot_y + 4, "Clique em uma célula e digite valores ou fórmulas (=SOMA(D2:D4), =MEDIA(D2:D4), =B2*C2)", 10, fg_txt, bw - 24);
     }
 
-    pub(super) fn handle_calc_click(&mut self, mx: usize, my: usize, bx: usize, by: usize, bw: usize, sh: &Shell) {
+    pub(super) fn handle_calc_click(
+        &mut self,
+        mx: usize,
+        my: usize,
+        bx: usize,
+        by: usize,
+        bw: usize,
+        sh: &Shell,
+    ) {
         if my >= by && my < by + 30 {
             let start_x = bx + bw.saturating_sub(268);
             if mx >= start_x && mx < start_x + 82 {
-                // Salvar CSV em C:\YASMIN\PLANILHA.CSV
-                let mut csv = String::new();
-                for r in 0..CALC_ROWS {
-                    for c in 0..CALC_COLS {
-                        if c > 0 { csv.push(','); }
-                        csv.push_str(&self.calc_cells[r * CALC_COLS + c]);
-                    }
-                    csv.push('\n');
-                }
-                let root = fat32::root_cluster();
-                let ydir = fat32::find_entry(root, "YASMIN").filter(|e| e.is_dir).map(|e| e.first_cluster).unwrap_or(root);
-                let _ = fat32::save_file_exact(ydir, "PLANILHA.CSV", csv.as_bytes());
-                self.show_toast("Yasmin Calc", "Planilha salva em C:\\YASMIN\\PLANILHA.CSV!");
-                self.redraw_all(sh);
+                self.open_picker(WindowId::CalcSheet,true,sh);
                 return;
             } else if mx >= start_x + 88 && mx < start_x + 170 {
-                // Abrir CSV
-                let root = fat32::root_cluster();
-                if let Some(yd) = fat32::find_entry(root, "YASMIN").filter(|e| e.is_dir) {
-                    if let Some(f) = fat32::find_entry(yd.first_cluster, "PLANILHA.CSV") {
-                        if let Ok(bytes) = fat32::read_file(&f, 8192) {
-                            if let Ok(txt) = core::str::from_utf8(&bytes) {
-                                for (r, line) in txt.lines().take(CALC_ROWS).enumerate() {
-                                    for (c, val) in line.split(',').take(CALC_COLS).enumerate() {
-                                        self.calc_cells[r * CALC_COLS + c] = val.trim().to_string();
-                                    }
-                                }
-                                self.show_toast("Yasmin Calc", "C:\\YASMIN\\PLANILHA.CSV carregada!");
-                            }
-                        }
-                    }
-                }
-                self.redraw_all(sh);
+                self.open_picker(WindowId::CalcSheet,false,sh);
                 return;
             } else if mx >= start_x + 176 && mx < start_x + 258 {
                 for cell in self.calc_cells.iter_mut() { cell.clear(); }
@@ -417,11 +396,7 @@ impl Desktop {
             } else if mx >= sx + 156 && mx < sx + 230 {
                 self.wordpad_color = (self.wordpad_color + 1) % 3;
             } else if mx >= sx + 234 && mx < sx + 308 {
-                let txt = self.wordpad_lines.join("\n");
-                let root = fat32::root_cluster();
-                let ydir = fat32::find_entry(root, "YASMIN").filter(|e| e.is_dir).map(|e| e.first_cluster).unwrap_or(root);
-                let _ = fat32::save_file_exact(ydir, "DOCUMENTO.MD", txt.as_bytes());
-                self.show_toast("Yasmin WordPad", "Salvo em C:\\YASMIN\\DOCUMENTO.MD!");
+                self.open_picker(WindowId::WordPad,true,sh);
             }
             self.redraw_all(sh);
         }

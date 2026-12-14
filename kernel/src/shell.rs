@@ -15,6 +15,7 @@ use crate::subsystems::{linux, windows};
 pub struct Shell {
     pub lines: Vec<String>,
     pub input: String,
+    pub jobs:Vec<u64>,
     history: Vec<String>,
     hist_idx: usize,
     pub cwd_path: String,
@@ -23,6 +24,7 @@ pub struct Shell {
     video_w: usize,
     video_h: usize,
     max_lines: usize,
+    lines_written: usize,
 }
 
 struct StageSpec {
@@ -32,6 +34,7 @@ struct StageSpec {
 }
 
 impl Shell {
+    pub fn fresh_tab(&self)->Self {Self::new(&self.cpu_brand,self.video_w,self.video_h,self.max_lines)}
     pub fn input_str(&self) -> &str {
         &self.input
     }
@@ -40,6 +43,7 @@ impl Shell {
         let mut s = Self {
             lines: Vec::new(),
             input: String::new(),
+            jobs:Vec::new(),
             history: Vec::new(),
             hist_idx: 0,
             cwd_path: String::from("C:\\"),
@@ -47,6 +51,7 @@ impl Shell {
             cpu_brand: cpu_brand.to_string(),
             video_w,
             video_h,
+            lines_written: 0,
             max_lines: max_lines.max(6),
         };
         s.push_line("Yasmin OS v1.1 - VFS + Pipes + Particoes GPT + Ring 3 (ELF64 & Win64)");
@@ -67,6 +72,7 @@ impl Shell {
     }
 
     pub fn push_line(&mut self, text: &str) {
+        self.lines_written += 1;
         self.lines.push(text.to_string());
         while self.lines.len() > self.max_lines {
             self.lines.remove(0);
@@ -310,7 +316,7 @@ impl Shell {
             };
 
             match res {
-                Ok(pid) => spawned_pids.push((pid, entry.name)),
+                Ok(pid) => {self.jobs.push(pid);spawned_pids.push((pid, entry.name));},
                 Err(e) => {
                     self.push_line(&format!("ERRO ao iniciar '{}': {}", entry.name, e));
                     return true;
@@ -434,7 +440,7 @@ impl Shell {
     }
 
     pub fn run_inline_code(&mut self, code: &str, is_basic: bool) -> String {
-        let before = self.lines.len();
+        let before = self.lines_written;
         if is_basic {
             let mut vars = [0i64; 26];
             let eval_val = |expr: &str, vars: &[i64; 26]| -> i64 {
@@ -521,8 +527,8 @@ impl Shell {
                 }
             }
         }
-        if self.lines.len() > before {
-            self.lines[before..].join(" | ")
+        if self.lines_written > before {
+            self.lines[self.lines.len().saturating_sub(self.lines_written-before)..].join(" | ")
         } else {
             String::from("(executado sem saida)")
         }
@@ -628,21 +634,61 @@ impl Shell {
             return;
         }
 
-        if trimmed.eq_ignore_ascii_case("hwcheck") {
-            self.push_line("=== Diagnostico de Hardware Real (Yasmin OS v3.0) ===");
-            self.push_line(&format!("CPU: {} ({} nucleos SMP online)", self.cpu_brand, crate::arch::smp::online_cpus()));
-            self.push_line(&format!("Video UEFI GOP: {}x{} 32bpp", self.video_w, self.video_h));
-            self.push_line(&format!("Disco: AHCI={} | NVMe={} | C:\\ FAT32={}",
+        if trimmed.eq_ignore_ascii_case("hwcheck") || trimmed.eq_ignore_ascii_case("hwcheck export")
+        {
+            let mut report: Vec<String> = Vec::new();
+            report.push("Diagnostico de hardware Yasmin OS".into());
+            report.push(format!(
+                "CPU: {} ({} nucleos SMP online)",
+                self.cpu_brand,
+                crate::arch::smp::online_cpus()
+            ));
+            report.push(format!(
+                "Video UEFI GOP: {}x{} 32bpp",
+                self.video_w, self.video_h
+            ));
+            report.push(format!("Disco: AHCI={} | NVMe={} | C:\\ FAT32={}",
                 crate::drivers::ahci::active_port().is_some(),
                 crate::drivers::nvme::is_active(),
                 fat32::is_mounted()
             ));
-            self.push_line(&format!("Audio: {} | Rede: e1000={} VirtIO={}",
+            report.push(format!("Audio: {} | Rede: e1000={} VirtIO={}",
                 crate::drivers::audio::device_name(),
                 crate::drivers::e1000::mac_address().is_some(),
                 crate::drivers::virtio_net::is_active()
             ));
-            self.push_line(&format!("Unidade D:\\: {}", crate::fs::extra_fs::drive_d_summary()));
+            report.push(format!(
+                "Unidade D:\\: {}",
+                crate::fs::extra_fs::drive_d_summary()
+            ));
+            let (ac97, hda) = crate::drivers::audio::probe_result();
+            report.push(format!(
+                "Inicializacao de audio: AC97={} | HDA={}",
+                ac97, hda
+            ));
+            for d in pci::devices_snapshot() {
+                report.push(format!(
+                    "PCI {:02x}:{:02x}.{} {:04x}:{:04x} {} {}",
+                    d.bus,
+                    d.dev,
+                    d.func,
+                    d.vendor_id,
+                    d.device_id,
+                    d.vendor_name(),
+                    d.class_name()
+                ));
+            }
+            for line in &report {
+                self.push_line(line);
+            }
+            if trimmed.eq_ignore_ascii_case("hwcheck export") {
+                match fat32::directory("C:/YASMIN").and_then(|dir| {
+                    fat32::save_file_exact(dir, "HWINFO.TXT", report.join("\r\n").as_bytes())
+                }) {
+                    Ok(_) => self.push_line("Relatorio salvo em C:/YASMIN/HWINFO.TXT"),
+                    Err(e) => self.push_line(e),
+                }
+            }
             return;
         }
 
@@ -1006,53 +1052,34 @@ impl Shell {
                 self.push_line(&format!("Uptime: {:02}:{:02} ({} ticks)", secs / 60, secs % 60, idt::ticks()));
             }
             "YPKG" => {
-                let sub_parts: Vec<&str> = arg.split_whitespace().collect();
-                let sub = sub_parts.first().copied().unwrap_or("list").to_ascii_lowercase();
-                let pkg = sub_parts.get(1).copied().unwrap_or("");
-                let catalog: [(&str, &str, &str); 10] = [
-                    ("tetris", "TETRIS.ELF", "Jogo Tetris Aero Ring 3 com audio AC'97"),
-                    ("velha", "VELHA.ELF", "Jogo da Velha 3x3 contra IA em Ring 3"),
-                    ("space", "SPACE.ELF", "Yasmin Starfighter Arcade 2D em Ring 3"),
-                    ("telnetd", "TELNETD.ELF", "Servidor de Shell Remoto TCP porta 2323"),
-                    ("httpd", "HTTPD.ELF", "Painel Web Admin HTTP + API JSON porta 80"),
-                    ("ftpd", "FTPD.ELF", "Servidor FTP (PASV/LIST/STOR) porta 21"),
-                    ("msn", "MSN.ELF", "Yasmin Live Messenger TCP porta 9000"),
-                    ("ray3d", "RAY3D.ELF", "Motor Grafico Wolfenstein 3D Raycaster"),
-                    ("piano", "PIANO.ELF", "Piano Aero sintetizador Intel AC'97"),
-                    ("busybox", "BUSYBOX.ELF", "Suite Linux glibc -static (uname/grep/id)"),
-                ];
-                match sub.as_str() {
-                    "list" => {
-                        self.push_line("=== ypkg — Gerenciador de Pacotes Yasmin OS v7.0 ===");
-                        for (name, bin, desc) in catalog.iter() {
-                            self.push_line(&format!("  [OK] {:<9} {:<12} {}", name, bin, desc));
+                use crate::packages::{self, CATALOG};
+                let id = parts.next().unwrap_or("");
+                let operation = arg.to_ascii_lowercase();
+                let result = (|| -> Result<(), &'static str> {
+                    let mask = packages::installed()?;
+                    let describe = |i: usize| if mask & (1 << i) != 0 { "instalado" } else { "disponivel" };
+                    if operation.is_empty() || operation == "list" {
+                        for (i, (id, _, desc)) in CATALOG.iter().enumerate() {
+                            self.push_line(&format!("{} [{}] {}", id, describe(i), desc));
                         }
-                        self.push_line("Uso: ypkg info <pkg> | ypkg install <pkg> | ypkg remove <pkg>");
-                    }
-                    "info" => {
-                        if let Some((n, b, d)) = catalog.iter().find(|(n, _, _)| n.eq_ignore_ascii_case(pkg)) {
-                            self.push_line(&format!("Pacote: {}  |  Binario: C:\\LINUX\\{}", n, b));
-                            self.push_line(&format!("Descricao: {}  |  Status: Instalado (v7.0)", d));
-                        } else {
-                            self.push_line(&format!("ypkg: pacote '{}' nao encontrado no catalogo.", pkg));
-                        }
-                    }
-                    "install" => {
-                        if let Some((n, b, _)) = catalog.iter().find(|(n, _, _)| n.eq_ignore_ascii_case(pkg)) {
-                            if let Some(ydir) = fat32::find_entry(fat32::root_cluster(), "YASMIN").filter(|e| e.is_dir) {
-                                let rec = format!("PKG={}\nBIN={}\nVER=7.0\n", n, b);
-                                let _ = fat32::save_file_exact(ydir.first_cluster, "PKG.INI", rec.as_bytes());
+                    } else {
+                        let i = CATALOG.iter().position(|p| p.0.eq_ignore_ascii_case(id)).ok_or("Pacote desconhecido")?;
+                        let message = match operation.as_str() {
+                            "install" | "remove" => {
+                                let enable = operation == "install";
+                                packages::set(i, enable)?;
+                                if enable { "instalado" } else { "disponivel" }
                             }
-                            self.push_line(&format!("[ypkg] Pacote '{}' ({}) verificado e registrado em C:\\YASMIN\\PKG.INI!", n, b));
-                        } else {
-                            self.push_line("Uso: ypkg install <tetris|velha|space|telnetd|httpd|ray3d|...>");
-                        }
+                            "info" => describe(i),
+                            _ => return Err("Use ypkg list | info | install | remove"),
+                        };
+                        let line = format!("ypkg {} {} [{}] {}", operation, id, message, CATALOG[i].2);
+                        crate::serial_println!("{}", line);
+                        self.push_line(&line);
                     }
-                    "remove" => {
-                        self.push_line(&format!("[ypkg] Pacote '{}' marcado para remocao (protecao de sistema ativa).", pkg));
-                    }
-                    _ => self.push_line("Uso: ypkg list | info <pkg> | install <pkg> | remove <pkg>"),
-                }
+                    Ok(())
+                })();
+                if let Err(e) = result { self.push_line(e); }
             }
             "CLIMA" => {
                 let city = if arg.is_empty() { "Sao_Paulo" } else { arg };

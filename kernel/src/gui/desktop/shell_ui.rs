@@ -284,8 +284,8 @@ impl Desktop {
                 WindowId::Console => qoi::blit_rgba(self.back_buf, self.width, self.height, &self.theme.console_mini, bix, biy + 1),
                 WindowId::Personalize => qoi::blit_rgba(self.back_buf, self.width, self.height, &self.theme.control_mini, bix, biy + 1),
                 WindowId::PhotoViewer => qoi::blit_rgba(self.back_buf, self.width, self.height, &self.theme.file, bix, biy),
-                WindowId::ControlPanel | WindowId::Updater | WindowId::Osk | WindowId::TaskManager | WindowId::DiskManager | WindowId::Firewall | WindowId::ClockApp => qoi::blit_rgba(self.back_buf, self.width, self.height, &self.theme.control_mini, bix, biy + 1),
-                WindowId::Store | WindowId::MediaPlayer | WindowId::CalcSheet | WindowId::Assistant => qoi::blit_rgba(self.back_buf, self.width, self.height, &self.theme.logo_mini, bix + 1, biy + 1),
+                WindowId::ControlPanel | WindowId::Updater | WindowId::Osk | WindowId::TaskManager | WindowId::DiskManager | WindowId::Firewall | WindowId::ClockApp | WindowId::WeiBench | WindowId::RegEdit | WindowId::HexView => qoi::blit_rgba(self.back_buf, self.width, self.height, &self.theme.control_mini, bix, biy + 1),
+                WindowId::Store | WindowId::MediaPlayer | WindowId::CalcSheet | WindowId::Assistant | WindowId::MailApp | WindowId::VaultApp => qoi::blit_rgba(self.back_buf, self.width, self.height, &self.theme.logo_mini, bix + 1, biy + 1),
                 WindowId::App(slot) if crate::gui::app_host::slot_title_and_kind(*slot).1 => {
                     qoi::blit_rgba(self.back_buf, self.width, self.height, &self.theme.winapp_mini, bix, biy + 1);
                 }
@@ -430,17 +430,18 @@ impl Desktop {
             }
         } else if self.all_programs_open {
             self.draw_text_bold(lx + 14, ly + 8, "Programas Instalados:", 11, (24, 66, 114), lw - 24);
+            let apps=self.menu_apps();
             let max_rows = 7usize;
-            for idx in 0..self.installed_apps.len().min(max_rows) {
+            for idx in 0..apps.len().min(max_rows) {
                 let iy = ly + 28 + idx * 32;
-                let app_name = self.installed_apps[idx].name.clone();
+                let app_name = apps[idx].name.clone();
                 if self.menu_hover == Some((false, 50 + idx)) {
                     gfx::draw_vista_selection_pill(self.back_buf, self.width, self.height, lx + 4, iy, lw - 8, 28, true);
                 }
                 qoi::blit_rgba(self.back_buf, self.width, self.height, &self.theme.winapp_mini, (lx + 10) as i32, (iy + 5) as i32);
                 self.draw_text_bold(lx + 34, iy + 7, &app_name, 12, (20, 42, 68), lw.saturating_sub(42));
             }
-            if self.installed_apps.is_empty() {
+            if apps.is_empty() {
                 self.draw_text_aa(lx + 14, ly + 36, "Clique direito em um .EXE no", 11, (96, 116, 136), lw - 24);
                 self.draw_text_aa(lx + 14, ly + 52, "Explorador para instalar aqui!", 11, (96, 116, 136), lw - 24);
             }
@@ -535,7 +536,7 @@ impl Desktop {
             } else if self.all_programs_open {
                 if my >= ly + 28 {
                     let idx = (my - (ly + 28)) / 32;
-                    if idx < self.installed_apps.len().min(7) {
+                    if idx < self.menu_apps().len().min(7) {
                         return Some((false, 50 + idx));
                     }
                 }

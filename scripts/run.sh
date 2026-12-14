@@ -25,8 +25,11 @@ gcc $CFLAGS_ELF apps_linux/tetris.c  -o apps_linux/tetris.elf
 gcc $CFLAGS_ELF apps_linux/velha.c   -o apps_linux/velha.elf
 gcc $CFLAGS_ELF apps_linux/telnetd.c -o apps_linux/telnetd.elf
 gcc $CFLAGS_ELF apps_linux/space.c   -o apps_linux/space.elf
+gcc $CFLAGS_ELF apps_linux/synth.c   -o apps_linux/synth.elf
+gcc $CFLAGS_ELF apps_linux/breakout.c -o apps_linux/breakout.elf
 gcc -O2 -static apps_linux/linuxreal.c -o apps_linux/linuxreal.elf
 gcc -O2 -static apps_linux/busybox.c   -o apps_linux/busybox.elf
+gcc -O2 -static apps_linux/fb0demo.c   -o apps_linux/fb0demo.elf
 
 x86_64-w64-mingw32-gcc -O2 -ffreestanding -fno-builtin -nostdlib -shared -e DllMain apps_windows/yasminrt.c -lkernel32 -Wl,--out-implib,apps_windows/libyasminrt.a -o apps_windows/yasminrt.dll
 x86_64-w64-mingw32-gcc -O2 -ffreestanding -fno-builtin -nostdlib -e mainCRTStartup -Wl,--subsystem,console apps_windows/dlltest.c -Lapps_windows -lyasminrt -lkernel32 -o apps_windows/dlltest.exe
@@ -118,6 +121,9 @@ mcopy -o -i "$PART_IMG" apps_linux/tetris.elf   ::/LINUX/TETRIS.ELF
 mcopy -o -i "$PART_IMG" apps_linux/velha.elf    ::/LINUX/VELHA.ELF
 mcopy -o -i "$PART_IMG" apps_linux/telnetd.elf  ::/LINUX/TELNETD.ELF
 mcopy -o -i "$PART_IMG" apps_linux/space.elf    ::/LINUX/SPACE.ELF
+mcopy -o -i "$PART_IMG" apps_linux/synth.elf    ::/LINUX/SYNTH.ELF
+mcopy -o -i "$PART_IMG" apps_linux/breakout.elf ::/LINUX/BREAKOUT.ELF
+mcopy -o -i "$PART_IMG" apps_linux/fb0demo.elf  ::/LINUX/FB0DEMO.ELF
 printf "REM Script de inicializacao automatica Yasmin OS v6.0\necho [AUTOEXEC] Yasmin OS v6.0 inicializado com sucesso!\n" > /tmp/autoexec.bat
 mcopy -o -i "$PART_IMG" /tmp/autoexec.bat       ::/YASMIN/AUTOEXEC.BAT
 rm -f /tmp/autoexec.bat

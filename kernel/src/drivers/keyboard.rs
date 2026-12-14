@@ -23,6 +23,16 @@ pub enum KeyEvent {
     /// Ctrl+C / Ctrl+V (Area de Transferencia Global)
     CtrlC,
     CtrlV,
+    History,
+    Snip,
+    RunCode,
+    SaveAs,
+    OpenFile,
+    NewTab,
+    NextTab,
+    CloseTab,
+    NewCode,
+    UndoDelete,
     /// PrintScreen (Captura de tela BMP)
     PrintScreen,
     /// Setas Cima / Baixo (historico do Terminal)
@@ -157,6 +167,16 @@ pub fn handle_scancode(sc: u8) {
         0x1C => { kb.dead = None; Some(KeyEvent::Enter) }
         0x0F if kb.win => { kb.win_used = true; Some(KeyEvent::WinTab) }
         0x26 if kb.win => { kb.win_used = true; Some(KeyEvent::WinL) }
+        0x2f if kb.win => { kb.win_used = true; Some(KeyEvent::History) }
+        0x1f if kb.win && kb.shift => { kb.win_used = true; Some(KeyEvent::Snip) }
+        0x14 if kb.ctrl => Some(KeyEvent::NewTab),
+        0x0f if kb.ctrl => Some(KeyEvent::NextTab),
+        0x11 if kb.ctrl => Some(KeyEvent::CloseTab),
+        0x18 if kb.ctrl => Some(KeyEvent::OpenFile),
+        0x3c => Some(KeyEvent::SaveAs),
+        0x3f => Some(KeyEvent::RunCode),
+        0x31 if kb.ctrl => Some(KeyEvent::NewCode),
+        0x2c if kb.ctrl => Some(KeyEvent::UndoDelete),
         0x2E if kb.ctrl => Some(KeyEvent::CtrlC),
         0x2F if kb.ctrl => Some(KeyEvent::CtrlV),
         0x0F if kb.alt => Some(KeyEvent::AltTab),

@@ -30,6 +30,8 @@ pub struct AppWindowSlot {
     pub width: usize,
     pub height: usize,
     pub pixels: Vec<u32>,
+    pub picker_request:Option<u8>,
+    pub picker_result:Option<String>,
     pub events: VecDeque<AppEvent>,
 }
 
@@ -47,6 +49,7 @@ impl AppWindowSlot {
             width: 0,
             height: 0,
             pixels: Vec::new(),
+            picker_request:None,picker_result:None,
             events: VecDeque::new(),
         }
     }
@@ -102,6 +105,7 @@ pub fn create_window_for_pid(pid: u64, is_windows: bool, title: &str, w: usize, 
     s.width = cw;
     s.height = ch;
     s.pixels = vec![pack_rgb24(240, 245, 250); cw * ch];
+    s.picker_request=None;s.picker_result=None;
     s.events.clear();
     EVENT_READY_MASK.fetch_and(!(1u32 << slot_idx), Ordering::Release);
 
@@ -309,4 +313,24 @@ pub fn slot_title_and_kind(slot: usize) -> (String, bool) {
     } else {
         (s.title.clone(), s.is_windows)
     }
+}
+
+pub fn write_fb0_bytes(slot: usize, byte_offset: usize, data: &[u8]) {
+    if slot >= MAX_APP_WINDOWS || data.is_empty() {
+        return;
+    }
+    let mut wm = APP_WM.lock();
+    let s = &mut wm.slots[slot];
+    if !s.active || s.pixels.is_empty() {
+        return;
+    }
+    let start_px = byte_offset / 4;
+    let total_px = s.pixels.len();
+    let count = (data.len() / 4).min(total_px.saturating_sub(start_px));
+    for i in 0..count {
+        let o = i * 4;
+        s.pixels[start_px + i] = pack_rgb24(data[o + 2], data[o + 1], data[o]);
+    }
+    s.dirty = true;
+    mark_sync_needed();
 }

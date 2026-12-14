@@ -455,6 +455,8 @@ fn hid_usage_to_set1(usage: u8) -> Option<u8> {
         0x1C => Some(0x15), 0x1D => Some(0x2C),
         0x1E..=0x26 => Some(usage - 0x1E + 0x02), // 1..9
         0x27 => Some(0x0B), // 0
+        0x3b => Some(0x3c), // F2
+        0x3e => Some(0x3f), // F5
         0x28 => Some(0x1C), // Enter
         0x29 => Some(0x01), // Esc
         0x2A => Some(0x0E), // Backspace
@@ -470,6 +472,9 @@ fn hid_usage_to_set1(usage: u8) -> Option<u8> {
 fn process_hid_kbd_packet(pkt: &[u8], prev_mods: &mut u8, prev_keys: &mut [u8; 6]) {
     let mods = pkt[0];
     let changed = mods ^ *prev_mods;
+    if changed & 0x11 != 0 {
+        keyboard::handle_scancode(if mods & 0x11 != 0 { 0x1d } else { 0x9d });
+    }
     if (changed & 0x22) != 0 {
         keyboard::handle_scancode(if (mods & 0x22) != 0 { 0x2A } else { 0xAA });
     }

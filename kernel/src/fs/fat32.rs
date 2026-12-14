@@ -608,7 +608,9 @@ impl Fat32Volume {
     pub fn read_file(&self, entry: &DirEntry, max_bytes: usize) -> Result<Vec<u8>, &'static str> {
         if entry.is_dir { return Err("E UM DIRETORIO"); }
         let target_size = (entry.size as usize).min(max_bytes);
-        let mut out = Vec::with_capacity(target_size);
+        let mut out = Vec::new();
+        out.try_reserve_exact(target_size)
+            .map_err(|_| "Memoria insuficiente")?;
         if target_size == 0 {
             return Ok(out);
         }
@@ -695,4 +697,84 @@ pub fn write_files_to_partition(part_lba: u64, files: &[(&[&str], &str, &[u8])])
         let _ = vol.write_file_in_dir(dir_c, name, data, false)?;
     }
     Ok(())
+}
+
+pub fn directory(path: &str) -> Result<u32, &'static str> {
+    if !is_mounted() {
+        return Err("FAT32 indisponivel");
+    }
+    let mut dir = root_cluster();
+    for name in super::vfs::normalize_components("/", path) {
+        dir = find_entry(dir, &name)
+            .filter(|e| e.is_dir)
+            .ok_or("Pasta inexistente")?
+            .first_cluster;
+    }
+    Ok(dir)
+}
+
+pub fn file_location(path: &str) -> Result<(u32, &str), &'static str> {
+    let (parent, name) = path
+        .rsplit_once(['/', '\\'])
+        .ok_or("Informe o caminho completo")?;
+    let (_, canonical) = format_83_name(name, false)?;
+    if !canonical.eq_ignore_ascii_case(name) {
+        return Err("Use um nome FAT32 8.3");
+    }
+    Ok((directory(parent)?, name))
+}
+
+pub fn read_complete(entry: &DirEntry, limit: usize) -> Result<Vec<u8>, &'static str> {
+    if entry.size as usize > limit {
+        return Err("Arquivo muito grande");
+    }
+    let data = read_file(entry, limit)?;
+    if data.len() != entry.size as usize {
+        return Err("Leitura incompleta");
+    }
+    Ok(data)
+}
+
+pub struct CopyJob {
+    source:u32, dest:u32, dest_path:String, entry:DirEntry, next:u32, first:u32,last:u32,
+    pub written:usize,
+}
+impl CopyJob {
+    pub fn start(source:u32,dest_path:&str,entry:DirEntry)->Result<Self,&'static str>{
+        if dest_path.starts_with("D:"){return Err("Volume sem suporte a gravacao");}
+        let dest=directory(dest_path)?;
+        if entry.is_dir || source==dest {return Err("Escolha outra pasta de destino");}
+        if find_entry(dest,&entry.name).is_some(){return Err("Nome ja existe no destino");}
+        Ok(Self{source,dest,dest_path:dest_path.into(),next:entry.first_cluster,entry,first:0,last:0,written:0})
+    }
+    pub fn total(&self)->usize{self.entry.size as usize}
+    pub fn step(&mut self)->Result<bool,&'static str>{
+        if directory(&self.dest_path)?!=self.dest{return Err("Pasta de destino alterada");}
+        let guard=VOLUME_C.lock();
+        let v=guard.as_ref().ok_or("Disco ausente")?;
+        let current=v.find_entry(self.source,&self.entry.name).ok_or("Origem removida")?;
+        if current.size!=self.entry.size || current.first_cluster!=self.entry.first_cluster{return Err("Origem alterada");}
+        let mut block=vec![0;v.cluster_bytes()];
+        for _ in 0..16 {
+            if self.written>=self.total(){break;}
+            if self.next<2{return Err("Arquivo de origem incompleto");}
+            v.read_cluster(self.next,&mut block)?;
+            let c=v.alloc_cluster(self.last.max(2))?;
+            if self.first==0{self.first=c;}else if let Err(e)=v.write_fat_entry(self.last,c){v.free_chain(c);return Err(e);}
+            self.last=c;
+            v.write_cluster(c,&block)?;
+            self.written+=block.len().min(self.total()-self.written);
+            self.next=v.next_cluster(self.next).unwrap_or(0);
+        }
+        if self.written!=self.total(){return Ok(false);}
+        let (raw,_)=format_83_name(&self.entry.name,false)?;
+        if v.find_slot(self.dest,&raw)?.is_some(){return Err("Nome ja existe no destino");}
+        let loc=v.free_slot(self.dest)?;
+        v.write_slot(&loc,&Fat32Volume::make_entry(&raw,0x20,self.first,self.entry.size))?;
+        self.first=0;
+        Ok(true)
+    }
+}
+impl Drop for CopyJob {
+    fn drop(&mut self){if self.first>=2 {if let Some(v)=VOLUME_C.lock().as_ref(){v.free_chain(self.first);}}}
 }

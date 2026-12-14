@@ -110,7 +110,29 @@ impl Desktop {
 
     // ---- TELA DE LOGIN E BLOQUEIO (WIN+L) ----
 
+    pub(super) fn menu_apps(&self) -> Vec<InstalledApp> {
+        let mut apps = self.installed_apps.clone();
+        if let Ok(mask) = crate::packages::installed() {
+            for (i, (id, file, _)) in crate::packages::CATALOG.iter().enumerate() {
+                if mask & (1 << i) != 0
+                    && !apps.iter().any(|a| a.exe_name.eq_ignore_ascii_case(file))
+                {
+                    apps.push(InstalledApp {
+                        name: String::from(*id),
+                        exe_name: String::from(*file),
+                    });
+                }
+            }
+        }
+        apps
+    }
     pub fn lock_session(&mut self, sh: &Shell) {
+        self.save_theme_to_disk();
+        self.cancel_picker();
+        self.flush_draft();
+        self.draft_checked = false;
+        self.snipping = false;
+        crate::gui::clipboard::clear();
         self.menu_open = false;
         self.all_programs_open = false;
         self.context_menu = None;
@@ -258,6 +280,7 @@ impl Desktop {
                     let _ = fat32::create_dir(udir, &up_name);
                 }
             }
+            self.load_saved_theme_from_disk();self.load_shortcuts();
             self.screen_mode = ScreenMode::Desktop;
             self.redraw_all(sh);
         } else {
@@ -362,7 +385,18 @@ impl Desktop {
             self.screen_mode = ScreenMode::Oobe;
         }
 
-        if let Some(apps) = fat32::find_entry(ydir.first_cluster, "APPS.INI") {
+        self.load_shortcuts();
+    }
+    pub(super) fn profile_dir(&self)->Result<u32,&'static str>{
+        let user:String=self.user_name.chars().take(8).collect();
+        fat32::directory(&format!("C:/USERS/{}",user))
+    }
+    fn load_shortcuts(&mut self){
+        self.installed_apps.clear();
+        let entry=self.profile_dir().ok().and_then(|d|fat32::find_entry(d,"APPS.INI")).or_else(||{
+            if self.user_name.eq_ignore_ascii_case("Convidado"){None}else{fat32::directory("C:/YASMIN").ok().and_then(|d|fat32::find_entry(d,"APPS.INI"))}
+        });
+        if let Some(apps) = entry {
             if let Ok(bytes) = fat32::read_file(&apps, 4096) {
                 if let Ok(txt) = core::str::from_utf8(&bytes) {
                     self.installed_apps.clear();
@@ -596,7 +630,7 @@ impl Desktop {
                     self.user_name = String::from("Pedro");
                 }
                 self.save_oobe_config();
-                Self::save_theme_config(self.active_wallpaper, None, self.glass_tint);
+                self.save_theme_config(self.active_wallpaper, None, self.glass_tint);
                 self.screen_mode = ScreenMode::Desktop;
                 self.redraw_all(sh);
             }
@@ -673,13 +707,7 @@ impl Desktop {
             });
         }
 
-        let ydir = match fat32::find_entry(root, "YASMIN") {
-            Some(d) if d.is_dir => d.first_cluster,
-            _ => {
-                let _ = fat32::create_dir(root, "YASMIN");
-                fat32::find_entry(root, "YASMIN").map(|d| d.first_cluster).unwrap_or(root)
-            }
-        };
+        let Ok(ydir)=self.profile_dir() else {self.show_toast("Atalhos","Perfil indisponivel");return;};
         let mut ini = String::new();
         for app in &self.installed_apps {
             let _ = writeln!(ini, "{}={}", app.name, app.exe_name);

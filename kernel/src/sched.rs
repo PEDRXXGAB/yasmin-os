@@ -485,8 +485,8 @@ pub fn on_timer_tick(now_ticks: u64, from_user: bool) {
         }
         wake_ready_tasks_locked(&mut sched, now_ticks);
         let cur = sched.current;
+        sched.tasks[cur].cpu_ticks += 1;
         if cur != 0 {
-            sched.tasks[cur].cpu_ticks += 1;
             if from_user {
                 sched.tasks[cur].slice_left = sched.tasks[cur].slice_left.saturating_sub(1);
                 if sched.tasks[cur].slice_left == 0 {
@@ -828,4 +828,3 @@ pub fn set_fd(fd: usize, handle: Option<FileHandle>) -> Option<FileHandle> {
         }
     })
 }
-

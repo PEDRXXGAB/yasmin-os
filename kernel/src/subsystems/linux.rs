@@ -404,10 +404,14 @@ pub fn handle_syscall(regs: &SyscallRegs) -> i64 {
             }
         }
 
-        // SYS_mmap(addr, len, prot, flags, fd, off) - Alocacao anonima real no CR3!
+        // SYS_mmap(addr, len, prot, flags, fd, off) - Alocacao anonima OU mapeamento real de arquivo no CR3!
         9 => {
             let req_addr = regs.rdi;
-            let len = ((regs.rsi as usize).max(4096) + 0xFFF) & !0xFFF;
+            let req_len = regs.rsi as usize;
+            let flags = regs.r10;
+            let fd = regs.r8 as i64;
+            let off = regs.r9 as i64;
+            let len = (req_len.max(4096) + 0xFFF) & !0xFFF;
             if len > 16 * 1024 * 1024 {
                 return -12; // ENOMEM
             }
@@ -427,6 +431,18 @@ pub fn handle_syscall(regs: &SyscallRegs) -> i64 {
                     }
                     p.pages_mapped += added;
                 });
+                // Se for mmap de arquivo real (nao MAP_ANONYMOUS=0x20 e fd >= 0), carrega os bytes do VFS!
+                if (flags & 0x20) == 0 && fd >= 0 {
+                    if let Some(h) = sched::get_fd(fd as usize) {
+                        let _ = vfs::lseek(&h, off.max(0), vfs::SEEK_SET);
+                        let mut fbuf = alloc::vec![0u8; req_len.min(512 * 1024)];
+                        if let ReadPoll::Ready(n) = vfs::poll_read(&h, &mut fbuf) {
+                            if n > 0 {
+                                let _ = uaccess::write_bytes(base, &fbuf[..n]);
+                            }
+                        }
+                    }
+                }
                 base as i64
             } else {
                 -12
@@ -455,6 +471,31 @@ pub fn handle_syscall(regs: &SyscallRegs) -> i64 {
                 new_brk as i64
             } else {
                 cur_brk as i64
+            }
+        }
+
+        // SYS_ioctl(fd, req, arg) - Suporte a /dev/fb0 (FBIOGET_VSCREENINFO / FBIOGET_FSCREENINFO)!
+        16 => {
+            let req = regs.rsi as u32;
+            let arg = regs.rdx;
+            if req == 0x4600 {
+                // FBIOGET_VSCREENINFO (struct fb_var_screeninfo: 160 bytes)
+                let mut vi = [0u8; 160];
+                vi[0..4].copy_from_slice(&320u32.to_le_bytes()); // xres
+                vi[4..8].copy_from_slice(&200u32.to_le_bytes()); // yres
+                vi[8..12].copy_from_slice(&320u32.to_le_bytes()); // xres_virtual
+                vi[12..16].copy_from_slice(&200u32.to_le_bytes()); // yres_virtual
+                vi[24..28].copy_from_slice(&32u32.to_le_bytes()); // bits_per_pixel
+                if uaccess::write_bytes(arg, &vi) { 0 } else { EFAULT }
+            } else if req == 0x4602 {
+                // FBIOGET_FSCREENINFO (struct fb_fix_screeninfo: 68 bytes)
+                let mut fi = [0u8; 68];
+                fi[0..9].copy_from_slice(b"YasminFB0");
+                fi[24..28].copy_from_slice(&(320u32 * 200 * 4).to_le_bytes()); // smem_len
+                fi[48..52].copy_from_slice(&(320u32 * 4).to_le_bytes()); // line_length
+                if uaccess::write_bytes(arg, &fi) { 0 } else { EFAULT }
+            } else {
+                -25 // -ENOTTY
             }
         }
 
@@ -1070,6 +1111,21 @@ pub fn handle_syscall(regs: &SyscallRegs) -> i64 {
                     }
                     -1
                 }
+            }
+        }
+        // Choose a path in the desktop. Modes: 0=open text, 1=save text, 2=save BMP.
+        531 => {
+            let Some(slot)=sched::current_win_slot() else{return -1;};
+            let cap=(regs.rdx as usize).min(1024);
+            if regs.rdi>2 || cap<2 || !vmm::user_range_ok(regs.rsi,cap,true){return -1;}
+            app_host::with_slot_mut(slot,|s|{s.picker_result=None;s.picker_request=Some(regs.rdi as u8);});
+            loop{
+                if let Some(path)=app_host::with_slot_mut(slot,|s|s.picker_result.take()).flatten(){
+                    if path.is_empty() || path.len()>=cap{return -1;}
+                    if !uaccess::write_bytes(regs.rsi,path.as_bytes()) || !uaccess::write_bytes(regs.rsi+path.len() as u64,&[0]){return -1;}
+                    return path.len() as i64;
+                }
+                sched::sleep_current_ms(40);
             }
         }
         530 => {

@@ -10,6 +10,7 @@ mod fs;
 mod gui;
 mod memory;
 mod net;
+mod packages;
 mod sched;
 mod serial;
 mod shell;
@@ -214,6 +215,19 @@ pub unsafe extern "C" fn kmain() -> ! {
                 desktop.dismiss_screensaver(&sh);
                 continue;
             }
+            if desktop.screen_mode != gui::desktop::ScreenMode::Desktop {
+                let _ = desktop.handle_lock_key(ev,&sh) || desktop.handle_oobe_key(ev,&sh);
+                continue;
+            }
+            if desktop.files_key(ev,&mut sh){continue;}
+            if desktop.screen_mode == gui::desktop::ScreenMode::Desktop {
+                match ev {
+                    KeyEvent::History => { desktop.show_history(&sh); continue; }
+                    KeyEvent::Snip => { desktop.start_snip(&sh); continue; }
+                    KeyEvent::UndoDelete if desktop.top_visible_window() == Some(WindowId::Explorer) => { desktop.undo_trash(&sh); continue; }
+                    _ => {}
+                }
+            }
             match ev {
                 KeyEvent::AltTab => {
                     desktop.step_alt_tab(&sh);
@@ -261,6 +275,7 @@ pub unsafe extern "C" fn kmain() -> ! {
                     continue;
                 }
                 KeyEvent::Escape => {
+                    if desktop.cancel_snip(&sh) {continue;}
                     if desktop.flip3d.is_some() {
                         desktop.cancel_flip3d(&sh);
                         continue;
@@ -283,7 +298,16 @@ pub unsafe extern "C" fn kmain() -> ! {
                 _ => {}
             }
 
-            if let Some(act) = desktop.handle_assistant_key(ev, &sh) {
+            if desktop.menu_choice_key(ev,&mut sh) {continue;}
+            if desktop.menu_open && desktop.screen_mode==gui::desktop::ScreenMode::Desktop {
+                if let Some(act)=desktop.handle_start_menu_key(ev,&sh) {
+                    if let ClickAction::RunApp{name,bytes,is_windows}=act {
+                        let _=if is_windows{subsystems::windows::spawn_pe(&name,&bytes,false)}else{subsystems::linux::spawn_elf(&name,&bytes,false)};
+                    }
+                    continue;
+                }
+            }
+            if let Some(act) = desktop.store_key(ev,&sh).or_else(||desktop.handle_assistant_key(ev, &sh)) {
                 if let ClickAction::RunApp { name, bytes, is_windows } = act {
                     let _ = if is_windows {
                         subsystems::windows::spawn_pe(&name, &bytes, false)
@@ -297,16 +321,6 @@ pub unsafe extern "C" fn kmain() -> ! {
                 continue;
             }
             if desktop.handle_code_editor_key(ev, &mut sh).is_some() {
-                continue;
-            }
-            if let Some(act) = desktop.handle_start_menu_key(ev, &sh) {
-                if let ClickAction::RunApp { name, bytes, is_windows } = act {
-                    let _ = if is_windows {
-                        subsystems::windows::spawn_pe(&name, &bytes, false)
-                    } else {
-                        subsystems::linux::spawn_elf(&name, &bytes, false)
-                    };
-                }
                 continue;
             }
             if desktop.is_console_active() {
@@ -339,6 +353,9 @@ pub unsafe extern "C" fn kmain() -> ! {
             if desktop.screensaver_active && (ms.moved || ms.left_pressed || ms.right_pressed) {
                 desktop.dismiss_screensaver(&sh);
             }
+            if desktop.snip_mouse(&ms,&sh) {
+                desktop.move_cursor(ms.x,ms.y);
+            } else {
             if ms.scroll != 0 {
                 desktop.handle_scroll(ms.scroll, &sh);
             }
@@ -418,6 +435,7 @@ pub unsafe extern "C" fn kmain() -> ! {
             if ms.moved {
                 desktop.move_cursor(ms.x, ms.y);
             }
+            }
         }
 
         // 3. Executa fatias de escalonamento dos processos Ring 3 ativos!
@@ -438,17 +456,18 @@ pub unsafe extern "C" fn kmain() -> ! {
         if !reaped.is_empty() {
             let mut console_updated = false;
             for r in reaped {
+                let owner=desktop.take_job(r.pid,&mut sh);
                 if let Some(mb) = r.message_box {
                     desktop.dialog = Some(mb);
                     desktop.redraw_all(&sh);
                 } else if r.launched_from_shell {
                     if !r.had_gui_window || !r.output.is_empty() || r.exit_code != 0 {
-                        sh.push_line(&format!(
+                        owner.push_line(&format!(
                             "[PID {}] '{}' finalizou (exit={}, {} pags livres)",
                             r.pid, r.name, r.exit_code, r.pages_freed
                         ));
                         for line in r.output.split('\n').filter(|l| !l.is_empty()).take(10) {
-                            sh.push_line(line.trim_end_matches('\r'));
+                            owner.push_line(line.trim_end_matches('\r'));
                         }
                         console_updated = true;
                     }
@@ -480,6 +499,8 @@ pub unsafe extern "C" fn kmain() -> ! {
                 desktop.tick_animations(&sh);
             }
         }
+        desktop.poll_picker(&sh);
+        desktop.copy_step(&sh);
         net::poll_background();
         let now_sec = arch::idt::uptime_seconds();
         if now_sec != last_sec {
@@ -488,10 +509,12 @@ pub unsafe extern "C" fn kmain() -> ! {
             let kb = memory::pmm::current_stats().map_or(0, |m| m.allocated_by_kernel_bytes / 1024);
             desktop.draw_taskbar_tray(now_sec, kb);
             desktop.tick_clock_app(&sh);
+            desktop.flush_draft();
+            desktop.sample_process_cpu(&sh);
         }
 
         // 7. Economia real de energia (HLT) apenas quando nao ha eventos nem tarefas Prontas!
-        if !ran_user && !app_host::needs_compositor_sync() {
+        if !ran_user && !desktop.copy_active() && !app_host::needs_compositor_sync() {
             interrupts::disable();
             if drivers::keyboard::has_event()
                 || drivers::mouse::has_event()

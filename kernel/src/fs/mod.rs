@@ -3,3 +3,5 @@ pub mod fat32;
 pub mod installer;
 pub mod partition;
 pub mod vfs;
+
+pub mod recycle;

@@ -65,6 +65,9 @@ static void load_file(const char *path) {
 
 static void save_file(void) {
     // O_WRONLY | O_CREAT | O_TRUNC = 01101 octal = 577
+    char path[sizeof(current_file)];
+    if (sys3(531, 1, (long)path, sizeof(path)) < 0) return;
+    str_copy(current_file, path, sizeof(current_file));
     long fd = sys3(2, (long)current_file, 01101, 0644);
     if (fd < 0) {
         str_copy(status_msg, "Erro ao abrir para gravar!", sizeof(status_msg));
@@ -83,7 +86,7 @@ static void redraw(void) {
     sys5(501, 0, 34, W, 1, 0xA8C2DA);
 
     // Botoes: [ Salvar ] [ Abrir Leiame ] [ Limpar ]
-    const char *labels[3] = { "Salvar", "Leiame.txt", "Limpar" };
+    const char *labels[3] = { "Salvar", "Abrir", "Limpar" };
     int bx[3] = { 10, 88, 186 };
     int bw[3] = { 70, 90, 70 };
     for (int i = 0; i < 3; i++) {
@@ -155,7 +158,8 @@ int notepad_main(int argc, char **argv) {
                 if (mx >= 10 && mx <= 80) {
                     save_file();
                 } else if (mx >= 88 && mx <= 178) {
-                    load_file("C:\\LEIAME.TXT");
+                    char path[sizeof(current_file)];
+                    if (sys3(531, 0, (long)path, sizeof(path)) >= 0) load_file(path);
                 } else if (mx >= 186 && mx <= 256) {
                     text_len = 0;
                     text_buf[0] = 0;
@@ -165,7 +169,12 @@ int notepad_main(int argc, char **argv) {
             }
         } else if (ty == 3) {
             uint8_t ch = (uint8_t)ev[1];
-            if (ch == 8) {
+            if (ch == 3) {
+                sys3(518, (long)text_buf, text_len, 0);
+            } else if (ch == 22) {
+                long n = sys3(519, (long)(text_buf + text_len), MAX_TEXT - text_len, 0);
+                if (n > 0) { text_len += (int)n; redraw(); }
+            } else if (ch == 8) {
                 if (text_len > 0) {
                     text_len--;
                     text_buf[text_len] = 0;

@@ -166,8 +166,8 @@ impl Desktop {
             WindowId::Console => qoi::blit_rgba(self.back_buf, self.width, self.height, &self.theme.console_mini, ix, iy + 1),
             WindowId::Personalize => qoi::blit_rgba(self.back_buf, self.width, self.height, &self.theme.control_mini, ix, iy + 1),
             WindowId::PhotoViewer => qoi::blit_rgba(self.back_buf, self.width, self.height, &self.theme.file, ix, iy),
-            WindowId::ControlPanel | WindowId::Updater | WindowId::Osk | WindowId::TaskManager | WindowId::DiskManager | WindowId::Firewall | WindowId::ClockApp => qoi::blit_rgba(self.back_buf, self.width, self.height, &self.theme.control_mini, ix, iy + 1),
-            WindowId::Store | WindowId::MediaPlayer | WindowId::CalcSheet | WindowId::Assistant => qoi::blit_rgba(self.back_buf, self.width, self.height, &self.theme.logo_mini, ix + 1, iy + 1),
+            WindowId::ControlPanel | WindowId::Updater | WindowId::Osk | WindowId::TaskManager | WindowId::DiskManager | WindowId::Firewall | WindowId::ClockApp | WindowId::WeiBench | WindowId::RegEdit | WindowId::HexView => qoi::blit_rgba(self.back_buf, self.width, self.height, &self.theme.control_mini, ix, iy + 1),
+            WindowId::Store | WindowId::MediaPlayer | WindowId::CalcSheet | WindowId::Assistant | WindowId::MailApp | WindowId::VaultApp => qoi::blit_rgba(self.back_buf, self.width, self.height, &self.theme.logo_mini, ix + 1, iy + 1),
             WindowId::App(slot) => {
                 let (_, is_win) = crate::gui::app_host::slot_title_and_kind(slot);
                 if is_win {
@@ -179,10 +179,10 @@ impl Desktop {
         }
 
         let title_str = match id {
-            WindowId::Explorer => format!("Computador - {}", self.explorer.cwd_path),
+            WindowId::Explorer => format!("Computador [{} / {}] - {}", self.explorer_tab+1,self.explorer_tabs.len()+1,self.explorer.cwd_path),
             WindowId::SysMonitor => String::from("Central de Boas-Vindas"),
             WindowId::Notepad => format!("{} - Bloco de Notas", self.notepad.filename),
-            WindowId::Console => String::from("Prompt de Comando (C:\\)"),
+            WindowId::Console => format!("Terminal [{} / {}] - {}",self.terminal_tab+1,self.terminal_tabs.len()+1,sh.cwd_path),
             WindowId::Personalize => String::from("Personalizar Aparência e Wallpaper"),
             WindowId::PhotoViewer => format!("{} - Galeria de Fotos", self.photo_name),
             WindowId::ControlPanel => String::from("Painel de Controle"),
@@ -198,9 +198,19 @@ impl Desktop {
             WindowId::Firewall => String::from("Yasmin Firewall & Monitor de Rede"),
             WindowId::CodeEditor => format!("Yasmin Code IDE - {}", self.code_filename),
             WindowId::ClockApp => String::from("Relógio, Cronômetro & Alarme Aero"),
+            WindowId::WeiBench => String::from("Índice de Experiência do Yasmin OS (Vista WEI)"),
+            WindowId::RegEdit => String::from("Yasmin RegEdit - Editor do Registro Win32"),
+            WindowId::MailApp => String::from("Yasmin Mail - Caixa de Entrada"),
+            WindowId::VaultApp => String::from("Yasmin Vault - Cofre Criptografado SHA-256"),
+            WindowId::HexView => String::from("HexView - Inspetor ELF64 / PE32+"),
             WindowId::App(slot) => crate::gui::app_host::slot_title_and_kind(slot).0,
         };
-        self.draw_text_aero_title(r.x + 34, r.y + 7, &title_str, 13, r.w.saturating_sub(148));
+        let tabs=matches!(id,WindowId::Explorer|WindowId::Console);
+        self.draw_text_aero_title(r.x + 34, r.y + 7, &title_str, 13, r.w.saturating_sub(if tabs{280}else{148}));
+        if tabs{
+            let x=r.x+r.w-105-132;
+            for (i,label) in ["+ Aba","Trocar","- Aba"].iter().enumerate(){self.draw_text_bold(x+i*44,r.y+7,label,10,(24,43,69),42);}
+        }
 
         // 6. Barra de Navegacao DWM sobre o vidro (orbs 4x supersampled < e > + breadcrumb translucido!)
         if matches!(id, WindowId::Explorer | WindowId::SysMonitor) {
@@ -261,6 +271,11 @@ impl Desktop {
             WindowId::Firewall => self.draw_firewall_content(bx, bby, bw, bbh),
             WindowId::CodeEditor => self.draw_code_editor_content(bx, bby, bw, bbh),
             WindowId::ClockApp => self.draw_clock_app_content(bx, bby, bw, bbh),
+            WindowId::WeiBench => self.draw_wei_content(bx, bby, bw, bbh),
+            WindowId::RegEdit => self.draw_regedit_content(bx, bby, bw, bbh),
+            WindowId::MailApp => self.draw_mail_content(bx, bby, bw, bbh),
+            WindowId::VaultApp => self.draw_vault_content(bx, bby, bw, bbh),
+            WindowId::HexView => self.draw_hexview_content(bx, bby, bw, bbh),
             WindowId::App(slot) => self.draw_app_canvas_content(slot, bx, bby, bw, bbh),
         }
     }

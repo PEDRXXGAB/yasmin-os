@@ -249,7 +249,7 @@ impl Desktop {
             TrayPopup::Audio => {
                 if mx >= px + 14 && mx < px + 14 + sw && my >= py + 72 && my < py + 94 {
                     let pct = (((mx - (px + 14)) * 100) / sw.max(1)).min(100) as u8;
-                    audio::set_volume(pct);
+                    audio::set_volume(pct);self.save_theme_to_disk();
                     self.redraw_all(sh);
                 } else if my >= py + 104 && my < py + 130 {
                     audio::toggle_mute();
@@ -549,6 +549,35 @@ impl Desktop {
         let mut out = Vec::new();
         if q.is_empty() { return out; }
 
+        let user: String = self.user_name.chars().take(8).collect();
+        let mut folders = alloc::vec![String::from("C:/YASMIN"), format!("C:/USERS/{}", user)];
+        let mut seen = Vec::new();
+        while let Some(path) = folders.pop() {
+            let Ok(dir) = fat32::directory(&path) else {
+                continue;
+            };
+            if seen.contains(&dir) {
+                continue;
+            }
+            seen.push(dir);
+            for e in fat32::list_dir(dir).unwrap_or_default() {
+                if e.name == "." || e.name == ".." {
+                    continue;
+                }
+                let target = format!("{}/{}", path, e.name);
+                if e.is_dir {
+                    if e.name.to_ascii_uppercase().contains(&q) {
+                        out.push((target.clone(), target.clone()));
+                    }
+                    folders.push(target);
+                } else if e.name.to_ascii_uppercase().contains(&q) && e.name != "CODE.DRF" {
+                    out.push((target.clone(), target));
+                    if out.len() == 6 {
+                        return out;
+                    }
+                }
+            }
+        }
         let builtins = [
             ("Yasmin Assistant (AI Local)", "@ASSISTANT"),
             ("Yasmin Firewall & Monitor", "@FIREWALL"),
@@ -578,6 +607,14 @@ impl Desktop {
             ("Painel de Controle", "@CONTROLPANEL"),
             ("Yasmin Code (IDE)", "@CODE"),
             ("Relogio e Cronometro", "@CLOCK"),
+            ("Indice Experiencia Vista (WEI)", "@WEI"),
+            ("Editor Registro (RegEdit)", "@REGEDIT"),
+            ("Yasmin Mail (E-mail)", "@MAIL"),
+            ("Yasmin Vault (Cofre SHA256)", "@VAULT"),
+            ("HexView (ELF/PE Inspector)", "@HEXVIEW"),
+            ("Linux /dev/fb0 Demo (glibc)", "FB0DEMO.ELF"),
+            ("Yasmin Synth Studio AC97", "SYNTH.ELF"),
+            ("Yasmin Arkanoid Aero", "BREAKOUT.ELF"),
             ("Ferramenta de Captura (BMP)", "@CAPTURE"),
             ("Yasmin Starfighter (Space)", "SPACE.ELF"),
             ("Servidor Telnet Remoto", "TELNETD.ELF"),
@@ -637,11 +674,33 @@ impl Desktop {
     }
 
     pub(super) fn launch_search_target(&mut self, target: &str, sh: &Shell) -> ClickAction {
+        if target.starts_with("C:/") {
+            if let Ok((dir, name)) = fat32::file_location(target) {
+                if let Some(e) = fat32::find_entry(dir, name) {
+                    if e.is_dir {
+                        self.explorer.cwd_path = target.replace("/", "\\");
+                        self.explorer.cwd_cluster = e.first_cluster;
+                        self.explorer.refresh();
+                        self.open_or_focus(WindowId::Explorer, sh);
+                        return ClickAction::None;
+                    }
+                    return self.open_document(target, &e, sh);
+                }
+            }
+            self.show_toast("Pesquisa", "Arquivo ausente");
+            self.redraw_all(sh);
+            return ClickAction::None;
+        }
         match target {
             "@ASSISTANT" => { self.open_or_focus(WindowId::Assistant, sh); ClickAction::None }
             "@FIREWALL" => { self.open_or_focus(WindowId::Firewall, sh); ClickAction::None }
             "@CODE" => { self.open_or_focus(WindowId::CodeEditor, sh); ClickAction::None }
             "@CLOCK" => { self.open_or_focus(WindowId::ClockApp, sh); ClickAction::None }
+            "@WEI" => { self.open_or_focus(WindowId::WeiBench, sh); self.run_wei_benchmark(sh); ClickAction::None }
+            "@REGEDIT" => { self.load_regedit_entries(); self.open_or_focus(WindowId::RegEdit, sh); ClickAction::None }
+            "@MAIL" => { self.open_or_focus(WindowId::MailApp, sh); ClickAction::None }
+            "@VAULT" => { self.open_or_focus(WindowId::VaultApp, sh); ClickAction::None }
+            "@HEXVIEW" => { self.load_hex_sample(0); self.open_or_focus(WindowId::HexView, sh); ClickAction::None }
             "@CAPTURE" => { self.capture_screenshot_bmp(sh); ClickAction::None }
             "@WORDPAD" => { self.open_or_focus(WindowId::WordPad, sh); ClickAction::None }
             "@CALC" => { self.open_or_focus(WindowId::CalcSheet, sh); ClickAction::None }

@@ -2,6 +2,7 @@ mod app_window;
 mod chrome;
 mod dialog;
 mod extras;
+mod files;
 mod overlay;
 mod panels;
 mod session;
@@ -10,6 +11,7 @@ mod v3;
 mod v4;
 mod v6;
 mod v7;
+mod v8;
 
 use alloc::format;
 use alloc::string::{String, ToString};
@@ -89,7 +91,7 @@ const FAVORITE_LINKS: [&str; 6] = [
     "Pendrive (D:)",
 ];
 
-pub const TOTAL_WINDOW_SLOTS: usize = 19 + MAX_APP_WINDOWS;
+pub const TOTAL_WINDOW_SLOTS: usize = 24 + MAX_APP_WINDOWS;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum WindowId {
@@ -112,6 +114,11 @@ pub enum WindowId {
     Firewall,
     CodeEditor,
     ClockApp,
+    WeiBench,
+    RegEdit,
+    MailApp,
+    VaultApp,
+    HexView,
     App(usize),
 }
 
@@ -137,7 +144,12 @@ impl WindowId {
             Self::Firewall => 16,
             Self::CodeEditor => 17,
             Self::ClockApp => 18,
-            Self::App(slot) => 19 + slot.min(MAX_APP_WINDOWS - 1),
+            Self::WeiBench => 19,
+            Self::RegEdit => 20,
+            Self::MailApp => 21,
+            Self::VaultApp => 22,
+            Self::HexView => 23,
+            Self::App(slot) => 24 + slot.min(MAX_APP_WINDOWS - 1),
         }
     }
 
@@ -162,6 +174,11 @@ impl WindowId {
             Self::Firewall => String::from("Firewall"),
             Self::CodeEditor => String::from("Yasmin Code"),
             Self::ClockApp => String::from("Relogio"),
+            Self::WeiBench => String::from("Experiencia Vista"),
+            Self::RegEdit => String::from("RegEdit"),
+            Self::MailApp => String::from("Yasmin Mail"),
+            Self::VaultApp => String::from("Yasmin Vault"),
+            Self::HexView => String::from("HexView"),
             Self::App(slot) => app_host::slot_title_and_kind(slot).0,
         }
     }
@@ -181,6 +198,7 @@ impl WindowRect {
     }
 }
 
+#[derive(Clone)]
 pub struct ExplorerState {
     pub cwd_path: String,
     pub cwd_cluster: u32,
@@ -200,6 +218,7 @@ impl ExplorerState {
     }
 
     pub fn refresh(&mut self) {
+        if self.cwd_path.starts_with("D:"){self.entries.clear();return;}
         self.entries = fat32::list_dir(self.cwd_cluster).unwrap_or_default();
         self.scroll_offset = 0;
     }
@@ -239,7 +258,7 @@ impl ExplorerState {
             if self.cwd_cluster == root {
                 self.cwd_path = String::from("C:\\");
             } else if let Some(pos) = self.cwd_path.trim_end_matches('\\').rfind('\\') {
-                self.cwd_path = format!("{}\\", &self.cwd_path[..pos]);
+                self.cwd_path = String::from(&self.cwd_path[..pos]);
             } else {
                 self.cwd_path = String::from("C:\\");
             }
@@ -294,7 +313,7 @@ impl NotepadState {
 
     pub fn menu_items(tab: usize) -> &'static [&'static str] {
         match tab {
-            0 => &["Novo (NOTA.TXT)", "Abrir Leiame.txt", "Salvar no Disco C:\\", "Abrir NOTA.TXT", "Fechar"],
+            0 => &["Novo (NOTA.TXT)", "Abrir...", "Salvar como...", "Abrir NOTA.TXT", "Fechar"],
             1 => &["Inserir Data Atual", "Inserir Assinatura", "Nova linha", "Limpar tudo"],
             2 => &["Fonte Pequena (13px)", "Fonte Normal (15px)", "Fonte Grande (19px)"],
             3 => &["Alternar Tema Claro/Escuro", "Mostrar/Ocultar Status"],
@@ -308,7 +327,7 @@ impl NotepadState {
         self.open_menu = None;
         self.lines.clear();
         if let Ok(txt) = core::str::from_utf8(bytes) {
-            for line in txt.split('\n').take(40) {
+            for line in txt.split('\n') {
                 self.lines.push(line.trim_end_matches('\r').to_string());
             }
         } else {
@@ -442,8 +461,18 @@ pub struct Desktop {
     pub oobe_focus_pass: bool,
     pub oobe_abnt2: bool,
     pub oobe_status: String,
-    pub file_clipboard: Option<(String, Vec<u8>)>,
-    pub clipboard_text: String,
+    explorer_tabs:Vec<ExplorerState>,
+    terminal_tabs:Vec<Shell>,
+    explorer_tab:usize,
+    terminal_tab:usize,
+    picker:Option<files::Picker>,
+    copy_job:Option<fat32::CopyJob>,
+    custom_wallpaper:Option<String>,
+    wordpad_path:String,
+    pub file_clipboard: Option<(u32,DirEntry)>,
+    draft_dirty: bool,
+    draft_checked: bool,
+    undo_trash: Option<String>,
     pub boot_count: usize,
     pub tray_popup: Option<TrayPopup>,
     pub start_search: String,
@@ -457,6 +486,15 @@ pub struct Desktop {
     pub last_activity_sec: u64,
     pub icon_positions: [(usize, usize); 6],
     pub agenda_note: String,
+    snipping: bool,
+    snip_anchor: Option<(usize,usize)>,
+    snip_end: (usize,usize),
+    cpu_sample: Vec<(u64,u64,u64)>,
+    cpu_sample_tick: u64,
+    cpu_sort: bool,
+    task_display: Vec<(u64,String)>,
+    store_selection: usize,
+    store_page: usize,
     pub taskmgr_tab: usize,
     pub cpu_history: [u8; 32],
     pub media_playing: bool,
@@ -479,6 +517,15 @@ pub struct Desktop {
     pub timer_target_ticks: u64,
     pub weather_city: String,
     pub weather_text: String,
+    pub wei_scores: [u8; 4],
+    pub reg_entries: Vec<String>,
+    pub mail_folder: usize,
+    pub mail_sent_count: usize,
+    pub mail_draft: String,
+    pub vault_unlocked: bool,
+    pub hex_sample_idx: usize,
+    pub hex_filename: String,
+    pub hex_bytes: Vec<u8>,
     pub power_mode: u8, // 0=Economia, 1=Moderado, 2=Alto Desempenho
     pub wifi_selected: usize,
     pub wifi_pass: String,
@@ -488,6 +535,7 @@ pub struct Desktop {
     pub bt_connected: Option<String>,
     pub notif_history: Vec<(String, String)>,
     pub dark_theme: bool,
+    calc_path: String,
     pub calc_cells: Vec<String>,
     pub calc_sel: (usize, usize),
 
@@ -602,6 +650,21 @@ impl Desktop {
         let cl_w = 436usize.min(work_w.saturating_sub(120));
         let cl_h = 328usize.min(bar_y.saturating_sub(68));
         rects[18] = WindowRect { x: 256usize.min(work_w.saturating_sub(cl_w)), y: 92, w: cl_w, h: cl_h };
+        let wei_w = 548usize.min(work_w.saturating_sub(110));
+        let wei_h = 340usize.min(bar_y.saturating_sub(64));
+        rects[19] = WindowRect { x: 140usize.min(work_w.saturating_sub(wei_w)), y: 54, w: wei_w, h: wei_h };
+        let reg_w = 540usize.min(work_w.saturating_sub(110));
+        let reg_h = 336usize.min(bar_y.saturating_sub(64));
+        rects[20] = WindowRect { x: 224usize.min(work_w.saturating_sub(reg_w)), y: 84, w: reg_w, h: reg_h };
+        let mail_w = 524usize.min(work_w.saturating_sub(110));
+        let mail_h = 312usize.min(bar_y.saturating_sub(68));
+        rects[21] = WindowRect { x: 186usize.min(work_w.saturating_sub(mail_w)), y: 74, w: mail_w, h: mail_h };
+        let vlt_w = 468usize.min(work_w.saturating_sub(120));
+        let vlt_h = 304usize.min(bar_y.saturating_sub(68));
+        rects[22] = WindowRect { x: 244usize.min(work_w.saturating_sub(vlt_w)), y: 90, w: vlt_w, h: vlt_h };
+        let hex_w = 512usize.min(work_w.saturating_sub(110));
+        let hex_h = 326usize.min(bar_y.saturating_sub(68));
+        rects[23] = WindowRect { x: 196usize.min(work_w.saturating_sub(hex_w)), y: 72, w: hex_w, h: hex_h };
 
         let menu_w = 398usize.min(w.saturating_sub(16));
         let menu_h = 368usize.min(bar_y.saturating_sub(28));
@@ -644,8 +707,12 @@ impl Desktop {
             oobe_focus_pass: false,
             oobe_abnt2: true,
             oobe_status: String::new(),
+            explorer_tabs:Vec::new(),terminal_tabs:Vec::new(), explorer_tab:0,terminal_tab:0,
+            copy_job:None,picker:None,custom_wallpaper:None,wordpad_path:"C:/YASMIN/DOCUMENTO.MD".into(),
             file_clipboard: None,
-            clipboard_text: String::new(),
+            draft_dirty: false,
+            draft_checked: false,
+            undo_trash: None,
             boot_count: 1,
             tray_popup: None,
             start_search: String::new(),
@@ -659,6 +726,10 @@ impl Desktop {
             last_activity_sec: 0,
             icon_positions: [(10, 12), (10, 96), (10, 180), (10, 264), (10, 348), (10, 432)],
             agenda_note: String::from("Lembrete: Yasmin OS v2.1 pronto!"),
+            snipping:false, snip_anchor:None, snip_end:(0,0),
+            cpu_sample:Vec::new(), cpu_sample_tick:0, cpu_sort:false, task_display:Vec::new(),
+            store_selection:0,
+            store_page: 0,
             taskmgr_tab: 0,
             cpu_history: [6, 12, 18, 9, 14, 22, 16, 11, 8, 15, 20, 12, 7, 10, 14, 19, 13, 9, 11, 16, 24, 18, 12, 8, 10, 15, 11, 9, 13, 17, 12, 8],
             media_playing: false,
@@ -674,7 +745,7 @@ impl Desktop {
             win_workspace: [0u8; TOTAL_WINDOW_SLOTS],
             assist_input: String::new(),
             assist_reply: String::from("Olá! Como posso ajudar no Yasmin OS v7.0 hoje?"),
-            code_filename: String::from("DEMO.BAS"),
+            code_filename: String::from("C:/YASMIN/DEMO.BAS"),
             code_text: String::from("REM Yasmin Code IDE v7.0\nPRINT \"=== Ola do Yasmin Code! ===\"\nLET S = 0\nFOR I = 1 TO 5\nLET S = S + I\nNEXT\nPRINT S\nBEEP 780 50"),
             code_output: String::from("Clique em '> Executar' para rodar Yasmin BASIC ou .BAT!"),
             sw_running: false,
@@ -685,6 +756,15 @@ impl Desktop {
             timer_target_ticks: 0,
             weather_city: String::from("Sao_Paulo"),
             weather_text: String::from("24 C • Ensolarado"),
+            wei_scores: [64, 68, 62, 59],
+            reg_entries: Vec::new(),
+            mail_folder: 0,
+            mail_sent_count: 0,
+            mail_draft: String::from("Yasmin OS v8.0 rodando liso com /dev/fb0 Linux e Aero Vista!"),
+            vault_unlocked: false,
+            hex_sample_idx: 0,
+            hex_filename: String::from("C:\\LINUX\\LINUXRL.ELF"),
+            hex_bytes: Vec::new(),
             power_mode: 1,
             wifi_selected: 0,
             wifi_pass: String::new(),
@@ -694,14 +774,15 @@ impl Desktop {
             bt_connected: None,
             notif_history: Vec::new(),
             dark_theme: false,
+            calc_path: "C:/YASMIN/PLANILHA.CSV".into(),
             calc_cells: v4::default_calc_cells(),
             calc_sel: (3, 5),
             menu_open: false, menu_hover: None, hover_icon: None,
             menu_x: 4, menu_y: bar_y.saturating_sub(menu_h + 1), menu_w, menu_h,
             cursor_x: w / 2, cursor_y: h / 2,
         };
-        desktop.load_saved_theme_from_disk();
         desktop.load_oobe_and_apps_from_disk();
+        desktop.load_saved_theme_from_disk();
         desktop.load_agenda_note();
         Some(desktop)
     }
@@ -712,7 +793,7 @@ impl Desktop {
         (term_h.saturating_sub(24) / 18).saturating_sub(1).max(6)
     }
 
-    pub(super) fn top_visible_window(&self) -> Option<WindowId> {
+    pub(crate) fn top_visible_window(&self) -> Option<WindowId> {
         self.z_order.iter().rev().copied().find(|id| !self.minimized[id.index()])
     }
 
@@ -1111,10 +1192,11 @@ impl Desktop {
         let max_rows = content_h.saturating_sub(10) / row_h;
         let entries = self.explorer.entries.clone();
 
-        if entries.is_empty() {
+        if self.explorer.cwd_path.starts_with("D:") {self.draw_text_aa(list_x+8,list_y+10,&crate::fs::extra_fs::drive_d_summary(),12,(38,76,111),list_w);}
+        else if entries.is_empty() {
             self.draw_text_aa(list_x + 10, list_y + 12, "Pasta vazia ou unidade C:\\ não montada.", 13, (108, 126, 142), list_w);
         } else {
-            for (i, e) in entries.iter().take(max_rows).enumerate() {
+            for (i, e) in entries.iter().skip(self.explorer.scroll_offset).take(max_rows).enumerate() {
                 let ry = list_y + i * row_h;
                 if i % 2 == 1 {
                     self.fill_rect(list_x, ry, list_w, row_h - 2, (244, 249, 254));
@@ -1135,7 +1217,8 @@ impl Desktop {
                     self.draw_text_aa(list_x + list_w.saturating_sub(116), ry + 7, "App Windows EXE", 12, (22, 98, 178), 112);
                 } else {
                     qoi::blit_rgba(self.back_buf, self.width, self.height, &self.theme.file, (list_x + 8) as i32, (ry + 4) as i32);
-                    self.draw_text_aa(list_x + 34, ry + 7, &e.name, 13, (24, 38, 52), list_w.saturating_sub(110));
+                    let label = if self.explorer.cwd_path.eq_ignore_ascii_case("C:\\RECYCLE") { crate::fs::recycle::label(e) } else { e.name.clone() };
+                    self.draw_text_aa(list_x + 34, ry + 7, &label, 13, (24, 38, 52), list_w.saturating_sub(110));
                     let mut sz = StackStr::<24>::new();
                     let _ = write!(sz, "{} bytes", e.size);
                     self.draw_text_aa(list_x + list_w.saturating_sub(82), ry + 7, sz.as_str(), 12, (36, 118, 76), 76);
@@ -1318,6 +1401,8 @@ impl Desktop {
         self.draw_alt_tab_overlay();
         self.draw_flip3d_overlay();
         self.draw_dialog_box();
+        self.draw_files_overlay();
+        self.draw_snip();
         self.present_rect(0, 0, self.width, self.height);
     }
 
@@ -1336,24 +1421,19 @@ impl Desktop {
     }
 
     pub(super) fn save_theme_to_disk(&self) {
-        Self::save_theme_config(self.active_wallpaper, None, self.glass_tint);
+        self.save_theme_config(self.active_wallpaper, None, self.glass_tint);
     }
 
-    fn save_theme_config(preset_idx: usize, custom_name: Option<&str>, glass_tint: usize) {
+    fn save_theme_config(&self,preset_idx: usize, custom_name: Option<&str>, glass_tint: usize) {
         if !fat32::is_mounted() { return; }
-        let root = fat32::root_cluster();
-        let dir = match fat32::find_entry(root, "YASMIN") {
-            Some(d) if d.is_dir => d.first_cluster,
-            _ => {
-                let _ = fat32::create_dir(root, "YASMIN");
-                fat32::find_entry(root, "YASMIN").map(|d| d.first_cluster).unwrap_or(root)
-            }
-        };
+        let Ok(dir)=self.profile_dir() else{return;};
+        let custom_name=custom_name.or(self.custom_wallpaper.as_deref()).filter(|_|preset_idx==99);
         let cfg = if let Some(name) = custom_name {
             format!("[AERO]\nTEMA=WINDOWS_VISTA\nWALLPAPER={}\nGLASS={}\nCUSTOM_WP={}\n", preset_idx, glass_tint, name)
         } else {
             format!("[AERO]\nTEMA=WINDOWS_VISTA\nWALLPAPER={}\nGLASS={}\n", preset_idx, glass_tint)
         };
+        let cfg=format!("{}DARK={}\nVOLUME={}\n",cfg,self.dark_theme as u8,crate::drivers::audio::volume());
         let _ = fat32::save_file_exact(dir, "CONFIG.INI", cfg.as_bytes());
     }
 
@@ -1388,13 +1468,17 @@ impl Desktop {
         if !fat32::is_mounted() { return; }
         let root = fat32::root_cluster();
         let Some(ydir) = fat32::find_entry(root, "YASMIN").filter(|e| e.is_dir) else { return; };
-        let Some(cfg_entry) = fat32::find_entry(ydir.first_cluster, "CONFIG.INI") else { return; };
+        self.custom_wallpaper=None;self.dark_theme=false;self.glass_tint=0;crate::drivers::audio::set_volume(80);self.apply_wallpaper_preset_buf(0);
+        let cfg=self.profile_dir().ok().and_then(|d|fat32::find_entry(d,"CONFIG.INI")).or_else(||if self.user_name.eq_ignore_ascii_case("Convidado"){None}else{fat32::find_entry(ydir.first_cluster,"CONFIG.INI")});
+        let Some(cfg_entry)=cfg else{return;};
         let Ok(bytes) = fat32::read_file(&cfg_entry, 2048) else { return; };
         let Ok(txt) = core::str::from_utf8(&bytes) else { return; };
         let mut preset: Option<usize> = None;
         let mut custom_name: Option<&str> = None;
         for line in txt.lines() {
             let l = line.trim();
+            if let Some(v)=l.strip_prefix("DARK="){self.dark_theme=v=="1";}
+            if let Some(n)=l.strip_prefix("VOLUME=").and_then(|v|v.parse::<u8>().ok()){crate::drivers::audio::set_volume(n.min(100));}
             if let Some(val) = l.strip_prefix("WALLPAPER=") {
                 if let Ok(n) = val.trim().parse::<usize>() {
                     preset = Some(n);
@@ -1415,7 +1499,7 @@ impl Desktop {
                 if let Ok(ibytes) = fat32::read_file(&e, 2 * 1024 * 1024) {
                     if let Some(img) = qoi::decode_image_auto(&ibytes) {
                         qoi::fill_bg_from_image(self.bg_buf, self.width, self.height, &img);
-                        self.active_wallpaper = 99;
+                        self.custom_wallpaper=Some(cname.into());self.active_wallpaper = 99;
                         return;
                     }
                 }
@@ -1430,8 +1514,8 @@ impl Desktop {
 
     pub fn apply_wallpaper_preset(&mut self, idx: usize, sh: &Shell) {
         self.apply_wallpaper_preset_buf(idx);
-        Self::save_theme_config(idx, None, self.glass_tint);
-        self.show_toast("Papel de Parede", "Novo tema salvo em C:\\YASMIN\\CONFIG.INI");
+        self.save_theme_config(idx, None, self.glass_tint);
+        self.show_toast("Papel de Parede", "Papel de parede salvo no perfil");
         self.redraw_all(sh);
     }
 
@@ -1492,6 +1576,7 @@ impl Desktop {
     }
 
     pub fn handle_scroll(&mut self, delta: i8, sh: &Shell) {
+        if self.picker_scroll(delta,sh){return;}
         if self.screen_mode != ScreenMode::Desktop || delta == 0 { return; }
         if self.top_visible_window() == Some(WindowId::Explorer) {
             if delta > 0 {
@@ -1508,14 +1593,27 @@ impl Desktop {
 
     pub fn handle_clipboard_copy(&mut self, sh: &Shell) {
         if self.is_notepad_active() {
-            self.clipboard_text = self.notepad.lines.join("\n");
+            super::clipboard::set_text(&self.notepad.lines.join("\n"));
         } else if self.is_console_active() {
-            self.clipboard_text = String::from(sh.input_str());
+            super::clipboard::set_text(sh.input_str());
+        } else if self.is_code_editor_active() { super::clipboard::set_text(&self.code_text);
+        } else if let Some(slot)=self.active_app_slot() {
+            if let Some(pid)=app_host::push_event(slot,AppEvent::KeyChar(3)) {crate::sched::wake_pid(pid);}
         }
     }
 
     pub fn handle_clipboard_paste(&mut self, sh: &mut Shell) {
-        let clip = self.clipboard_text.clone();
+        if self.is_code_editor_active() {
+            self.handle_code_editor_key(KeyEvent::Char('\x16'), sh);
+            return;
+        }
+        if let Some(slot) = self.active_app_slot() {
+            if let Some(pid) = app_host::push_event(slot, AppEvent::KeyChar(22)) {
+                crate::sched::wake_pid(pid);
+            }
+            return;
+        }
+        let clip = super::clipboard::get_text();
         if clip.is_empty() { return; }
         if self.is_notepad_active() {
             for c in clip.chars() {
@@ -1627,6 +1725,12 @@ impl Desktop {
         if id != WindowId::Notepad { self.notepad.open_menu = None; }
         self.z_order.retain(|&w| w != id);
         self.z_order.push(id);
+        if id == WindowId::CodeEditor && !self.draft_checked {
+            self.draft_checked = true;
+            if self.offer_draft(sh) {
+                return;
+            }
+        }
         self.redraw_all(sh);
     }
 
@@ -1862,6 +1966,7 @@ impl Desktop {
             return ClickAction::None;
         }
 
+        if self.files_click(mx,my,sh){return ClickAction::None;}
         if self.handle_flip3d_click(mx, my, sh) {
             return ClickAction::None;
         }
@@ -1921,7 +2026,7 @@ impl Desktop {
                         return self.launch_search_target(target, sh);
                     }
                 } else if item >= 50 {
-                    if let Some(app) = self.installed_apps.get(item - 50).cloned() {
+                    if let Some(app) = self.menu_apps().get(item - 50).cloned() {
                         if let Some(act) = self.try_launch_system_app(&app.exe_name) {
                             return act;
                         }
@@ -1995,6 +2100,10 @@ impl Desktop {
             let max_x = close_x - 27;
             let min_x = max_x - 27;
 
+            if matches!(id,WindowId::Explorer|WindowId::Console) && my>=r.y+2 && my<r.y+24 && mx>=min_x-132 && mx<min_x {
+                let key=match (mx-(min_x-132))/44{0=>KeyEvent::NewTab,1=>KeyEvent::NextTab,_=>KeyEvent::CloseTab};
+                self.files_key(key,sh);return ClickAction::None;
+            }
             if my >= r.y + 1 && my < r.y + 22 {
                 if mx >= close_x && mx < close_x + 43 {
                     if let WindowId::App(slot) = id {
@@ -2052,16 +2161,9 @@ impl Desktop {
                         self.notepad.open_menu = None;
                         match (tab, idx) {
                             (0, 0) => { self.notepad.filename = String::from("NOTA.TXT"); self.notepad.lines = vec![String::new()]; self.notepad.status_msg = String::from("Novo arquivo pronto"); }
-                            (0, 1) => self.notepad.open_from_root("LEIAME.TXT"),
-                            (0, 2) => {
-                                let content = self.notepad.lines.join("\n");
-                                let fname = self.notepad.filename.clone();
-                                match fat32::save_file(fat32::root_cluster(), &fname, content.as_bytes()) {
-                                    Ok(s) => { self.notepad.filename = s.clone(); self.notepad.status_msg = format!("Salvo em C:\\{}!", s); self.explorer.refresh(); }
-                                    Err(e) => { self.notepad.status_msg = format!("Erro: {}", e); }
-                                }
-                            }
-                            (0, 3) => { self.notepad.open_from_root("NOTA.TXT"); self.notepad.status_msg = String::from("NOTA.TXT aberto!"); }
+                            (0, 1) => self.open_picker(WindowId::Notepad,false,sh),
+                            (0, 2) => self.open_picker(WindowId::Notepad,true,sh),
+                            (0, 3) => self.notepad.open_from_root("NOTA.TXT"),
                             (0, 4) => { self.close_window(WindowId::Notepad, sh); return ClickAction::None; }
                             (1, 0) => {
                                 let dt = rtc::read_datetime();
@@ -2109,6 +2211,7 @@ impl Desktop {
                         let bw_b = self.font.measure_width(b, 11) + 18;
                         if mx >= cx && mx < cx + bw_b {
                             match bi {
+                                0 if self.explorer.cwd_path.starts_with("D:")=>self.show_toast("D:","Volume sem acesso a arquivos"),
                                 0 => {
                                     let fname = format!("PASTA{}", (crate::arch::idt::ticks() % 90) + 10);
                                     let _ = fat32::create_dir(self.explorer.cwd_cluster, &fname);
@@ -2160,16 +2263,7 @@ impl Desktop {
                         2 => { self.explorer.open_root_subdir("WINDOWS"); self.redraw_all(sh); return ClickAction::None; }
                         3 => { self.explorer.open_root_subdir("YASMIN"); self.redraw_all(sh); return ClickAction::None; }
                         4 => { self.explorer.open_recycle_bin(); self.redraw_all(sh); return ClickAction::None; }
-                        5 => {
-                            let dinfo = crate::fs::extra_fs::drive_d_summary();
-                            self.dialog = Some(WinMessageBox {
-                                title: String::from("Pendrive / Unidade Removível (D:\\)"),
-                                text: dinfo,
-                                flags: 0,
-                            });
-                            self.redraw_all(sh);
-                            return ClickAction::None;
-                        }
+                        5 => {self.explorer.cwd_path=String::from("D:\\");self.explorer.refresh();self.redraw_all(sh);return ClickAction::None;}
                         _ => {}
                     }
                 }
@@ -2182,6 +2276,8 @@ impl Desktop {
                         if entry.is_dir {
                             self.explorer.enter_dir(&entry);
                             self.redraw_all(sh);
+                        } else if self.explorer.cwd_path.eq_ignore_ascii_case("C:\\RECYCLE") {
+                            self.restore_trash(&entry.name,sh);
                         } else if entry.name.ends_with(".ZIP") || entry.name.ends_with(".zip") {
                             if let Ok(bytes) = fat32::read_file(&entry, 2 * 1024 * 1024) {
                                 let mut names = Vec::new();
@@ -2230,31 +2326,9 @@ impl Desktop {
                                 });
                                 self.redraw_all(sh);
                             }
-                        } else if entry.name.ends_with(".ELF") || entry.name.ends_with(".elf") {
-                            if let Ok(bytes) = fat32::read_file(&entry, 8 * 1024 * 1024) {
-                                return ClickAction::RunApp { name: entry.name, bytes, is_windows: false };
-                            }
-                        } else if entry.name.ends_with(".EXE") || entry.name.ends_with(".exe") {
-                            if let Ok(bytes) = fat32::read_file(&entry, 8 * 1024 * 1024) {
-                                return ClickAction::RunApp { name: entry.name, bytes, is_windows: true };
-                            }
-                        } else if entry.name.ends_with(".BMP") || entry.name.ends_with(".bmp")
-                            || entry.name.ends_with(".PNG") || entry.name.ends_with(".png")
-                            || entry.name.ends_with(".JPG") || entry.name.ends_with(".jpg")
-                            || entry.name.ends_with(".JPEG") || entry.name.ends_with(".jpeg")
-                            || entry.name.ends_with(".QOI") || entry.name.ends_with(".qoi")
-                            || entry.name.ends_with(".PPM") || entry.name.ends_with(".ppm")
-                        {
-                            if let Ok(bytes) = fat32::read_file(&entry, 2 * 1024 * 1024) {
-                                self.open_photo_viewer(&entry.name, &bytes, sh);
-                            }
-                        } else if entry.name.ends_with(".WAV") || entry.name.ends_with(".wav") {
-                            if let Ok(bytes) = fat32::read_file(&entry, 512 * 1024) {
-                                self.play_audio_file(&entry.name, &bytes, sh);
-                            }
-                        } else if let Ok(bytes) = fat32::read_file(&entry, 8192) {
-                            self.notepad.load_file(&entry.name, &bytes);
-                            self.open_or_focus(WindowId::Notepad, sh);
+                        } else {
+                            let path=format!("{}/{}",self.explorer.cwd_path.trim_end_matches(['\\','/']),entry.name);
+                            return self.open_document(&path,&entry,sh);
                         }
                     }
                 }
@@ -2359,6 +2433,41 @@ impl Desktop {
                 }
                 return ClickAction::None;
             }
+            if id == WindowId::WeiBench {
+                let (bx, bby) = (r.x + border, r.y + top_h);
+                if mx >= bx && my >= bby {
+                    return self.handle_wei_click(mx - bx, my - bby, sh);
+                }
+                return ClickAction::None;
+            }
+            if id == WindowId::RegEdit {
+                let (bx, bby, bw) = (r.x + border, r.y + top_h, r.w.saturating_sub(border * 2));
+                if mx >= bx && my >= bby {
+                    return self.handle_regedit_click(mx - bx, my - bby, bw, sh);
+                }
+                return ClickAction::None;
+            }
+            if id == WindowId::MailApp {
+                let (bx, bby, bw) = (r.x + border, r.y + top_h, r.w.saturating_sub(border * 2));
+                if mx >= bx && my >= bby {
+                    return self.handle_mail_click(mx - bx, my - bby, bw, sh);
+                }
+                return ClickAction::None;
+            }
+            if id == WindowId::VaultApp {
+                let (bx, bby, bw) = (r.x + border, r.y + top_h, r.w.saturating_sub(border * 2));
+                if mx >= bx && my >= bby {
+                    return self.handle_vault_click(mx - bx, my - bby, bw, sh);
+                }
+                return ClickAction::None;
+            }
+            if id == WindowId::HexView {
+                let (bx, bby, bw) = (r.x + border, r.y + top_h, r.w.saturating_sub(border * 2));
+                if mx >= bx && my >= bby {
+                    return self.handle_hexview_click(mx - bx, my - bby, bw, sh);
+                }
+                return ClickAction::None;
+            }
 
             // Botao "Definir como Papel de Parede" na Galeria de Fotos
             if id == WindowId::PhotoViewer {
@@ -2381,7 +2490,8 @@ impl Desktop {
                     if let Some(ref img) = self.photo_img {
                         qoi::fill_bg_from_image(self.bg_buf, self.width, self.height, img);
                         self.active_wallpaper = 99;
-                        Self::save_theme_config(99, Some(&self.photo_name), self.glass_tint);
+                        self.custom_wallpaper=Some(self.photo_name.clone());
+                        self.save_theme_config(99, Some(&self.photo_name), self.glass_tint);
                         self.redraw_all(sh);
                     }
                     return ClickAction::None;
@@ -2406,7 +2516,7 @@ impl Desktop {
                 if my >= foot_y.saturating_sub(4) && my < foot_y + 22 {
                     let dx_btn = bx + bw.saturating_sub(106);
                     if mx >= dx_btn && mx < dx_btn + 92 {
-                        self.dark_theme = !self.dark_theme;
+                        self.dark_theme = !self.dark_theme;self.save_theme_to_disk();
                         self.notepad.dark_mode = self.dark_theme;
                         self.show_toast("Tema do Sistema", if self.dark_theme { "Modo Vista Obsidian Dark ativado!" } else { "Modo Vista Claro ativado!" });
                         self.redraw_all(sh);

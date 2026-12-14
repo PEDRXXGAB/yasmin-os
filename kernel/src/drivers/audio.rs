@@ -59,6 +59,11 @@ fn delay_loops(n: u32) {
     }
 }
 
+static AUDIO_PROBE: spin::Mutex<(&str, &str)> = spin::Mutex::new(("ausente", "ausente"));
+pub fn probe_result() -> (&'static str, &'static str) {
+    *AUDIO_PROBE.lock()
+}
+
 pub fn init() -> Option<&'static str> {
     let devs = pci::devices_snapshot();
 
@@ -68,8 +73,10 @@ pub fn init() -> Option<&'static str> {
         let cmd = pci::read_u32(dev.bus, dev.dev, dev.func, 0x04);
         pci::write_u32(dev.bus, dev.dev, dev.func, 0x04, cmd | 0x05); // I/O + Bus Master
         let bar0 = pci::read_u32(dev.bus, dev.dev, dev.func, 0x10);
+        AUDIO_PROBE.lock().0="detectado, BAR de E/S indisponivel";
         let bar1 = pci::read_u32(dev.bus, dev.dev, dev.func, 0x14);
         if (bar0 & 1) != 0 && (bar1 & 1) != 0 {
+            AUDIO_PROBE.lock().0="BAR pronto, alocacao DMA falhou";
             let nam = (bar0 & 0xFFFC) as u16;
             let nabm = (bar1 & 0xFFFC) as u16;
             if let (Some((bdl_p, bdl_v)), Some((pcm_p, pcm_v))) = (alloc_dma_pages(1), alloc_dma_pages(16)) {
@@ -99,6 +106,7 @@ pub fn init() -> Option<&'static str> {
                     muted: false,
                     mic_muted: false,
                 });
+                *AUDIO_PROBE.lock()=("DMA inicializado","nao sondado");
                 return Some("Intel AC'97 Audio (DMA)");
             }
         }
@@ -107,8 +115,10 @@ pub fn init() -> Option<&'static str> {
     // 2. Tenta Intel HD Audio (Class 04, Subclass 03)
     if let Some(dev) = devs.iter().copied().find(|d| d.class_code == 0x04 && d.subclass == 0x03) {
         pci::enable_bus_master(&dev);
+        AUDIO_PROBE.lock().1="detectado, BAR ausente";
         let bar0_phys = dev.bar0_phys();
         if bar0_phys != 0 {
+            AUDIO_PROBE.lock().1="BAR pronto, mapeamento MMIO falhou";
             if let Some(mmio) = vmm::map_mmio_region(bar0_phys, 0x4000) {
                 unsafe {
                     let gctl = (mmio + 0x08) as *mut u32;
@@ -148,6 +158,7 @@ pub fn init() -> Option<&'static str> {
                     muted: false,
                     mic_muted: false,
                 });
+                AUDIO_PROBE.lock().1=if statests==0 {"controlador ativo, sem codec"} else {"controlador e codec detectados"};
                 return Some("Intel HD Audio (HDA)");
             }
         }

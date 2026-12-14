@@ -4,15 +4,24 @@
 use alloc::string::String;
 use spin::Mutex;
 
-static CLIPBOARD: Mutex<String> = Mutex::new(String::new());
-
-pub fn set_text(s: &str) {
-    let mut guard = CLIPBOARD.lock();
-    guard.clear();
-    let max_len = s.len().min(4096);
-    guard.push_str(&s[..max_len]);
+static HISTORY: Mutex<alloc::vec::Vec<String>> = Mutex::new(alloc::vec::Vec::new());
+pub fn set_text(text: &str) {
+    let mut end = text.len().min(4096);
+    while !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    let text = &text[..end];
+    let mut history = HISTORY.lock();
+    history.retain(|item| item != text);
+    history.insert(0, String::from(text));
+    history.truncate(10);
 }
-
+pub fn history() -> alloc::vec::Vec<String> {
+    HISTORY.lock().clone()
+}
+pub fn clear() {
+    HISTORY.lock().clear();
+}
 pub fn get_text() -> String {
-    CLIPBOARD.lock().clone()
+    HISTORY.lock().first().cloned().unwrap_or_default()
 }

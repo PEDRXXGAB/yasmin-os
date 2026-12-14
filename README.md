@@ -1,6 +1,31 @@
-# Yasmin OS (v7.0)
+# Yasmin OS (v8.0)
 
-> **Sistema operacional AMD64 independente escrito do zero em Rust — sem kernel Linux, sem Windows NT e sem Unix — com multitarefa preemptiva real (`CR3` isolado), SMP multi-core, NVMe/AHCI, USB xHCI (HID + USB-Tablet absoluto + Mass Storage), Áudio AC'97/HDA, VFS + RAMDisk `/ram` + `/proc` + Pipes + GPT, tema Windows Vista Aero + Obsidian Dark, Workspaces Virtuais (`1`..`4`), Clipboard Global (`Ctrl+C`/`Ctrl+V` + syscalls `518`/`519`), Yasmin Code IDE, Relógio/Cronômetro/Alarme/Clima Aero, Ferramenta de Captura (`.BMP`), Gerenciador de Pacotes `ypkg`, Servidor Telnet Remoto (`TELNETD.ELF :2323`), Yasmin Starfighter (`SPACE.ELF`), Yasmin Assistant, Yasmin Firewall, Extrator `.ZIP` real, `AUTOEXEC.BAT`, Yasmin BSOD, TCP/IP + TLS 1.3, Painel Web Admin (`HTTPD.ELF`), FTP (`FTPD.ELF`), Live Messenger (`MSN.ELF`), Motor 3D (`RAY3D.ELF`), Linux `glibc -static` (`BusyBox`) e Win32 PE32+ Pro.**
+> **Sistema operacional AMD64 independente escrito do zero em Rust — sem kernel Linux, sem Windows NT e sem Unix — com multitarefa preemptiva real (`CR3` isolado), SMP multi-core, NVMe/AHCI, USB xHCI (HID + USB-Tablet absoluto + Mass Storage), Áudio AC'97/HDA, VFS + `/dev/fb0` Linux Framebuffer + `mmap` de arquivos + RAMDisk `/ram` + `/proc` + Pipes + GPT, tema Windows Vista Aero + Obsidian Dark, Índice de Experiência Vista (WEI Benchmark Real), Yasmin RegEdit, Yasmin Mail, Yasmin Vault (SHA-256), HexView (ELF64/PE32+), Compactador `.ZIP` + Lixeira Real, Synth Studio AC'97, Arkanoid Aero, Workspaces Virtuais (`1`..`4`), Clipboard Global (`518`/`519`), Yasmin Code IDE, Servidor Telnet Remoto (`TELNETD.ELF :2323`), TCP/IP + TLS 1.3, Linux `glibc -static` (`FB0DEMO.ELF`, `BusyBox`) e Win32 PE32+ Pro.**
+
+## Destaques da v8.0
+
+- **Subsistema Linux Gráfico (`/dev/fb0` + `FBIOGET_VSCREENINFO` + `mmap` de Arquivos):** Binários Linux reais compilados com `gcc -O2 -static` (`glibc`) podem abrir `/dev/fb0`, consultar a resolução via `ioctl`, mapear arquivos reais via `mmap()` e renderizar gráficos 32-bit em uma janela Aero (**`FB0DEMO.ELF`**)!
+- **Índice de Experiência do Windows Vista (WEI Benchmark Real):** Executa benchmarks reais de CPU (`RDTSC`), RAM, Gráficos Aero 2D e Disco FAT32, atribuindo notas de **1.0 a 7.9** no card azul oficial do Vista.
+- **Yasmin RegEdit (`C:\WINDOWS\REGISTRY.INI`):** Editor gráfico em árvore (`HKLM`/`HKCU`) conectado ao Registro persistente usado pelo subsistema Win32 `ADVAPI32.DLL`.
+- **Yasmin Mail, Cofre SHA-256 (`Yasmin Vault`) & `HexView`:** Cliente de e-mail estilo *Windows Mail*, cofre de senhas cifrado com SHA-256 FIPS 180-4 em `C:\YASMIN\VAULT.DAT` e inspetor hexadecimal/ASCII para binários ELF64 e PE32+.
+- **Compactador `.ZIP` Real (PKZIP CRC32) & Lixeira `C:\RECYCLE\`:** Geração de arquivos `.ZIP` válidos e movimentação segura para a Lixeira.
+- **Yasmin Synth Studio (`SYNTH.ELF`) & Arkanoid Aero (`BREAKOUT.ELF`):** Sequenciador musical Chiptune 8×6 no Intel AC'97 DMA + jogo clássico Breakout em Ring 3.
+
+## Arquivos e abas da v7.2
+
+- No Explorador e no terminal, use `Ctrl+T` para criar uma aba, `Ctrl+Tab` para alternar e `Ctrl+W` para fechar. Os botões na barra de título também controlam as abas. Cada terminal guarda seu diretório, histórico e saída. Uma aba com processos ativos permanece aberta.
+- Abra documentos com `Ctrl+O` e salve com `F2` no Yasmin Code, no Calc, no WordPad e no Bloco de Notas integrado. Navegue pelas pastas com o mouse, digite o nome e confirme com Enter. O seletor filtra as extensões e pede confirmação para substituir um arquivo. O Paint e o Bloco de Notas ELF usam o mesmo seletor pelos botões da janela.
+- No Explorador, use o menu de contexto para copiar um arquivo e colá-lo na pasta de destino de `C:`. O rodapé mostra os bytes gravados e o total. Pressione Esc para cancelar. O nome final aparece quando termina a gravação. A aba de `D:` mostra a identificação da unidade removível detectada.
+- Tema, papel de parede, volume e atalhos pessoais são lidos do perfil em `C:\USERS` ao entrar na conta. A Store continua usando seu catálogo compartilhado.
+
+## Desktop e ferramentas da v7.1
+
+- A Store e o terminal compartilham o registro de pacotes locais. Use `ypkg install space`, `ypkg info space` e `ypkg remove space`. Os executáveis fornecidos com o sistema continuam disponíveis no disco.
+- No Yasmin Code, `Ctrl+N` cria um programa, `F2` edita o caminho de destino e `F5` executa. Use um nome FAT 8.3 como `OLA.BAS`. O editor oferece a recuperação do rascunho na próxima abertura.
+- O Menu Iniciar pesquisa documentos na pasta do usuário e em `C:\YASMIN`. BASIC e batch abrem no editor, CSV no Calc, imagens no visualizador e WAV no player.
+- No Explorador, envie um arquivo para a Lixeira pelo menu de contexto. `Ctrl+Z` desfaz a última exclusão. Abra a Lixeira para restaurar arquivos na pasta original, inclusive após reiniciar.
+- `Win+V` abre os últimos dez textos copiados. Selecione um item com o mouse ou com as setas e Enter. `Win+Shift+S` inicia uma seleção retangular. O BMP fica em `C:\YASMIN\AAAAMMDD` com a hora e um sufixo no nome.
+- No Gerenciador de Tarefas, clique na coluna CPU para ordenar os processos pela amostra mais recente. No Prompt, `hwcheck export` grava o inventário PCI e o estado dos drivers em `C:\YASMIN\HWINFO.TXT`.
 
 ## Destaques da v7.0
 

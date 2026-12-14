@@ -25,6 +25,9 @@ pub enum ContextAction {
     ExplorerInstallExe(usize),
     ExplorerCopyEntry(usize),
     ExplorerPaste,
+    PasteHistory(usize),
+    RecoverDraft,
+    DiscardDraft,
     ExplorerRestoreEntry(usize),
     ExplorerEmptyRecycle,
     ExplorerProperties(usize),
@@ -59,6 +62,63 @@ pub struct AltTabState {
 }
 
 impl Desktop {
+    pub(super) fn restore_trash(&mut self, key: &str, sh: &Shell) {
+        match crate::fs::recycle::restore(key) {
+            Ok(()) => {
+                if self.undo_trash.as_deref() == Some(key) {
+                    self.undo_trash = None;
+                }
+                self.show_toast("Lixeira", "Arquivo restaurado");
+            }
+            Err(e) => self.show_toast("Lixeira", e),
+        }
+        self.explorer.refresh();
+        self.redraw_all(sh);
+    }
+    pub fn menu_choice_key(
+        &mut self,
+        ev: crate::drivers::keyboard::KeyEvent,
+        sh: &mut Shell,
+    ) -> bool {
+        use crate::drivers::keyboard::KeyEvent;
+        let Some(menu) = self.context_menu.as_mut() else {
+            return false;
+        };
+        if !matches!(
+            menu.items.first().map(|item| item.action),
+            Some(ContextAction::PasteHistory(_) | ContextAction::RecoverDraft)
+        ) {
+            return false;
+        }
+        match ev {
+            KeyEvent::Down => {
+                menu.hover = Some(menu.hover.map_or(0, |i| (i + 1).min(menu.items.len() - 1)))
+            }
+            KeyEvent::Up => menu.hover = Some(menu.hover.unwrap_or(1).saturating_sub(1)),
+            KeyEvent::Enter => {
+                let action = menu.items[menu.hover.unwrap_or(0)].action;
+                if !matches!(
+                    action,
+                    ContextAction::PasteHistory(_)
+                        | ContextAction::RecoverDraft
+                        | ContextAction::DiscardDraft
+                ) {
+                    return false;
+                }
+                self.context_menu = None;
+                self.execute_context_action(action, sh);
+            }
+            _ => return true,
+        }
+        self.redraw_all(sh);
+        true
+    }
+    pub fn undo_trash(&mut self, sh: &Shell) {
+        if let Some(key) = self.undo_trash.clone() {
+            self.restore_trash(&key, sh);
+        }
+    }
+
     pub fn open_context_menu(&mut self, mx: usize, my: usize, items: Vec<ContextItem>, sh: &Shell) {
         if items.is_empty() {
             return;
@@ -137,8 +197,13 @@ impl Desktop {
         None
     }
 
-    pub fn handle_right_click(&mut self, mx: usize, my: usize, sh: &mut Shell) -> Option<super::ClickAction> {
-        if self.dialog.is_some() || self.alt_tab.is_some() {
+    pub fn handle_right_click(
+        &mut self,
+        mx: usize,
+        my: usize,
+        sh: &mut Shell,
+    ) -> Option<super::ClickAction> {
+        if self.picker.is_some() || self.dialog.is_some() || self.alt_tab.is_some() {
             return None;
         }
         self.menu_open = false;
@@ -199,14 +264,15 @@ impl Desktop {
 
             // Clique direito na lista de arquivos do Explorador C:\
             if id == WindowId::Explorer {
+                if self.explorer.cwd_path.starts_with("D:"){return None;}
                 let border = 8usize;
                 let top_h = Self::window_top_chrome_h(id);
                 let (bx, bby, bw, bh) = (r.x + border, r.y + top_h, r.w.saturating_sub(border * 2), r.h.saturating_sub(top_h + border));
-                let nav_w = 136usize.min(bw / 3);
+                let nav_w = 142usize.min(bw / 3);
                 let (list_x, list_y) = (bx + nav_w + 8, bby + 29 + 6);
 
                 if mx >= list_x && my >= list_y && my < bby + bh.saturating_sub(28) {
-                    let idx = (my - list_y) / 28;
+                    let idx = self.explorer.scroll_offset + (my - list_y) / 28;
                     if let Some(entry) = self.explorer.entries.get(idx) {
                         let mut items = alloc::vec![
                             ContextItem {
@@ -233,7 +299,7 @@ impl Desktop {
                             });
                             if self.explorer.cwd_path.eq_ignore_ascii_case("C:\\RECYCLE") {
                                 items.push(ContextItem {
-                                    label: format!("Restaurar '{}' para C:\\", entry.name),
+                                    label: String::from("Restaurar na pasta original"),
                                     action: ContextAction::ExplorerRestoreEntry(idx),
                                 });
                             }
@@ -262,10 +328,11 @@ impl Desktop {
                     }
                 }
 
-                let items = alloc::vec![
+                let mut items = alloc::vec![
                     ContextItem { label: String::from("Nova Pasta (NOVA)"), action: ContextAction::ExplorerNewFolder },
                     ContextItem { label: String::from("Atualizar"), action: ContextAction::ExplorerRefresh },
                 ];
+                if self.file_clipboard.is_some(){items.push(ContextItem{label:"Colar arquivo aqui".into(),action:ContextAction::ExplorerPaste});}
                 self.open_context_menu(mx, my, items, sh);
                 return None;
             }
@@ -287,7 +354,11 @@ impl Desktop {
         None
     }
 
-    pub(super) fn execute_context_action(&mut self, action: ContextAction, sh: &mut Shell) -> super::ClickAction {
+    pub(super) fn execute_context_action(
+        &mut self,
+        action: ContextAction,
+        sh: &mut Shell,
+    ) -> super::ClickAction {
         match action {
             ContextAction::RefreshDesktop => {
                 self.explorer.refresh();
@@ -349,25 +420,10 @@ impl Desktop {
                     if entry.is_dir {
                         self.explorer.enter_dir(&entry);
                         self.redraw_all(sh);
-                    } else if entry.name.ends_with(".ELF") || entry.name.ends_with(".elf") {
-                        if let Ok(bytes) = fat32::read_file(&entry, 8 * 1024 * 1024) {
-                            return super::ClickAction::RunApp { name: entry.name, bytes, is_windows: false };
+                    } else {
+                            let path=format!("{}/{}",self.explorer.cwd_path.trim_end_matches(['\\','/']),entry.name);
+                            return self.open_document(&path,&entry,sh);
                         }
-                    } else if entry.name.ends_with(".EXE") || entry.name.ends_with(".exe") {
-                        if let Ok(bytes) = fat32::read_file(&entry, 8 * 1024 * 1024) {
-                            return super::ClickAction::RunApp { name: entry.name, bytes, is_windows: true };
-                        }
-                    } else if entry.name.ends_with(".BMP") || entry.name.ends_with(".bmp")
-                        || entry.name.ends_with(".QOI") || entry.name.ends_with(".qoi")
-                        || entry.name.ends_with(".PPM") || entry.name.ends_with(".ppm")
-                    {
-                        if let Ok(bytes) = fat32::read_file(&entry, 2 * 1024 * 1024) {
-                            self.open_photo_viewer(&entry.name, &bytes, sh);
-                        }
-                    } else if let Ok(bytes) = fat32::read_file(&entry, 8192) {
-                        self.notepad.load_file(&entry.name, &bytes);
-                        self.open_or_focus(WindowId::Notepad, sh);
-                    }
                 }
             }
             ContextAction::ExplorerInstallExe(idx) => {
@@ -379,26 +435,23 @@ impl Desktop {
             }
             ContextAction::ExplorerCopyEntry(idx) => {
                 if let Some(entry) = self.explorer.entries.get(idx).cloned() {
-                    if let Ok(bytes) = fat32::read_file(&entry, 512 * 1024) {
-                        self.file_clipboard = Some((entry.name, bytes));
-                    }
+                    self.file_clipboard=Some((self.explorer.cwd_cluster,entry));
                 }
             }
-            ContextAction::ExplorerPaste => {
-                if let Some((name, bytes)) = self.file_clipboard.clone() {
-                    let _ = fat32::save_file_exact(self.explorer.cwd_cluster, &name, &bytes);
-                    self.explorer.refresh();
-                    self.redraw_all(sh);
+            ContextAction::PasteHistory(i) => {
+                if let Some(text) = crate::gui::clipboard::history().get(i) {
+                    crate::gui::clipboard::set_text(text);
+                    self.handle_clipboard_paste(sh);
                 }
+            }
+            ContextAction::RecoverDraft => self.recover_code(sh),
+            ContextAction::DiscardDraft => { self.clear_draft(); self.redraw_all(sh); }
+            ContextAction::ExplorerPaste => {
+                self.begin_copy(sh);
             }
             ContextAction::ExplorerRestoreEntry(idx) => {
                 if let Some(entry) = self.explorer.entries.get(idx).cloned() {
-                    if let Ok(bytes) = fat32::read_file(&entry, 512 * 1024) {
-                        let _ = fat32::save_file_exact(fat32::root_cluster(), &entry.name, &bytes);
-                        let _ = fat32::remove(self.explorer.cwd_cluster, &entry.name, false);
-                        self.explorer.refresh();
-                        self.redraw_all(sh);
-                    }
+                    self.restore_trash(&entry.name,sh);
                 }
             }
             ContextAction::ExplorerEmptyRecycle => {
@@ -431,19 +484,14 @@ impl Desktop {
             }
             ContextAction::ExplorerDeleteEntry(idx) => {
                 if let Some(entry) = self.explorer.entries.get(idx).cloned() {
-                    if !entry.is_dir && !self.explorer.cwd_path.eq_ignore_ascii_case("C:\\RECYCLE") {
-                        let root = fat32::root_cluster();
-                        if fat32::find_entry(root, "RECYCLE").is_none() {
-                            let _ = fat32::create_dir(root, "RECYCLE");
-                        }
-                        if let Some(rdir) = fat32::find_entry(root, "RECYCLE").filter(|d| d.is_dir) {
-                            if let Ok(bytes) = fat32::read_file(&entry, 512 * 1024) {
-                                let _ = fat32::save_file_exact(rdir.first_cluster, &entry.name, &bytes);
-                            }
+                    if self.explorer.cwd_path.eq_ignore_ascii_case("C:\\RECYCLE") {
+                        if let Err(e) = fat32::remove(self.explorer.cwd_cluster,&entry.name,false) { self.show_toast("Lixeira",e); }
+                    } else {
+                        match crate::fs::recycle::trash(self.explorer.cwd_cluster,&self.explorer.cwd_path,&entry) {
+                            Ok(key) => { self.undo_trash=Some(key); self.show_toast("Lixeira","Arquivo movido. Ctrl+Z para desfazer."); }
+                            Err(e) => self.show_toast("Lixeira",e),
                         }
                     }
-                    let unix_dir = vfs::components_to_unix(&vfs::normalize_components("/", &self.explorer.cwd_path));
-                    let _ = vfs::unlink(&unix_dir, &entry.name);
                     self.explorer.refresh();
                     self.redraw_all(sh);
                 }

@@ -6,7 +6,7 @@ use alloc::format;
 use alloc::string::String;
 use core::fmt::Write;
 
-use super::Desktop;
+use super::{Desktop, WindowId};
 use crate::arch::{cpu_meter, idt, smp};
 use crate::drivers::audio;
 use crate::fs::fat32;
@@ -16,6 +16,44 @@ use crate::serial::StackStr;
 use crate::shell::Shell;
 
 impl Desktop {
+    pub fn sample_process_cpu(&mut self, sh: &Shell) {
+        let now = idt::ticks();
+        let elapsed = now.saturating_sub(self.cpu_sample_tick).max(1);
+        let next = sched::list_processes()
+            .iter()
+            .map(|p| {
+                let prev = self
+                    .cpu_sample
+                    .iter()
+                    .find(|s| s.0 == p.pid)
+                    .map_or(0, |s| s.1);
+                (
+                    p.pid,
+                    p.cpu_ticks,
+                    (100 * p.cpu_ticks.saturating_sub(prev) / elapsed).min(100),
+                )
+            })
+            .collect();
+        self.cpu_sample = next;
+        self.cpu_sample_tick = now;
+        if self.top_visible_window() == Some(WindowId::TaskManager) {
+            self.redraw_all(sh);
+        }
+    }
+    fn cpu_pct(&self, pid: u64) -> u64 {
+        self.cpu_sample
+            .iter()
+            .find(|s| s.0 == pid)
+            .map_or(0, |s| s.2)
+    }
+    fn task_rows(&self) -> alloc::vec::Vec<sched::ProcSnapshot> {
+        let mut rows = sched::list_processes();
+        if self.cpu_sort {
+            rows.sort_by_key(|p| core::cmp::Reverse(self.cpu_pct(p.pid)));
+        }
+        rows
+    }
+
     // ---- #1 GERENCIADOR DE TAREFAS ESTILO WINDOWS VISTA ----
 
     pub(super) fn draw_taskmgr_content(&mut self, bx: usize, by: usize, bw: usize, bh: usize) {
@@ -44,21 +82,25 @@ impl Desktop {
             self.fill_vgrad(bx + 10, cy, bw.saturating_sub(20), 22, (242, 248, 254), (218, 232, 246));
             self.draw_text_bold(bx + 18, cy + 4, "PID", 11, (26, 58, 92), 46);
             self.draw_text_bold(bx + 68, cy + 4, "Processo", 11, (26, 58, 92), 160);
+            self.draw_text_bold(bx + 180, cy + 4,"CPU %",11,(26,58,92),52);
             self.draw_text_bold(bx + 236, cy + 4, "Subsistema", 11, (26, 58, 92), 100);
             self.draw_text_bold(bx + 344, cy + 4, "RAM", 11, (26, 58, 92), 70);
             self.draw_text_bold(bx + 422, cy + 4, "Ação", 11, (26, 58, 92), 90);
 
-            let procs = sched::list_processes();
+            self.task_display.clear();
+            let procs = self.task_rows();
             for (idx, p) in procs.iter().take(8).enumerate() {
                 let ry = cy + 24 + idx * 24;
                 if ry + 24 >= by + bh.saturating_sub(30) { break; }
+                self.task_display.push((p.pid,p.name.clone()));
                 let bg = if idx % 2 == 0 { (255, 255, 255) } else { (244, 249, 254) };
                 self.fill_rect(bx + 10, ry, bw.saturating_sub(20), 23, bg);
 
                 let mut pid_s = StackStr::<12>::new();
                 let _ = write!(pid_s, "{}", p.pid);
                 self.draw_text_aa(bx + 18, ry + 5, pid_s.as_str(), 11, (30, 52, 74), 44);
-                self.draw_text_bold(bx + 68, ry + 5, &p.name, 11, (20, 44, 72), 162);
+                self.draw_text_bold(bx + 68, ry + 5, &p.name, 11, (20, 44, 72), 108);
+                self.draw_text_aa(bx+180,ry+5,&format!("{}%",self.cpu_pct(p.pid)),11,(36,72,108),52);
 
                 let kind_s = match p.kind {
                     ProcKind::KernelDesktop => "Kernel Aero",
@@ -126,7 +168,14 @@ impl Desktop {
         }
     }
 
-    pub(super) fn handle_taskmgr_click(&mut self, mx: usize, my: usize, bx: usize, by: usize, sh: &Shell) {
+    pub(super) fn handle_taskmgr_click(
+        &mut self,
+        mx: usize,
+        my: usize,
+        bx: usize,
+        by: usize,
+        sh: &Shell,
+    ) {
         let tab_y = by + 28;
         if my >= tab_y + 4 && my < tab_y + 28 {
             if mx >= bx + 12 && mx < bx + 172 {
@@ -141,12 +190,12 @@ impl Desktop {
         }
         if self.taskmgr_tab == 0 {
             let cy = tab_y + 36;
-            let procs = sched::list_processes();
-            for (idx, p) in procs.iter().take(8).enumerate() {
-                let ry = cy + 24 + idx * 24;
-                if p.pid > 0 && my >= ry && my < ry + 23 && mx >= bx + 416 && mx < bx + 512 {
-                    let _ = sched::kill_pid(p.pid);
-                    self.show_toast("Gerenciador de Tarefas", &format!("Processo '{}' (PID {}) encerrado.", p.name, p.pid));
+            if (cy..cy+22).contains(&my) && (bx+176..bx+234).contains(&mx) {self.cpu_sort=!self.cpu_sort;self.redraw_all(sh);return;}
+            for (idx,(pid,name)) in self.task_display.iter().enumerate() {
+                let ry=cy+24+idx*24;
+                if *pid>0 && (ry..ry+23).contains(&my) && (bx+416..bx+512).contains(&mx) {
+                    let message=if sched::kill_pid(*pid) {format!("Processo {} (PID {}) encerrado.",name,pid)} else {String::from("Processo ja encerrado")};
+                    self.show_toast("Gerenciador de Tarefas",&message);
                     self.redraw_all(sh);
                     return;
                 }
@@ -250,6 +299,7 @@ impl Desktop {
                     3 => audio::set_volume(audio::volume().saturating_sub(15)),
                     _ => audio::set_volume((audio::volume() + 15).min(100)),
                 }
+                if i>=3 {self.save_theme_to_disk();}
                 self.redraw_all(sh);
                 return;
             }

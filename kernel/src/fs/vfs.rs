@@ -83,6 +83,7 @@ pub enum OpenFileKind {
     ConsoleOut,
     DevNull,
     DevZero,
+    FramebufferDev { pos: usize },
     Regular {
         dir_cluster: u32,
         filename: String,
@@ -288,6 +289,7 @@ enum VirtualDev {
     Null,
     Zero,
     Console,
+    Fb0,
 }
 
 fn check_virtual_dev(comps: &[String]) -> Option<VirtualDev> {
@@ -296,6 +298,7 @@ fn check_virtual_dev(comps: &[String]) -> Option<VirtualDev> {
             "NULL" => return Some(VirtualDev::Null),
             "ZERO" => return Some(VirtualDev::Zero),
             "TTY" | "CONSOLE" | "STDOUT" => return Some(VirtualDev::Console),
+            "FB0" => return Some(VirtualDev::Fb0),
             _ => {}
         }
     }
@@ -432,6 +435,7 @@ pub fn open(cwd: &str, raw_path: &str, flags: u32) -> Result<FileHandle, i64> {
             VirtualDev::Null => OpenFileKind::DevNull,
             VirtualDev::Zero => OpenFileKind::DevZero,
             VirtualDev::Console => OpenFileKind::ConsoleOut,
+            VirtualDev::Fb0 => OpenFileKind::FramebufferDev { pos: 0 },
         };
         return Ok(Arc::new(Mutex::new(OpenFile { kind })));
     }
@@ -645,6 +649,10 @@ pub fn poll_read(handle: &FileHandle, dst: &mut [u8]) -> ReadPoll {
             dst.fill(0);
             ReadPoll::Ready(dst.len())
         }
+        OpenFileKind::FramebufferDev { .. } => {
+            dst.fill(0);
+            ReadPoll::Ready(dst.len())
+        }
         OpenFileKind::Regular { data, pos, readable, .. } => {
             if !*readable {
                 return ReadPoll::ConsoleOutErr;
@@ -685,6 +693,23 @@ pub fn poll_write(handle: &FileHandle, src: &[u8]) -> WritePoll {
         OpenFileKind::ConsoleOut => WritePoll::ConsoleOut,
         OpenFileKind::ConsoleIn => WritePoll::NotWritable,
         OpenFileKind::DevNull | OpenFileKind::DevZero => WritePoll::Ready(src.len()),
+        OpenFileKind::FramebufferDev { pos } => {
+            let slot = match crate::sched::current_win_slot() {
+                Some(s) => s,
+                None => {
+                    let pid = crate::sched::current_pid();
+                    if let Some(s) = crate::gui::app_host::create_window_for_pid(pid, false, "Linux /dev/fb0 (Ring 3)", 320, 200) {
+                        crate::sched::with_current_mut(|p| p.win_slot = Some(s));
+                        s
+                    } else {
+                        return WritePoll::Ready(src.len());
+                    }
+                }
+            };
+            crate::gui::app_host::write_fb0_bytes(slot, *pos, src);
+            *pos = (*pos + src.len()).min(320 * 200 * 4);
+            WritePoll::Ready(src.len())
+        }
         OpenFileKind::Regular {
             data,
             pos,
@@ -750,6 +775,18 @@ pub fn lseek(handle: &FileHandle, offset: i64, whence: i32) -> Result<u64, i64> 
             if next < 0 || (next as usize) > MAX_VFS_FILE_SIZE {
                 return Err(EINVAL);
             }
+            *pos = next as usize;
+            Ok(*pos as u64)
+        }
+        OpenFileKind::FramebufferDev { pos } => {
+            let fb_size: i64 = (320 * 200 * 4) as i64;
+            let base: i64 = match whence {
+                SEEK_SET => 0,
+                SEEK_CUR => *pos as i64,
+                SEEK_END => fb_size,
+                _ => return Err(EINVAL),
+            };
+            let next = base.checked_add(offset).ok_or(EINVAL)?.clamp(0, fb_size);
             *pos = next as usize;
             Ok(*pos as u64)
         }
