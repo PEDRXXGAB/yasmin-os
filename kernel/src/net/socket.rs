@@ -15,7 +15,7 @@ use crate::arch::cpu_meter;
 use crate::net::{self, TcpStream};
 
 const MAX_SOCKETS: usize = 16;
-const TLS_BUF_SIZE: usize = 16640;
+const TLS_BUF_SIZE: usize = 32768;
 
 pub struct HwRng(u64);
 
