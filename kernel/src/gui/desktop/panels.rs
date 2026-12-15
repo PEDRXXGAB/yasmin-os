@@ -3,9 +3,9 @@ use alloc::string::String;
 use alloc::vec::Vec;
 use core::fmt::Write;
 
-use super::{ClickAction, Desktop, ScreenMode, WindowId};
+use super::{ClickAction, Desktop, WindowId};
 use crate::arch::idt;
-use crate::drivers::{audio, e1000, keyboard::{self, KeyEvent}, pci, rtc};
+use crate::drivers::{keyboard::KeyEvent, rtc};
 use crate::fs::fat32;
 use crate::gui::gfx;
 use crate::net;
@@ -22,22 +22,21 @@ pub enum TrayPopup {
     Notifications,
 }
 
-const WIFI_LIST: [&str; 3] = ["Yasmin-WiFi-5G (WPA2)", "Rede_Casa_Fibra (WPA2)", "Celular_Hotspot (WPA2)"];
 const BT_DEVICES: [&str; 3] = ["Fone Aero Bluetooth", "Mouse Sem Fio BT 5.0", "Caixa de Som Yasmin"];
 
 impl Desktop {
     // ---- POPUPS INTERATIVOS DA BANDEJA (BATERIA, REDE/WIFI, BLUETOOTH, AUDIO, NOTIFICACOES, RELOGIO) ----
 
-    fn tray_popup_rect(&self, kind: TrayPopup) -> (usize, usize, usize, usize) {
+    pub(super) fn tray_popup_rect(&self, kind: TrayPopup) -> (usize, usize, usize, usize) {
         let (w, h) = match kind {
-            TrayPopup::Audio => (244usize, 214usize),
-            TrayPopup::Network => (304usize, 326usize),
+            TrayPopup::Audio => (if self.controls.expanded {302}else{96}, 294usize),
+            TrayPopup::Network => (322usize.min(self.width.saturating_sub(10)), 406usize.min(self.bar_y.saturating_sub(8))),
             TrayPopup::Clock => (256usize, 186usize),
-            TrayPopup::Battery => (286usize, 244usize),
+            TrayPopup::Battery => (308usize, if self.controls.expanded {340}else{272}),
             TrayPopup::Bluetooth => (284usize, 256usize),
             TrayPopup::Notifications => (304usize, 330usize),
         };
-        let x = self.width.saturating_sub(w + 8);
+        let x = self.width.saturating_sub(if kind==TrayPopup::Audio && !self.controls.expanded {w+38}else{w+8});
         let y = self.bar_y.saturating_sub(h + 4);
         (x, y, w, h)
     }
@@ -46,129 +45,16 @@ impl Desktop {
         let Some(kind) = self.tray_popup else { return; };
         let (px, py, pw, ph) = self.tray_popup_rect(kind);
         gfx::draw_soft_shadow(self.back_buf, self.width, self.height, px as i32, py as i32, pw as i32, ph as i32, self.bar_y, true);
+        if kind==TrayPopup::Network {self.draw_network(px,py,pw,ph);return;}
+        if kind==TrayPopup::Audio {self.draw_volume(px,py,pw,ph);return;}
+        if kind==TrayPopup::Battery {self.draw_power(px,py,pw,ph);return;}
         self.blur_rect(px, py, pw, ph, 6);
         self.fill_rect_alpha(px, py, pw, ph, (18, 30, 46), 226);
         self.fill_rect_alpha(px, py, pw, 1, (214, 238, 255), 185);
         self.fill_rect_alpha(px, py + ph - 1, pw, 1, (10, 18, 28), 230);
 
         match kind {
-            TrayPopup::Audio => {
-                self.draw_text_shadow_bold(px + 14, py + 12, "Mixer de Áudio - Yasmin OS", 12, (242, 250, 255), pw - 28);
-                self.draw_text_aa(px + 14, py + 30, audio::device_name(), 11, (168, 212, 242), pw - 28);
-
-                let vol = audio::volume();
-                let muted = audio::is_muted();
-                let mic_m = audio::is_mic_muted();
-
-                let mut vs = StackStr::<24>::new();
-                let _ = write!(vs, "Volume: {}%{}", vol, if muted { " (Mudo)" } else { "" });
-                self.draw_text_bold(px + 14, py + 54, vs.as_str(), 12, (236, 248, 255), pw - 28);
-
-                // Slider clicavel de volume (px+14 .. px+pw-14, py+76, h=14)
-                let sw = pw - 28;
-                self.fill_rect(px + 14, py + 76, sw, 14, (44, 68, 92));
-                self.fill_rect(px + 15, py + 77, sw - 2, 12, (14, 24, 36));
-                let fill = ((vol as usize) * (sw - 2)) / 100;
-                let (ct, cb) = if muted { ((136, 146, 156), (92, 100, 110)) } else { ((96, 206, 252), (32, 126, 204)) };
-                if fill > 0 {
-                    self.fill_vgrad(px + 15, py + 77, fill, 12, ct, cb);
-                }
-
-                // Botao Mutar Alto-Falante
-                let b1_y = py + 104;
-                self.fill_rect(px + 14, b1_y, sw, 26, if muted { (196, 68, 62) } else { (48, 92, 134) });
-                self.draw_text_shadow_bold(px + 24, b1_y + 6, if muted { "Alto-Falante: MUTADO (Ativar)" } else { "Mutar Alto-Falante" }, 11, (255, 255, 255), sw - 16);
-
-                // Botao Mutar Microfone / Entrada
-                let b2_y = py + 136;
-                self.fill_rect(px + 14, b2_y, sw, 26, if mic_m { (196, 68, 62) } else { (42, 112, 86) });
-                self.draw_text_shadow_bold(px + 24, b2_y + 6, if mic_m { "Microfone (Entrada): MUTADO" } else { "Microfone (Entrada): ATIVO" }, 11, (255, 255, 255), sw - 16);
-
-                // Botao Testar Som
-                let b3_y = py + 170;
-                self.fill_rect(px + 14, b3_y, sw, 28, (36, 114, 186));
-                self.draw_text_shadow_bold(px + 72, b3_y + 7, "Testar Som", 12, (255, 255, 255), sw - 16);
-            }
-            TrayPopup::Network => {
-                self.draw_text_shadow_bold(px + 14, py + 12, "Central de Rede, Wi-Fi e Hotspot", 12, (242, 250, 255), pw - 28);
-                let link_up = e1000::is_link_up();
-                let st = if link_up { "Cabo Ethernet: Conectado (1 Gbps)" } else { "Cabo Ethernet: Desconectado" };
-                self.draw_text_bold(px + 14, py + 32, st, 11, if link_up { (138, 246, 176) } else { (255, 148, 138) }, pw - 28);
-
-                let ip_s = if let Some(cfg) = net::status() {
-                    format!("IPv4: {}.{}.{}.{}  |  GW: {}.{}.{}.{}", cfg.ip[0], cfg.ip[1], cfg.ip[2], cfg.ip[3], cfg.gateway[0], cfg.gateway[1], cfg.gateway[2], cfg.gateway[3])
-                } else {
-                    String::from("IPv4: Sem IP (clique em Renovar DHCP)")
-                };
-                self.draw_text_aa(px + 14, py + 50, &ip_s, 11, (206, 228, 246), pw - 28);
-
-                self.fill_rect_alpha(px + 14, py + 70, pw - 28, 1, (148, 184, 212), 110);
-                let has_wifi = pci::devices_snapshot().iter().any(|d| d.class_code == 0x02 && d.subclass == 0x80);
-                let w_hdr = if has_wifi { "Redes Wi-Fi (Adaptador 802.11 PCI):" } else { "Redes Wi-Fi (Selecione e digite a senha):" };
-                self.draw_text_bold(px + 14, py + 76, w_hdr, 11, (220, 238, 252), pw - 28);
-
-                let sw = pw - 28;
-                for (i, ssid) in WIFI_LIST.iter().enumerate() {
-                    let wy = py + 96 + i * 28;
-                    let sel = self.wifi_selected == i;
-                    let is_conn = self.wifi_connected.as_deref() == Some(*ssid);
-                    self.fill_rect(px + 14, wy, sw, 24, if sel { (42, 102, 162) } else { (28, 46, 68) });
-                    let lbl = if is_conn { format!("{} [Conectado]", ssid) } else { String::from(*ssid) };
-                    self.draw_text_aa(px + 22, wy + 5, &lbl, 11, (242, 250, 255), sw - 16);
-                }
-
-                // Campo de senha Wi-Fi + Botao Conectar
-                let pass_y = py + 186;
-                self.fill_rect(px + 14, pass_y, sw - 92, 26, (245, 250, 255));
-                let mut stars = String::new();
-                for _ in 0..self.wifi_pass.len().min(18) { stars.push('*'); }
-                if stars.is_empty() {
-                    self.draw_text_aa(px + 20, pass_y + 6, "Digite a senha Wi-Fi...", 11, (116, 134, 152), sw - 102);
-                } else {
-                    self.draw_text_bold(px + 20, pass_y + 6, &stars, 12, (20, 42, 68), sw - 102);
-                }
-                self.fill_rect(px + 14 + sw - 86, pass_y, 86, 26, (36, 124, 198));
-                self.draw_text_shadow_bold(px + 24 + sw - 86, pass_y + 6, "Conectar", 11, (255, 255, 255), 74);
-
-                // Botao Hotspot Movel
-                let hs_y = py + 220;
-                self.fill_rect(px + 14, hs_y, sw, 26, if self.hotspot_on { (42, 146, 86) } else { (48, 72, 98) });
-                let hs_lbl = if self.hotspot_on { "Hotspot Móvel: LIGADO (Yasmin-AP)" } else { "Hotspot Móvel: Desligado (Ativar)" };
-                self.draw_text_shadow_bold(px + 26, hs_y + 6, hs_lbl, 11, (255, 255, 255), sw - 16);
-
-                // Botoes inferiores: Renovar DHCP & Abrir Navegador
-                let b1_y = py + 254;
-                self.fill_rect(px + 14, b1_y, sw / 2 - 4, 26, (36, 114, 186));
-                self.draw_text_shadow_bold(px + 24, b1_y + 6, "Renovar DHCP", 11, (255, 255, 255), sw / 2 - 12);
-                self.fill_rect(px + 18 + sw / 2, b1_y, sw / 2 - 4, 26, (42, 118, 86));
-                self.draw_text_shadow_bold(px + 28 + sw / 2, b1_y + 6, "Abrir Navegador", 11, (255, 255, 255), sw / 2 - 12);
-            }
-            TrayPopup::Battery => {
-                self.draw_text_shadow_bold(px + 14, py + 12, "Energia e Bateria (ACPI)", 12, (242, 250, 255), pw - 28);
-                let pct = match self.power_mode { 0 => 98, 2 => 94, _ => 100 };
-                let st = format!("Carga: {}%  •  Conectado na tomada (AC)", pct);
-                self.draw_text_bold(px + 14, py + 34, &st, 11, (132, 246, 168), pw - 28);
-                // Barra de carga grande
-                let sw = pw - 28;
-                self.fill_rect(px + 14, py + 56, sw, 16, (48, 74, 98));
-                self.fill_rect(px + 15, py + 57, sw - 2, 14, (14, 24, 36));
-                let fill = (pct * (sw - 2)) / 100;
-                self.fill_vgrad(px + 15, py + 57, fill, 14, (92, 238, 142), (34, 166, 82));
-
-                self.draw_text_bold(px + 14, py + 84, "Plano de Energia (Limite de Consumo):", 11, (214, 234, 252), sw);
-                let modes = [
-                    ("Economia de Energia", "Limita CPU e animações p/ durar mais"),
-                    ("Uso Moderado (Equilibrado)", "Equilíbrio entre bateria e fluidez"),
-                    ("Alto Desempenho", "Máxima velocidade CPU/Aero"),
-                ];
-                for (i, (m, desc)) in modes.iter().enumerate() {
-                    let my_b = py + 106 + i * 42;
-                    let sel = self.power_mode as usize == i;
-                    self.fill_rect(px + 14, my_b, sw, 36, if sel { (38, 114, 186) } else { (28, 46, 68) });
-                    self.draw_text_shadow_bold(px + 22, my_b + 4, m, 11, (255, 255, 255), sw - 16);
-                    self.draw_text_aa(px + 22, my_b + 19, desc, 10, (200, 224, 246), sw - 16);
-                }
-            }
+            TrayPopup::Audio|TrayPopup::Battery|TrayPopup::Network => unreachable!(),
             TrayPopup::Bluetooth => {
                 self.draw_text_shadow_bold(px + 14, py + 12, "Bluetooth e Dispositivos", 12, (242, 250, 255), pw - 28);
                 let sw = pw - 28;
@@ -240,66 +126,18 @@ impl Desktop {
         let kind = self.tray_popup?;
         let (px, py, pw, ph) = self.tray_popup_rect(kind);
         if mx < px || mx >= px + pw || my < py || my >= py + ph {
+            if my>=self.bar_y && mx>=self.width.saturating_sub(Self::TRAY_W){
+                self.handle_tray_icon_click(mx,sh);
+                return Some(ClickAction::None);
+            }
             self.tray_popup = None;
             self.redraw_all(sh);
             return None;
         }
         let sw = pw - 28;
         match kind {
-            TrayPopup::Audio => {
-                if mx >= px + 14 && mx < px + 14 + sw && my >= py + 72 && my < py + 94 {
-                    let pct = (((mx - (px + 14)) * 100) / sw.max(1)).min(100) as u8;
-                    audio::set_volume(pct);self.save_theme_to_disk();
-                    self.redraw_all(sh);
-                } else if my >= py + 104 && my < py + 130 {
-                    audio::toggle_mute();
-                    self.redraw_all(sh);
-                } else if my >= py + 136 && my < py + 162 {
-                    audio::toggle_mic_mute();
-                    self.redraw_all(sh);
-                } else if my >= py + 170 && my < py + 198 {
-                    audio::play_startup_chime();
-                }
-            }
-            TrayPopup::Network => {
-                if my >= py + 96 && my < py + 180 {
-                    let idx = (my - (py + 96)) / 28;
-                    if idx < WIFI_LIST.len() {
-                        self.wifi_selected = idx;
-                        self.redraw_all(sh);
-                    }
-                } else if my >= py + 186 && my < py + 212 && mx >= px + 14 + sw - 86 {
-                    let ssid = WIFI_LIST[self.wifi_selected.min(WIFI_LIST.len() - 1)];
-                    self.wifi_connected = Some(String::from(ssid));
-                    self.show_toast("Wi-Fi Conectado", &format!("Conectado a {}", ssid));
-                    self.redraw_all(sh);
-                } else if my >= py + 220 && my < py + 246 {
-                    self.hotspot_on = !self.hotspot_on;
-                    self.show_toast("Hotspot Móvel", if self.hotspot_on { "Hotspot 'Yasmin-AP' ativado!" } else { "Hotspot desativado." });
-                    self.redraw_all(sh);
-                } else if my >= py + 254 && my < py + 280 {
-                    if mx < px + 14 + sw / 2 {
-                        let _ = net::dhcp_discover();
-                        self.redraw_all(sh);
-                    } else {
-                        self.tray_popup = None;
-                        self.redraw_all(sh);
-                        return self.try_launch_system_app("BROWSER.ELF");
-                    }
-                }
-            }
-            TrayPopup::Battery => {
-                for i in 0..3 {
-                    let my_b = py + 106 + i * 42;
-                    if my >= my_b && my < my_b + 36 {
-                        self.power_mode = i as u8;
-                        let lbl = match i { 0 => "Economia de Energia", 2 => "Alto Desempenho", _ => "Uso Moderado" };
-                        self.show_toast("Plano de Energia", &format!("Modo alterado para: {}", lbl));
-                        self.redraw_all(sh);
-                        break;
-                    }
-                }
-            }
+            TrayPopup::Audio|TrayPopup::Battery=>self.av_click(kind,mx-px,my-py,my,sh),
+            TrayPopup::Network => return self.click_network(mx-px,my-py,pw,ph,sh),
             TrayPopup::Bluetooth => {
                 if my >= py + 36 && my < py + 64 {
                     self.bt_enabled = !self.bt_enabled;
@@ -332,6 +170,7 @@ impl Desktop {
                     self.redraw_all(sh);
                 } else if my >= qy && my < qy + 24 {
                     if mx < px + 14 + qw {
+                        self.controls.expanded=false;
                         self.tray_popup = Some(TrayPopup::Battery);
                         self.redraw_all(sh);
                     } else if mx < px + 18 + qw * 2 {
@@ -356,32 +195,6 @@ impl Desktop {
         Some(ClickAction::None)
     }
 
-    pub fn handle_tray_popup_key(&mut self, ev: KeyEvent, sh: &Shell) -> bool {
-        if self.tray_popup != Some(TrayPopup::Network) { return false; }
-        match ev {
-            KeyEvent::Char(c) if !c.is_control() => {
-                if self.wifi_pass.len() < 24 {
-                    self.wifi_pass.push(c);
-                    self.redraw_all(sh);
-                }
-                true
-            }
-            KeyEvent::Backspace => {
-                self.wifi_pass.pop();
-                self.redraw_all(sh);
-                true
-            }
-            KeyEvent::Enter => {
-                let ssid = WIFI_LIST[self.wifi_selected.min(WIFI_LIST.len() - 1)];
-                self.wifi_connected = Some(String::from(ssid));
-                self.show_toast("Wi-Fi Conectado", &format!("Conectado a {}", ssid));
-                self.redraw_all(sh);
-                true
-            }
-            _ => false,
-        }
-    }
-
     pub(super) fn handle_tray_icon_click(&mut self, mx: usize, sh: &Shell) -> bool {
         let tray_w = Self::TRAY_W;
         let x0 = self.width.saturating_sub(tray_w);
@@ -400,6 +213,7 @@ impl Desktop {
         } else {
             TrayPopup::Clock
         };
+        self.controls.expanded=false;
         self.tray_popup = if self.tray_popup == Some(target) { None } else { Some(target) };
         self.menu_open = false;
         self.context_menu = None;
@@ -619,6 +433,18 @@ impl Desktop {
             ("Osciloscopio WAV (WAVLAB)", "WAVLAB.ELF"),
             ("Cliente Chat IRC (mIRC)", "IRC.ELF"),
             ("WinPaint GDI32 (.EXE)", "WINPAINT.EXE"),
+            ("Yasmin News (RSS Ao Vivo)", "@NEWS"),
+            ("Nota Rapida (Sticky Notes)", "@STICKY"),
+            ("Backup e Restauracao", "@RESTORE"),
+            ("Monitor de Recursos (4x)", "@RESMON"),
+            ("Yasmin Slides (PowerPoint)", "@SLIDES"),
+            ("Agendador de Tarefas", "@SCHED"),
+            ("Yasmin Reader (PDF)", "@PDF"),
+            ("Lupa de Acessibilidade", "@LUPA"),
+            ("Yasmin Radio Lo-Fi AC97", "RADIO.ELF"),
+            ("Xadrez Aero vs IA", "CHESS.ELF"),
+            ("Damas Aero vs IA", "DAMAS.ELF"),
+            ("Jogo da Memoria Vista", "MEMORIA.ELF"),
             ("Linux /dev/fb0 Demo (glibc)", "FB0DEMO.ELF"),
             ("Yasmin Synth Studio AC97", "SYNTH.ELF"),
             ("Yasmin Arkanoid Aero", "BREAKOUT.ELF"),
@@ -710,6 +536,14 @@ impl Desktop {
             "@DEVMGR" => { self.open_or_focus(WindowId::DevMgr, sh); ClickAction::None }
             "@CALENDAR" => { self.open_or_focus(WindowId::CalendarApp, sh); ClickAction::None }
             "@DEFRAG" => { self.open_or_focus(WindowId::DefragApp, sh); ClickAction::None }
+            "@NEWS" => { self.refresh_news_rss(); self.open_or_focus(WindowId::NewsApp, sh); ClickAction::None }
+            "@STICKY" => { self.open_or_focus(WindowId::StickyNote, sh); ClickAction::None }
+            "@RESTORE" => { self.open_or_focus(WindowId::RestoreApp, sh); ClickAction::None }
+            "@RESMON" => { self.open_or_focus(WindowId::ResMon, sh); ClickAction::None }
+            "@SLIDES" => { self.open_or_focus(WindowId::SlidesApp, sh); ClickAction::None }
+            "@SCHED" => { self.open_or_focus(WindowId::SchedulerApp, sh); ClickAction::None }
+            "@PDF" => { self.open_or_focus(WindowId::PdfReader, sh); ClickAction::None }
+            "@LUPA" => { self.open_or_focus(WindowId::Magnifier, sh); ClickAction::None }
             "@CAPTURE" => { self.capture_screenshot_bmp(sh); ClickAction::None }
             "@WORDPAD" => { self.open_or_focus(WindowId::WordPad, sh); ClickAction::None }
             "@CALC" => { self.open_or_focus(WindowId::CalcSheet, sh); ClickAction::None }

@@ -1,6 +1,13 @@
-# Yasmin OS "Brigadeiro"
+# Yasmin OS "Cocada"
 
-> **Sistema operacional AMD64 independente escrito do zero em Rust — sem kernel Linux, sem Windows NT e sem Unix — agora com codinomes de doces brasileiros (inaugurando com a edição "Brigadeiro", seguida por Cocada, Doce de Leite, Maria-Mole, Paçoca, Pudim, Quindim...)! Conta com Yasmin Chrome responsivo em Tela Cheia com YouTube ao vivo via HTTPS TLS 1.3 + UTF-8 completo + Dark Mode, multitarefa preemptiva real (`CR3` isolado), SMP multi-core, NVMe/AHCI, USB xHCI, Áudio AC'97/HDA, VFS + `/dev/fb0` + `/dev/input/event0` + `mmap` de arquivos + RAMDisk `/ram` + `/proc` + GPT, Área de Trabalho Windows Vista Interativa (arraste, atalhos e seleção azul), Linux `glibc -static` (`FBDOOM`, `BusyBox`) e Win32 PE32+ Pro (`WINPAINT.EXE`, `REGDEMO.EXE`).**
+> **Sistema operacional AMD64 independente escrito do zero em Rust — sem kernel Linux, sem Windows NT e sem Unix — edição "Cocada" com 20 novas evoluções: Yasmin Chrome Pro (AdBlock, Barra de Progresso, Modo Leitura, Tela Cheia e YouTube Ao Vivo), Yasmin News (RSS Ao Vivo), Sticky Notes, Central de Backup & Restauração, Monitor de Recursos (4 gráficos), Yasmin Slides 2007, Agendador de Tarefas (`AUTOEXEC.BAT`), Yasmin Reader (PDF), Lupa Vista 200%, Protetor de Tela Bolhas Aero, Pesquisa Global `find`, Gerenciador de Downloads `yget`, Yasmin Radio Lo-Fi AC'97 (`RADIO.ELF`), Xadrez Aero (`CHESS.ELF`), Damas Aero (`DAMAS.ELF`) e Jogo da Memória Vista (`MEMORIA.ELF`).**
+
+## Destaques da Edição "Cocada" (20 Novidades)
+
+- **Yasmin Chrome Pro v2 (`BROWSER.ELF`):** AdBlock integrado com contador na barra, barra de progresso azul durante downloads TLS 1.3 e botão **Modo Leitura**!
+- **8 Novos Apps Nativos Vista (`cocada.rs`):** **Yasmin News (RSS)**, **Notas Autoadesivas (Sticky Notes -> `NOTES.INI`)**, **Central de Backup & Restauração (`BACKUP.INI`)**, **Monitor de Recursos (CPU/RAM/Disco/Rede)**, **Yasmin Slides 2007**, **Agendador de Tarefas**, **Yasmin Reader (PDF)** e **Lupa Vista 200%** + **Protetor de Tela Bolhas Aero**!
+- **Novos Comandos de Shell:** **`find <termo>`** (pesquisa global em `C:\`) e **`yget <host> <path> [arquivo]`** (download HTTP direto para `C:\YASMIN\`).
+- **4 Novos Apps Ring 3:** **`RADIO.ELF`** (Estúdio Lo-Fi/Synthwave AC'97), **`CHESS.ELF`** (Xadrez Aero vs IA), **`DAMAS.ELF`** (Damas Aero vs IA) e **`MEMORIA.ELF`** (Purble Pairs Vista)!
 
 ## Destaques da Edição "Brigadeiro" (Yasmin Chrome Pro)
 

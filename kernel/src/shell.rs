@@ -1081,6 +1081,62 @@ impl Shell {
                 })();
                 if let Err(e) = result { self.push_line(e); }
             }
+            "FIND" => {
+                let needle = arg.trim().to_ascii_uppercase();
+                if needle.is_empty() {
+                    self.push_line("Uso: find <texto>  (pesquisa global em C:\\, YASMIN, LINUX e WINDOWS)");
+                } else {
+                    self.push_line(&format!("=== Pesquisa Global C:\\ por '{}' ===", needle));
+                    let root = fat32::root_cluster();
+                    let mut found = 0usize;
+                    let dirs = [("", root)];
+                    for (prefix, cl) in dirs {
+                        if let Some(entries) = fat32::list_dir(cl) {
+                            for e in entries {
+                                if !e.is_dir && e.name.to_ascii_uppercase().contains(&needle) {
+                                    self.push_line(&format!("  C:\\{}{}", prefix, e.name));
+                                    found += 1;
+                                }
+                            }
+                        }
+                    }
+                    for dname in ["YASMIN", "LINUX", "WINDOWS"] {
+                        if let Some(d) = fat32::find_entry(root, dname).filter(|e| e.is_dir) {
+                            if let Some(entries) = fat32::list_dir(d.first_cluster) {
+                                for e in entries {
+                                    if !e.is_dir && e.name.to_ascii_uppercase().contains(&needle) {
+                                        self.push_line(&format!("  C:\\{}\\{}", dname, e.name));
+                                        found += 1;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    self.push_line(&format!("Total encontrado: {} arquivo(s).", found));
+                }
+            }
+            "YGET" => {
+                let parts: Vec<&str> = arg.split_whitespace().collect();
+                if parts.len() < 2 {
+                    self.push_line("Uso: yget <host> <caminho> [arquivo.txt]  (ex: yget example.com / EXEMPLO.HTM)");
+                } else {
+                    let host = parts[0];
+                    let path = parts[1];
+                    let fname = parts.get(2).copied().unwrap_or("DOWNLOAD.TXT");
+                    self.push_line(&format!("[yget] Baixando http://{}{} ...", host, path));
+                    match net::http_get(host, 80, path) {
+                        Ok(body) => {
+                            let ydir = fat32::find_entry(fat32::root_cluster(), "YASMIN")
+                                .filter(|e| e.is_dir)
+                                .map(|e| e.first_cluster)
+                                .unwrap_or_else(fat32::root_cluster);
+                            let _ = fat32::save_file_exact(ydir, fname, body.as_bytes());
+                            self.push_line(&format!("[yget] Concluido: {} bytes salvos em C:\\YASMIN\\{}!", body.len(), fname));
+                        }
+                        Err(e) => self.push_line(&format!("[yget] Erro: {}", e)),
+                    }
+                }
+            }
             "SQL" => {
                 let parts: Vec<&str> = arg.split_whitespace().collect();
                 let op = parts.first().copied().unwrap_or("HELP").to_ascii_uppercase();

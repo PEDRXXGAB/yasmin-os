@@ -2,7 +2,7 @@
 set -e
 
 echo "=== [1/4] Compilando Yasmin OS v1.1 (VFS + Pipes + GPT) + Utilitarios Ring 3 ==="
-python3 scripts/build_theme.py
+python3 -B scripts/build_theme.py
 cargo build --release
 
 CFLAGS_ELF="-O2 -ffreestanding -fno-builtin -mno-sse -mno-sse2 -static -nostdlib -no-pie -fno-pie -Wl,--build-id=none -Wl,-z,max-page-size=0x1000"
@@ -29,6 +29,10 @@ gcc $CFLAGS_ELF apps_linux/synth.c   -o apps_linux/synth.elf
 gcc $CFLAGS_ELF apps_linux/breakout.c -o apps_linux/breakout.elf
 gcc $CFLAGS_ELF apps_linux/wavlab.c  -o apps_linux/wavlab.elf
 gcc $CFLAGS_ELF apps_linux/irc.c     -o apps_linux/irc.elf
+gcc $CFLAGS_ELF apps_linux/radio.c   -o apps_linux/radio.elf
+gcc $CFLAGS_ELF apps_linux/chess.c   -o apps_linux/chess.elf
+gcc $CFLAGS_ELF apps_linux/damas.c   -o apps_linux/damas.elf
+gcc $CFLAGS_ELF apps_linux/memoria.c -o apps_linux/memoria.elf
 gcc -O2 -static apps_linux/linuxreal.c -o apps_linux/linuxreal.elf
 gcc -O2 -static apps_linux/busybox.c   -o apps_linux/busybox.elf
 gcc -O2 -static apps_linux/fb0demo.c   -o apps_linux/fb0demo.elf
@@ -129,6 +133,10 @@ mcopy -o -i "$PART_IMG" apps_linux/synth.elf    ::/LINUX/SYNTH.ELF
 mcopy -o -i "$PART_IMG" apps_linux/breakout.elf ::/LINUX/BREAKOUT.ELF
 mcopy -o -i "$PART_IMG" apps_linux/wavlab.elf   ::/LINUX/WAVLAB.ELF
 mcopy -o -i "$PART_IMG" apps_linux/irc.elf      ::/LINUX/IRC.ELF
+mcopy -o -i "$PART_IMG" apps_linux/radio.elf    ::/LINUX/RADIO.ELF
+mcopy -o -i "$PART_IMG" apps_linux/chess.elf    ::/LINUX/CHESS.ELF
+mcopy -o -i "$PART_IMG" apps_linux/damas.elf    ::/LINUX/DAMAS.ELF
+mcopy -o -i "$PART_IMG" apps_linux/memoria.elf  ::/LINUX/MEMORIA.ELF
 mcopy -o -i "$PART_IMG" apps_linux/fb0demo.elf  ::/LINUX/FB0DEMO.ELF
 mcopy -o -i "$PART_IMG" apps_linux/fbdoom.elf   ::/LINUX/FBDOOM.ELF
 printf "REM Script de inicializacao automatica Yasmin OS v6.0\necho [AUTOEXEC] Yasmin OS v6.0 inicializado com sucesso!\n" > /tmp/autoexec.bat
@@ -187,6 +195,12 @@ python3 -c 'import zipfile; z=zipfile.ZipFile("/tmp/pacote.zip","w"); z.writestr
 rm -f /tmp/paisagem.bmp /tmp/foto.png /tmp/vista.wav /tmp/pacote.zip
 if mdir -i "$EFI_IMG" ::/BOOT/YASMIN.ELF >/dev/null 2>&1; then
     mcopy -o -i "$EFI_IMG" iso_root/boot/yasmin-kernel ::/BOOT/YASMIN.ELF
+    # Atualiza somente a configuração padrão anterior, preservando menus personalizados.
+    for config in ::/boot/limine/limine.conf ::/limine.conf; do
+        if mtype -i "$EFI_IMG" "$config" | cmp -s - <(sed '1s/timeout: 0/timeout: 2/' boot/installed.conf); then
+            mcopy -o -i "$EFI_IMG" boot/installed.conf "$config"
+        fi
+    done
 fi
 
 if [ "${YASMIN_BUILD_ONLY:-0}" = "1" ]; then
@@ -200,10 +214,10 @@ SATA_ARGS="-drive id=disk_c,file=disk_c.img,if=none,format=raw -device ide-hd,dr
 NET_ARGS="-netdev user,id=net0,hostfwd=tcp::8080-:80,hostfwd=tcp::2121-:21,hostfwd=tcp::2100-:2100,hostfwd=tcp::2323-:2323,hostfwd=tcp::9000-:9000 -device e1000e,netdev=net0 -device AC97 -device qemu-xhci -device usb-tablet"
 if [ -f "/usr/share/OVMF/OVMF_CODE_4M.fd" ] && [ -f "/usr/share/OVMF/OVMF_VARS_4M.fd" ]; then
     [ -f target/OVMF_VARS_4M.fd ] || cp /usr/share/OVMF/OVMF_VARS_4M.fd target/OVMF_VARS_4M.fd
-    qemu-system-x86_64 -M q35 -smp 4 -m 512M -rtc base=localtime \
+    python3 scripts/wifi_bridge.py qemu-system-x86_64 -M q35 -smp 4 -m 512M -rtc base=localtime \
         -drive if=pflash,unit=0,format=raw,readonly=on,file=/usr/share/OVMF/OVMF_CODE_4M.fd \
         -drive if=pflash,unit=1,format=raw,file=target/OVMF_VARS_4M.fd \
         -cdrom yasmin-os.iso $SATA_ARGS $NET_ARGS -serial stdio -no-reboot -no-shutdown
 else
-    qemu-system-x86_64 -M q35 -smp 4 -m 512M -rtc base=localtime -cdrom yasmin-os.iso $SATA_ARGS $NET_ARGS -serial stdio -no-reboot -no-shutdown
+    python3 scripts/wifi_bridge.py qemu-system-x86_64 -M q35 -smp 4 -m 512M -rtc base=localtime -cdrom yasmin-os.iso $SATA_ARGS $NET_ARGS -serial stdio -no-reboot -no-shutdown
 fi

@@ -23,6 +23,7 @@ mod v6;
 mod v7;
 mod v8;
 mod v9;
+mod cocada;
 
 use alloc::format;
 use alloc::string::{String, ToString};
@@ -76,7 +77,7 @@ const NOTEPAD_TABS: [(&str, usize, usize); 5] = [
     ("Ajuda", 248, 54),
 ];
 
-pub const TOTAL_WINDOW_SLOTS: usize = 27 + MAX_APP_WINDOWS;
+pub const TOTAL_WINDOW_SLOTS: usize = 35 + MAX_APP_WINDOWS;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum WindowId {
@@ -107,6 +108,14 @@ pub enum WindowId {
     DevMgr,
     CalendarApp,
     DefragApp,
+    NewsApp,
+    StickyNote,
+    RestoreApp,
+    ResMon,
+    SlidesApp,
+    SchedulerApp,
+    PdfReader,
+    Magnifier,
     App(usize),
 }
 
@@ -140,7 +149,15 @@ impl WindowId {
             Self::DevMgr => 24,
             Self::CalendarApp => 25,
             Self::DefragApp => 26,
-            Self::App(slot) => 27 + slot.min(MAX_APP_WINDOWS - 1),
+            Self::NewsApp => 27,
+            Self::StickyNote => 28,
+            Self::RestoreApp => 29,
+            Self::ResMon => 30,
+            Self::SlidesApp => 31,
+            Self::SchedulerApp => 32,
+            Self::PdfReader => 33,
+            Self::Magnifier => 34,
+            Self::App(slot) => 35 + slot.min(MAX_APP_WINDOWS - 1),
         }
     }
 
@@ -173,6 +190,14 @@ impl WindowId {
             Self::DevMgr => String::from("Dispositivos"),
             Self::CalendarApp => String::from("Calendario"),
             Self::DefragApp => String::from("Desfragmentador"),
+            Self::NewsApp => String::from("Yasmin News"),
+            Self::StickyNote => String::from("Nota Rapida"),
+            Self::RestoreApp => String::from("Restauracao"),
+            Self::ResMon => String::from("Recursos"),
+            Self::SlidesApp => String::from("Yasmin Slides"),
+            Self::SchedulerApp => String::from("Agendador"),
+            Self::PdfReader => String::from("Yasmin PDF"),
+            Self::Magnifier => String::from("Lupa 200%"),
             Self::App(slot) => app_host::slot_title_and_kind(slot).0,
         }
     }
@@ -528,6 +553,12 @@ pub struct Desktop {
     pub hex_filename: String,
     pub hex_bytes: Vec<u8>,
     pub defrag_done: bool,
+    pub news_items: Vec<String>,
+    pub sticky_text: String,
+    pub restore_status: String,
+    pub slide_idx: usize,
+    pub slide_theme: usize,
+    pub pdf_page: usize,
     pub power_mode: u8, // 0=Economia, 1=Moderado, 2=Alto Desempenho
     network: network::Panel,
     sidebar: sidebar::Sidebar,
@@ -676,6 +707,14 @@ impl Desktop {
         let dfg_w = 524usize.min(work_w.saturating_sub(110));
         let dfg_h = 336usize.min(bar_y.saturating_sub(68));
         rects[26] = WindowRect { x: 192usize.min(work_w.saturating_sub(dfg_w)), y: 74, w: dfg_w, h: dfg_h };
+        rects[27] = WindowRect { x: 140, y: 54, w: 540usize.min(work_w.saturating_sub(110)), h: 332 };
+        rects[28] = WindowRect { x: 760usize.min(work_w.saturating_sub(280)), y: 72, w: 268, h: 256 };
+        rects[29] = WindowRect { x: 170, y: 68, w: 520usize.min(work_w.saturating_sub(110)), h: 286 };
+        rects[30] = WindowRect { x: 150, y: 58, w: 560usize.min(work_w.saturating_sub(110)), h: 356 };
+        rects[31] = WindowRect { x: 140, y: 52, w: 580usize.min(work_w.saturating_sub(110)), h: 360 };
+        rects[32] = WindowRect { x: 184, y: 76, w: 510usize.min(work_w.saturating_sub(110)), h: 296 };
+        rects[33] = WindowRect { x: 164, y: 60, w: 530usize.min(work_w.saturating_sub(110)), h: 344 };
+        rects[34] = WindowRect { x: 640usize.min(work_w.saturating_sub(360)), y: 40, w: 340, h: 220 };
 
         let menu_w = 402usize.min(w.saturating_sub(12));
         let menu_h = 540usize.min(bar_y.saturating_sub(32));
@@ -779,6 +818,12 @@ impl Desktop {
             hex_filename: String::from("C:\\LINUX\\LINUXRL.ELF"),
             hex_bytes: Vec::new(),
             defrag_done: false,
+            news_items: Vec::new(),
+            sticky_text: String::from("Lembrete Yasmin OS Cocada:\n- Testar Xadrez & Radio AC'97\n- Testar Yasmin Slides\n- Subir no GitHub!"),
+            restore_status: String::from("Pronto para criar ou restaurar um ponto de backup."),
+            slide_idx: 0,
+            slide_theme: 0,
+            pdf_page: 0,
             power_mode: 1,
             network:network::Panel::default(),
             sidebar:sidebar::Sidebar::default(),
@@ -2205,6 +2250,36 @@ impl Desktop {
                 if mx >= bx && my >= bby {
                     return self.handle_defrag_click(mx - bx, my - bby, sh);
                 }
+                return ClickAction::None;
+            }
+            if id == WindowId::NewsApp {
+                let (bx, bby, bw) = (r.x + border, r.y + top_h, r.w.saturating_sub(border * 2));
+                if mx >= bx && my >= bby { return self.handle_news_click(mx - bx, my - bby, bw, sh); }
+                return ClickAction::None;
+            }
+            if id == WindowId::StickyNote {
+                let (bx, bby, bw) = (r.x + border, r.y + top_h, r.w.saturating_sub(border * 2));
+                if mx >= bx && my >= bby { return self.handle_sticky_click(mx - bx, my - bby, bw, sh); }
+                return ClickAction::None;
+            }
+            if id == WindowId::RestoreApp {
+                let (bx, bby) = (r.x + border, r.y + top_h);
+                if mx >= bx && my >= bby { return self.handle_restore_click(mx - bx, my - bby, sh); }
+                return ClickAction::None;
+            }
+            if id == WindowId::SlidesApp {
+                let (bx, bby, bw) = (r.x + border, r.y + top_h, r.w.saturating_sub(border * 2));
+                if mx >= bx && my >= bby { return self.handle_slides_click(mx - bx, my - bby, bw, sh); }
+                return ClickAction::None;
+            }
+            if id == WindowId::SchedulerApp {
+                let (bx, bby) = (r.x + border, r.y + top_h);
+                if mx >= bx && my >= bby { return self.handle_scheduler_click(mx - bx, my - bby, sh); }
+                return ClickAction::None;
+            }
+            if id == WindowId::PdfReader {
+                let (bx, bby, bw) = (r.x + border, r.y + top_h, r.w.saturating_sub(border * 2));
+                if mx >= bx && my >= bby { return self.handle_pdf_click(mx - bx, my - bby, bw, sh); }
                 return ClickAction::None;
             }
 

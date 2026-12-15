@@ -1,7 +1,6 @@
 use core::fmt::Write;
 
-use super::{DESKTOP_ICONS, Desktop, WindowId, WindowRect, clock_vec};
-use crate::arch::{cpu_meter, smp};
+use super::{DESKTOP_ICONS, Desktop, WindowId, WindowRect};
 use crate::drivers::rtc;
 use crate::gui::{gfx, qoi};
 use crate::memory::pmm;
@@ -58,145 +57,6 @@ impl Desktop {
             self.draw_text_shadow(tx, *cy + 53, label, 11, (254, 255, 255), 92);
         }
         self.draw_desktop_marquee();
-    }
-
-    // ---- SIDEBAR VISTA ULTRASUTIL + GADGETS 4x SUPERSAMPLED ----
-
-    pub(super) fn clock_rect(&self) -> WindowRect {
-        let sx = self.width.saturating_sub(self.sidebar_w);
-        WindowRect { x: sx + 18, y: 12, w: 116, h: 116 }
-    }
-
-    pub(super) fn perf_rect(&self) -> WindowRect {
-        let sx = self.width.saturating_sub(self.sidebar_w);
-        WindowRect { x: sx + 12, y: 266, w: 128, h: 96 }
-    }
-
-    fn draw_sidebar_bg_rect(&mut self, x: usize, y: usize, w: usize, h: usize) {
-        self.restore_wallpaper_rect(x, y, w, h);
-        self.fill_rect_alpha(x, y, w, h, (8, 22, 34), 26);
-    }
-
-    pub(super) fn draw_sidebar_full(&mut self) {
-        if self.sidebar_w == 0 { return; }
-        let sx = self.width - self.sidebar_w;
-
-        // Vidro bem sutil e elegante (deixa o Aurora real brilhar atraves da Sidebar igual ao Vista!)
-        self.fill_rect_alpha(sx, 0, self.sidebar_w, self.bar_y, (8, 22, 34), 26);
-        self.fill_rect_alpha(sx, 0, 1, self.bar_y, (16, 36, 52), 75);
-        self.fill_rect_alpha(sx + 1, 0, 1, self.bar_y, (235, 248, 255), 55);
-
-        self.draw_analog_clock_gadget(0);
-
-        // Calendario Vista vidro escuro translucido (igual ao Windows Vista / 6801!)
-        let cal_x = sx + 19;
-        let cal_y = 140usize;
-        if cal_y + 118 < self.bar_y {
-            self.draw_sidebar_bg_rect(cal_x, cal_y, 114, 116);
-            qoi::blit_rgba(self.back_buf, self.width, self.height, &self.theme.calendar_bg, cal_x as i32, cal_y as i32);
-            let dt = rtc::read_datetime();
-            let mut my_hdr = StackStr::<16>::new();
-            let _ = write!(my_hdr, "{} {}", rtc::month_short(dt.month), dt.year);
-            let mut day_str = StackStr::<8>::new();
-            let _ = write!(day_str, "{:02}", dt.day);
-            let wd = rtc::weekday_pt(dt.year, dt.month, dt.day);
-
-            let wdw = self.font.measure_width(wd, 11);
-            self.draw_text_shadow(cal_x + 114usize.saturating_sub(wdw) / 2, cal_y + 15, wd, 11, (206, 224, 240), 96);
-            let dw = self.font.measure_width_ex(day_str.as_str(), 40, true);
-            self.draw_text_shadow_bold(cal_x + 114usize.saturating_sub(dw) / 2, cal_y + 34, day_str.as_str(), 40, (255, 255, 255), 86);
-            let hw = self.font.measure_width(my_hdr.as_str(), 11);
-            self.draw_text_shadow(cal_x + 114usize.saturating_sub(hw) / 2, cal_y + 88, my_hdr.as_str(), 11, (192, 214, 234), 96);
-        }
-
-        self.draw_perf_gadget();
-
-        // Gadget de Rede & Sistema (vidro escuro translucido estilo Vista, sem nota desenhada!)
-        let net_x = sx + 12;
-        let net_y = 374usize;
-        let (net_w, net_h) = (128usize, 96usize);
-        if net_y + net_h < self.bar_y {
-            self.draw_sidebar_bg_rect(net_x, net_y, net_w, net_h);
-            qoi::blit_rgba(self.back_buf, self.width, self.height, &self.theme.meter_bg, net_x as i32, net_y as i32);
-            self.draw_text_bold(net_x + 14, net_y + 14, "Yasmin OS v1.5", 11, (214, 236, 255), 100);
-            self.draw_text_aa(net_x + 14, net_y + 33, "Rede: Online (DHCP)", 10, (148, 242, 186), 100);
-            self.draw_text_aa(net_x + 14, net_y + 50, "IP: 10.0.2.15", 10, (218, 234, 248), 100);
-            self.draw_text_aa(net_x + 14, net_y + 67, "TLS 1.3 • UEFI GPT", 10, (176, 208, 232), 100);
-        }
-    }
-
-    pub(super) fn draw_analog_clock_gadget(&mut self, _uptime_secs: u64) {
-        if self.sidebar_w == 0 { return; }
-        let cr = self.clock_rect();
-        self.draw_sidebar_bg_rect(cr.x, cr.y, cr.w, cr.h);
-        qoi::blit_rgba(self.back_buf, self.width, self.height, &self.theme.clock_face, cr.x as i32, cr.y as i32);
-
-        let cx = (cr.x + cr.w / 2) as i32;
-        let cy = (cr.y + cr.h / 2) as i32;
-
-        let dt = rtc::read_datetime();
-        let sec_step = (dt.second as usize) % 60;
-        let min_step = (dt.minute as usize) % 60;
-        let hr_step = ((dt.hour as usize) % 12) * 5 + (min_step / 12);
-
-        let (hx, hy) = clock_vec(hr_step);
-        gfx::draw_line_buf(self.back_buf, self.width, self.height, cx + 1, cy + 2, cx + 1 + (hx * 21) / 100, cy + 2 + (hy * 21) / 100, (0, 0, 0), 55);
-        gfx::draw_line_buf(self.back_buf, self.width, self.height, cx, cy, cx + (hx * 21) / 100, cy + (hy * 21) / 100, (24, 30, 38), 255);
-        gfx::draw_line_buf(self.back_buf, self.width, self.height, cx + 1, cy, cx + 1 + (hx * 21) / 100, cy + (hy * 21) / 100, (24, 30, 38), 235);
-
-        let (mx, my) = clock_vec(min_step);
-        gfx::draw_line_buf(self.back_buf, self.width, self.height, cx + 1, cy + 2, cx + 1 + (mx * 32) / 100, cy + 2 + (my * 32) / 100, (0, 0, 0), 45);
-        gfx::draw_line_buf(self.back_buf, self.width, self.height, cx, cy, cx + (mx * 32) / 100, cy + (my * 32) / 100, (34, 42, 52), 255);
-
-        let (sx, sy) = clock_vec(sec_step);
-        gfx::draw_line_buf(
-            self.back_buf, self.width, self.height,
-            cx - (sx * 8) / 100, cy - (sy * 8) / 100,
-            cx + (sx * 36) / 100, cy + (sy * 36) / 100,
-            (212, 36, 32), 255,
-        );
-
-        for dy in -3i32..=3 {
-            for dx in -3i32..=3 {
-                if dx * dx + dy * dy <= 9 {
-                    let c = if dx < 0 && dy < 0 { (222, 230, 240) } else { (42, 50, 62) };
-                    self.put_px((cx + dx) as usize, (cy + dy) as usize, c.0, c.1, c.2);
-                }
-            }
-        }
-    }
-
-    pub(super) fn draw_perf_gadget(&mut self) {
-        if self.sidebar_w == 0 { return; }
-        let pr = self.perf_rect();
-        if pr.y + pr.h >= self.bar_y { return; }
-        self.draw_sidebar_bg_rect(pr.x, pr.y, pr.w, pr.h);
-        qoi::blit_rgba(self.back_buf, self.width, self.height, &self.theme.meter_bg, pr.x as i32, pr.y as i32);
-
-        let cpu_pct = cpu_meter::current_percent();
-        let cores = smp::online_cpus();
-        let mb = pmm::current_stats().map_or(0, |m| m.allocated_by_kernel_bytes / (1024 * 1024)).max(1);
-
-        let mut hdr = StackStr::<24>::new();
-        let _ = write!(hdr, "CPU: {}% ({}x)", cpu_pct, cores);
-        self.draw_text_bold(pr.x + 14, pr.y + 13, hdr.as_str(), 12, (180, 238, 255), 102);
-
-        let bw = pr.w - 30;
-        self.fill_rect(pr.x + 14, pr.y + 30, bw + 2, 10, (56, 86, 110));
-        self.fill_rect(pr.x + 15, pr.y + 31, bw, 8, (8, 14, 22));
-        let cpu_fill = ((cpu_pct as usize * bw) / 100).max(4).min(bw);
-        let (ct, cb) = if cpu_pct > 65 { ((250, 134, 96), (206, 54, 42)) } else { ((128, 230, 255), (30, 136, 206)) };
-        self.fill_vgrad(pr.x + 15, pr.y + 31, cpu_fill, 8, ct, cb);
-
-        let mut rtxt = StackStr::<24>::new();
-        let _ = write!(rtxt, "RAM: {} MB", mb);
-        self.draw_text_bold(pr.x + 14, pr.y + 46, rtxt.as_str(), 12, (138, 255, 174), 100);
-        self.fill_rect(pr.x + 14, pr.y + 63, bw + 2, 10, (56, 86, 110));
-        self.fill_rect(pr.x + 15, pr.y + 64, bw, 8, (8, 14, 22));
-        self.fill_vgrad(pr.x + 15, pr.y + 64, 12, 8, (138, 248, 158), (30, 178, 66));
-        let mut ptxt = StackStr::<28>::new();
-        let _ = write!(ptxt, "SMP • {} proc Ring 3", crate::sched::active_user_count());
-        self.draw_text_aa(pr.x + 14, pr.y + 76, ptxt.as_str(), 10, (176, 206, 228), 102);
     }
 
     // ---- BARRA DE TAREFAS PRETA PIANO BRILHANTE (30px) + ORB 3D SEM CORTE ----
@@ -291,8 +151,8 @@ impl Desktop {
                 WindowId::Console => qoi::blit_rgba(self.back_buf, self.width, self.height, &self.theme.console_mini, bix, biy + 1),
                 WindowId::Personalize => qoi::blit_rgba(self.back_buf, self.width, self.height, &self.theme.control_mini, bix, biy + 1),
                 WindowId::PhotoViewer => qoi::blit_rgba(self.back_buf, self.width, self.height, &self.theme.file, bix, biy),
-                WindowId::ControlPanel | WindowId::Updater | WindowId::Osk | WindowId::TaskManager | WindowId::DiskManager | WindowId::Firewall | WindowId::ClockApp | WindowId::WeiBench | WindowId::RegEdit | WindowId::HexView | WindowId::DevMgr | WindowId::DefragApp => qoi::blit_rgba(self.back_buf, self.width, self.height, &self.theme.control_mini, bix, biy + 1),
-                WindowId::Store | WindowId::MediaPlayer | WindowId::CalcSheet | WindowId::Assistant | WindowId::MailApp | WindowId::VaultApp | WindowId::CalendarApp => qoi::blit_rgba(self.back_buf, self.width, self.height, &self.theme.logo_mini, bix + 1, biy + 1),
+                WindowId::ControlPanel | WindowId::Updater | WindowId::Osk | WindowId::TaskManager | WindowId::DiskManager | WindowId::Firewall | WindowId::ClockApp | WindowId::WeiBench | WindowId::RegEdit | WindowId::HexView | WindowId::DevMgr | WindowId::DefragApp | WindowId::RestoreApp | WindowId::ResMon | WindowId::SchedulerApp | WindowId::Magnifier => qoi::blit_rgba(self.back_buf, self.width, self.height, &self.theme.control_mini, bix, biy + 1),
+                WindowId::Store | WindowId::MediaPlayer | WindowId::CalcSheet | WindowId::Assistant | WindowId::MailApp | WindowId::VaultApp | WindowId::CalendarApp | WindowId::NewsApp | WindowId::StickyNote | WindowId::SlidesApp | WindowId::PdfReader => qoi::blit_rgba(self.back_buf, self.width, self.height, &self.theme.logo_mini, bix + 1, biy + 1),
                 WindowId::App(slot) if crate::gui::app_host::slot_title_and_kind(*slot).1 => {
                     qoi::blit_rgba(self.back_buf, self.width, self.height, &self.theme.winapp_mini, bix, biy + 1);
                 }
@@ -325,23 +185,17 @@ impl Desktop {
         self.draw_taskbar_glass(x0,self.width);
         self.fill_rect_alpha(x0,self.bar_y+2,1,self.bar_h-2,(216,239,255),96);
 
-        // 1. Bateria ACPI (x0+6..x0+22)
-        let (bx_bat, by_bat) = (x0 + 6, self.bar_y + 10);
-        self.fill_rect(bx_bat, by_bat + 1, 11, 8, (186, 224, 248));
-        self.fill_rect(bx_bat + 11, by_bat + 3, 2, 4, (186, 224, 248));
-        let bat_col = match self.power_mode {
-            0 => (246, 196, 68),  // Economia
-            2 => (92, 212, 255),  // Alto Desempenho
-            _ => (58, 214, 118),  // Moderado
-        };
-        self.fill_rect(bx_bat + 1, by_bat + 2, 9, 6, bat_col);
-
-        // 2. Rede / Wi-Fi (x0+24..x0+40)
-        let (nx, ny) = (x0 + 25, self.bar_y + 10);
-        let net_ok = crate::net::status().is_some_and(|s| s.dhcp_ok && s.link_up) || self.wifi_connected.is_some();
-        self.fill_rect(nx, ny, 10, 8, (136, 224, 255));
-        self.fill_rect(nx + 1, ny + 1, 8, 5, if net_ok { (44, 198, 114) } else { (24, 114, 172) });
-        self.fill_rect(nx + 4, ny + 8, 2, 2, (206, 236, 252));
+        let (bx,by)=(x0+4,self.bar_y+10);
+        self.fill_rect(bx,by,14,10,(225,239,246));
+        self.fill_rect(bx+14,by+3,2,4,(220,233,240));
+        self.fill_rect(bx+1,by+1,12,8,(37,51,63));
+        if let crate::drivers::wifi::Battery::Reading{percent,..}=self.network.radio.battery{
+            let n=(percent as usize*12+50)/100;
+            if n>0{self.fill_vgrad(bx+1,by+1,n,8,(208,250,113),if percent<=15{(221,70,31)}else{(48,151,40)});}
+        }
+        self.fill_rect_alpha(bx+1,by+1,12,3,(255,255,255),65);
+        let ny=self.bar_y+10;
+        self.tray_network_icon(x0+23,ny.saturating_sub(3));
 
         // 3. Bluetooth (x0+42..x0+56)
         let btx = x0 + 42;
@@ -350,15 +204,7 @@ impl Desktop {
         self.draw_text_bold(btx + 2, ny.saturating_sub(1), "B", 10, (255, 255, 255), 10);
 
         // 4. Som (x0+58..x0+72)
-        let vx = x0 + 59;
-        self.fill_rect(vx, ny + 3, 3, 4, (224, 240, 252));
-        self.fill_rect(vx + 3, ny + 1, 3, 8, (242, 250, 255));
-
-        for d in 0..4 {
-            self.fill_rect(vx+3+d,ny+3-d,1,4+2*d,(238,248,255));
-            self.fill_rect(vx+8+d/2,ny+1+d,1,1,(211,251,255));
-            self.fill_rect(vx+8+d/2,ny+8-d,1,1,(211,251,255));
-        }
+        self.speaker(x0+57,ny-3,1,true);
         // 5. Central de Notificacoes (x0+74..x0+92)
         let nfx = x0 + 75;
         self.fill_rect(nfx, ny + 1, 12, 8, (218, 238, 254));

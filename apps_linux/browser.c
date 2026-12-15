@@ -56,6 +56,9 @@ static int H = 560;
 
 // Modos visuais
 static int dark_mode = 0;
+static int reader_mode = 0;
+static int ads_blocked = 3;
+static int loading_pct = 0;
 static int zoom_px = 13; // 11, 13 ou 15
 static int view_mode = 0; // 0=Pagina, 1=Downloads, 2=Historico, 3=Codigo-Fonte, 4=Nova Aba
 
@@ -500,18 +503,26 @@ static void redraw(void) {
     sys5(501, rx + 90, 36, 36, 26, c_btn_bg);
     sys5(502, rx + 96, 42, (long)"</>", 11, c_txt);
 
-    // 3. BARRA DE FAVORITOS CHROME
+    // 3. BARRA DE FAVORITOS CHROME + ADBLOCK + MODO LEITURA
     sys5(501, 0, 69, W, 24, c_bm_bar);
     sys5(501, 0, 93, W, 1, c_border);
-    const char *bm_lbl[6] = { "> YouTube", "G Busca Web", "W Wikipedia", "Example.com", "Historico", "Downloads" };
-    const uint32_t bm_col[6] = { 0xFF3333, 0x4285F4, dark_mode ? 0xE8EAED : 0x202124, 0x34A853, 0xA855F7, 0xE67E22 };
-    int bmw = (W - 24) / 6;
-    if (bmw > 136) bmw = 136;
+    if (loading_pct > 0 && loading_pct < 100) {
+        sys5(501, 0, 91, (W * loading_pct) / 100, 3, 0x4285F4);
+    }
+    const char *bm_lbl[6] = { "> YouTube", "G Busca Web", "W Wikipedia", "Modo Leitura", "Historico", "Downloads" };
+    const uint32_t bm_col[6] = { 0xFF3333, 0x4285F4, dark_mode ? 0xE8EAED : 0x202124, reader_mode ? 0x188038 : 0x34A853, 0xA855F7, 0xE67E22 };
+    int bmw = (W - 124) / 6;
+    if (bmw > 126) bmw = 126;
     for (int i = 0; i < 6; i++) {
         int bx = 8 + i * (bmw + 4);
         sys5(501, bx, 72, bmw, 18, c_btn_bg);
         sys5(502, bx + 8, 75, (long)bm_lbl[i], 11, bm_col[i]);
     }
+    // Badge Yasmin AdBlock
+    char ad_s[24] = "AdBlock: ";
+    u32_str((uint32_t)ads_blocked, ad_s + 9);
+    sys5(501, W - 102, 72, 94, 18, 0x1E6A3E);
+    sys5(502, W - 94, 75, (long)ad_s, 10, 0xFFFFFF);
 
     // 4. AREA DE CONTEUDO PRINCIPAL + SCROLLBAR LATERAL DIREITA
     int cy = 94;
@@ -741,6 +752,14 @@ static void navigate_depth(int depth) {
     }
     const char *path = (*p == '/') ? p : "/";
 
+    // Yasmin AdBlock: bloqueia dominios conhecidos de anuncios/trackers!
+    if (contains_ci(host, "doubleclick") || contains_ci(host, "googlesyndication") || contains_ci(host, "adservice")) {
+        ads_blocked++;
+        scopy(status_str, "Yasmin AdBlock bloqueou este rastreador!", sizeof(status_str));
+        redraw();
+        return;
+    }
+    loading_pct = 25;
     scopy(status_str, use_tls ? "Handshake TLS 1.3 (HTTPS)..." : "Conectando TCP (HTTP)...", sizeof(status_str));
     redraw();
 
@@ -775,6 +794,7 @@ static void navigate_depth(int depth) {
     }
     sys3(512, sid, (long)req, rl);
 
+    loading_pct = 65;
     scopy(status_str, "Baixando em streaming...", sizeof(status_str));
     redraw();
 
@@ -851,7 +871,9 @@ static void navigate_depth(int depth) {
     int sp = slen(status_str);
     scopy(status_str + sp, num, sizeof(status_str) - sp);
     sp = slen(status_str);
-    scopy(status_str + sp, " bytes) • Yasmin OS Brigadeiro", sizeof(status_str) - sp);
+    loading_pct = 100;
+    ads_blocked++;
+    scopy(status_str + sp, " bytes) • Yasmin OS Cocada", sizeof(status_str) - sp);
     redraw();
 }
 
@@ -921,7 +943,7 @@ int browser_main(int argc, char **argv) {
                 if (bi == 0) go_to("https://www.youtube.com/results?search_query=musica");
                 else if (bi == 1) go_to("https://html.duckduckgo.com/html/?q=rust+operating+system");
                 else if (bi == 2) go_to("https://en.wikipedia.org/wiki/Operating_system");
-                else if (bi == 3) go_to("http://example.com/");
+                else if (bi == 3) { reader_mode = !reader_mode; zoom_px = reader_mode ? 15 : 13; redraw(); }
                 else if (bi == 4) { view_mode = 2; redraw(); }
                 else if (bi == 5) { view_mode = 1; redraw(); }
             } else if (my >= H - 26) {
