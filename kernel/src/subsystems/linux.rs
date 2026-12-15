@@ -1128,6 +1128,15 @@ pub fn handle_syscall(regs: &SyscallRegs) -> i64 {
                 sched::sleep_current_ms(40);
             }
         }
+        521 => {
+            // yasmin_win_size() -> ((width << 16) | height) da janela Ring 3 atual
+            if let Some(ws) = sched::current_win_slot() {
+                let (w, h) = app_host::slot_size(ws);
+                ((w as i64) << 16) | (h as i64)
+            } else {
+                0
+            }
+        }
         530 => {
             // yasmin_audio_play_tone(freq_hz, duration_ms)
             crate::drivers::audio::play_tone(regs.rdi as u32, regs.rsi as u32);

@@ -2,6 +2,12 @@ mod aero;
 mod welcome;
 mod app_window;
 mod chrome;
+mod glass;
+mod flip;
+mod sidebar;
+mod boot;
+mod network;
+mod energy_audio;
 mod dialog;
 mod extras;
 mod explorer;
@@ -436,7 +442,9 @@ pub struct Desktop {
     pub dialog: Option<WinMessageBox>,
     pub context_menu: Option<ContextMenuState>,
     pub alt_tab: Option<AltTabState>,
-    pub flip3d: Option<AltTabState>,
+    pub flip3d: Option<flip::Flip>,
+    flip_surface:Option<&'static mut [u32]>,
+    caption_hot: Option<(WindowId,usize)>,
     pub active_wallpaper: usize,
     pub photo_name: String,
     pub photo_img: Option<qoi::RgbaImage>,
@@ -521,10 +529,9 @@ pub struct Desktop {
     pub hex_bytes: Vec<u8>,
     pub defrag_done: bool,
     pub power_mode: u8, // 0=Economia, 1=Moderado, 2=Alto Desempenho
-    pub wifi_selected: usize,
-    pub wifi_pass: String,
-    pub wifi_connected: Option<String>,
-    pub hotspot_on: bool,
+    network: network::Panel,
+    sidebar: sidebar::Sidebar,
+    controls: energy_audio::Controls,
     pub bt_enabled: bool,
     pub bt_connected: Option<String>,
     pub notif_history: Vec<(String, String)>,
@@ -695,7 +702,7 @@ impl Desktop {
             dialog: None,
             context_menu: None,
             alt_tab: None,
-            flip3d: None,
+            flip3d: None, flip_surface:None,caption_hot:None,
             active_wallpaper: 0,
             photo_name: String::new(),
             photo_img: None,
@@ -761,7 +768,7 @@ impl Desktop {
             timer_preset_secs: 30,
             timer_target_ticks: 0,
             weather_city: String::from("Sao_Paulo"),
-            weather_text: String::from("24 C • Ensolarado"),
+            weather_text: String::from("Sem leitura"),
             wei_scores: [64, 68, 62, 59],
             reg_entries: Vec::new(),
             mail_folder: 0,
@@ -773,10 +780,9 @@ impl Desktop {
             hex_bytes: Vec::new(),
             defrag_done: false,
             power_mode: 1,
-            wifi_selected: 0,
-            wifi_pass: String::new(),
-            wifi_connected: None,
-            hotspot_on: false,
+            network:network::Panel::default(),
+            sidebar:sidebar::Sidebar::default(),
+            controls:energy_audio::Controls::default(),
             bt_enabled: true,
             bt_connected: None,
             notif_history: Vec::new(),
@@ -831,7 +837,7 @@ impl Desktop {
 
     pub fn redraw_console_only(&mut self, sh: &Shell) {
         if !self.is_console_active() { return; }
-        if self.menu_open { self.redraw_all(sh);return; }
+        if self.menu_open || self.flip3d.is_some() || self.tray_popup.is_some() || self.sidebar.gallery { self.redraw_all(sh);return; }
         let r = self.rects[WindowId::Console.index()];
         self.draw_console_inner(r.x + 8, r.y + 31, r.w.saturating_sub(16), r.h.saturating_sub(39), sh);
         self.cache_window(WindowId::Console,r);
@@ -1007,6 +1013,13 @@ impl Desktop {
     // ---- PRESENT RAPIDO RAM -> VRAM + CURSOR ----
 
     pub(super) fn present_rect(&self, x0: usize, y0: usize, rw: usize, rh: usize) {
+        self.present_pixels(x0,y0,rw,rh);
+        if rects_overlap(x0, y0, rw, rh, self.cursor_x, self.cursor_y, CURSOR_W, CURSOR_H) {
+            self.draw_cursor_direct();
+        }
+    }
+
+    fn present_pixels(&self, x0: usize, y0: usize, rw: usize, rh: usize) {
         let x1 = (x0 + rw).min(self.width);
         let y1 = (y0 + rh).min(self.height);
         if x1 <= x0 || y1 <= y0 { return; }
@@ -1032,9 +1045,7 @@ impl Desktop {
                 }
             }
         }
-        if rects_overlap(x0, y0, count, y1 - y0, self.cursor_x, self.cursor_y, CURSOR_W, CURSOR_H) {
-            self.draw_cursor_direct();
-        }
+
     }
 
     fn draw_cursor_direct(&self) {
@@ -1178,6 +1189,7 @@ impl Desktop {
     }
 
     pub fn draw_taskbar_tray(&mut self, uptime_secs: u64, used_kb: u64) {
+        if self.flip3d.is_some(){return;}
         if self.screen_mode != ScreenMode::Desktop {
             return;
         }
@@ -1192,16 +1204,7 @@ impl Desktop {
         if self.has_maximized_window() {
             return;
         }
-        let cr = self.clock_rect();
-        if self.sidebar_w > 0 && !self.is_rect_covered_by_window(cr) {
-            self.draw_analog_clock_gadget(uptime_secs);
-            self.present_rect(cr.x, cr.y, cr.w, cr.h);
-        }
-        let pr = self.perf_rect();
-        if self.sidebar_w > 0 && !self.is_rect_covered_by_window(pr) {
-            self.draw_perf_gadget();
-            self.present_rect(pr.x, pr.y, pr.w + 4, pr.h + 4);
-        }
+        if self.tray_popup.is_none(){self.tick_sidebar();}
     }
 
     pub fn redraw_all(&mut self, sh: &Shell) {
@@ -1220,6 +1223,11 @@ impl Desktop {
             self.present_rect(0, 0, self.width, self.height);
             return;
         }
+        if self.flip3d.is_some() {
+            self.draw_flip3d(sh);
+            self.present_rect(0,0,self.width,self.height);
+            return;
+        }
         self.restore_wallpaper_rect(0, 0, self.width, self.bar_y);
         self.draw_desktop_icons();
         if !self.has_maximized_window() {
@@ -1236,19 +1244,19 @@ impl Desktop {
         self.draw_taskbar_full();
         self.draw_aero_peek();
         if self.menu_open { self.draw_start_menu_inner(); }
-        self.draw_tray_popup();
         self.draw_toast();
+        self.draw_tray_popup();
         self.draw_context_menu();
         self.draw_alt_tab_overlay();
-        self.draw_flip3d_overlay();
         self.draw_dialog_box();
         self.draw_files_overlay();
+        self.draw_gallery();
         self.draw_snip();
         self.present_rect(0, 0, self.width, self.height);
     }
 
     pub fn tick_animations(&mut self, sh: &Shell) -> bool {
-        let mut any = self.advance_exit();
+        let mut any = self.advance_exit() | self.animate_flip();
         for v in self.win_anim.iter_mut() {
             if *v < 255 {
                 *v = v.saturating_add(44);
@@ -1275,6 +1283,9 @@ impl Desktop {
             format!("[AERO]\nTEMA=WINDOWS_VISTA\nWALLPAPER={}\nGLASS={}\n", preset_idx, glass_tint)
         };
         let mut cfg=format!("{}DARK={}\nVOLUME={}\n",cfg,self.dark_theme as u8,crate::drivers::audio::volume());
+        let _=writeln!(cfg,"POWER={}",self.power_mode);
+        let _=writeln!(cfg,"GADGETS={}",self.sidebar.mask);
+        for line in self.sidebar.note.split('\n'){let _=writeln!(cfg,"NOTE={}",line);}
         let _=writeln!(cfg,"WELCOME={}", self.welcome.startup as u8);
         let _=writeln!(cfg,"TRANSPARENCY={}\nBLUR={}",self.aero.transparency,self.aero.blur);
         for (i,(x,y)) in self.icon_positions.iter().enumerate(){let _=writeln!(cfg,"ICON{}={},{}",i,x,y);}
@@ -1312,6 +1323,8 @@ impl Desktop {
         if !fat32::is_mounted() { return; }
         let root = fat32::root_cluster();
         let Some(ydir) = fat32::find_entry(root, "YASMIN").filter(|e| e.is_dir) else { return; };
+        self.power_mode=1;
+        self.sidebar=sidebar::Sidebar::default();
         self.reset_aero();
         self.welcome = welcome::Welcome::default();
         self.custom_wallpaper=None;self.dark_theme=false;self.glass_tint=0;crate::drivers::audio::set_volume(80);self.apply_wallpaper_preset_buf(0);
@@ -1321,8 +1334,19 @@ impl Desktop {
         let Ok(txt) = core::str::from_utf8(&bytes) else { return; };
         let mut preset: Option<usize> = None;
         let mut custom_name: Option<&str> = None;
+        let mut notes=0;
         for line in txt.lines() {
+            if let Some(text)=line.strip_prefix("NOTE="){
+                if notes<6{
+                    if notes>0{self.sidebar.note.push('\n');}
+                    self.sidebar.note.extend(text.chars().take(60));
+                    notes+=1;
+                }
+                continue;
+            }
             let l = line.trim();
+            if let Some(mask)=l.strip_prefix("GADGETS=").and_then(|v|v.parse::<u8>().ok()){self.sidebar.mask=mask&63;}
+            if let Some(mode)=l.strip_prefix("POWER=").and_then(|v|v.parse::<u8>().ok()){self.power_mode=mode.min(2);}
             self.load_aero_field(l);
             if let Some(v)=l.strip_prefix("WELCOME="){self.welcome.startup=v!="0";}
             if let Some(v)=l.strip_prefix("DARK="){self.dark_theme=v=="1";}
@@ -1425,10 +1449,18 @@ impl Desktop {
     }
 
     pub fn handle_scroll(&mut self, delta: i8, sh: &Shell) {
+        if self.tray_popup==Some(TrayPopup::Audio)&&delta!=0{self.volume_step(delta<0,sh);return;}
+        if self.tray_popup==Some(TrayPopup::Network){self.scroll_network(delta,sh);return;}
+        if self.flip3d.is_some(){self.rotate_flip(delta<0,sh);return;}
         if self.picker_scroll(delta,sh){return;}
         if self.screen_mode != ScreenMode::Desktop || delta == 0 { return; }
         if self.top_visible_window() == Some(WindowId::Explorer) {
             self.explorer_scroll(delta,sh);
+        } else if let Some(WindowId::App(slot)) = self.top_visible_window() {
+            let code = if delta < 0 { 0x11u8 } else { 0x12u8 };
+            if let Some(pid) = app_host::push_event(slot, AppEvent::KeyChar(code)) {
+                crate::sched::wake_pid(pid);
+            }
         }
     }
 
@@ -1596,6 +1628,12 @@ impl Desktop {
             self.rects[idx] = WindowRect { x: 0, y: 0, w: self.width, h: self.bar_y };
             self.maximized[idx] = true;
         }
+        if let WindowId::App(slot) = id {
+            let r = self.rects[idx];
+            if let Some(pid) = app_host::resize_canvas(slot, r.w.saturating_sub(18), r.h.saturating_sub(39)) {
+                crate::sched::wake_pid(pid);
+            }
+        }
         self.redraw_all(sh);
     }
 
@@ -1755,6 +1793,9 @@ impl Desktop {
         }
         if self.dialog.is_some() { return; }
 
+        if self.tray_popup.is_some(){return;}
+        let hot=self.caption_at(mx,my);
+        if hot!=self.caption_hot {self.caption_hot=hot;self.redraw_all(sh);}
         if self.top_visible_window()==Some(WindowId::Explorer) && self.tray_popup.is_none() {
             self.explorer_hover(mx,my,sh);
         }
@@ -1805,9 +1846,6 @@ impl Desktop {
         }
 
         if self.files_click(mx,my,sh){return ClickAction::None;}
-        if self.handle_flip3d_click(mx, my, sh) {
-            return ClickAction::None;
-        }
         if let Some(act) = self.handle_tray_popup_click(mx, my, sh) {
             return act;
         }
@@ -1826,6 +1864,7 @@ impl Desktop {
             self.redraw_all(sh);
         }
 
+        if !self.menu_open && self.click_sidebar(mx,my,sh){return ClickAction::None;}
         if mx <= 48 && my >= self.bar_y.saturating_sub(10) {
             self.toggle_start(sh);
             return ClickAction::None;

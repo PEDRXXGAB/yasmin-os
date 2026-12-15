@@ -1,6 +1,13 @@
-# Yasmin OS (v9.0)
+# Yasmin OS "Brigadeiro"
 
-> **Sistema operacional AMD64 independente escrito do zero em Rust — sem kernel Linux, sem Windows NT e sem Unix — com multitarefa preemptiva real (`CR3` isolado), SMP multi-core, NVMe/AHCI, USB xHCI (HID + USB-Tablet absoluto + Mass Storage), Áudio AC'97/HDA, VFS + `/dev/fb0` + `/dev/input/event0` + `mmap` de arquivos + RAMDisk `/ram` + `/proc` + Pipes + GPT, Área de Trabalho Interativa Windows Vista (arrastar ícones, adicionar/remover atalhos e seleção azul translúcida), Gerenciador de Dispositivos, Windows Calendar, Desfragmentador FAT32, Decodificador `.PNG` real, Yasmin SQL + Mini-Lua, Win32 GDI32 Pro (`WINPAINT.EXE`), FPS 3D Linux `glibc` (`/dev/fb0` `FBDOOM.ELF`), Osciloscópio (`WAVLAB.ELF`), Chat IRC (`IRC.ELF`), Índice de Experiência Vista (WEI), RegEdit, Mail, Vault SHA-256, HexView e TCP/IP + TLS 1.3.**
+> **Sistema operacional AMD64 independente escrito do zero em Rust — sem kernel Linux, sem Windows NT e sem Unix — agora com codinomes de doces brasileiros (inaugurando com a edição "Brigadeiro", seguida por Cocada, Doce de Leite, Maria-Mole, Paçoca, Pudim, Quindim...)! Conta com Yasmin Chrome responsivo em Tela Cheia com YouTube ao vivo via HTTPS TLS 1.3 + UTF-8 completo + Dark Mode, multitarefa preemptiva real (`CR3` isolado), SMP multi-core, NVMe/AHCI, USB xHCI, Áudio AC'97/HDA, VFS + `/dev/fb0` + `/dev/input/event0` + `mmap` de arquivos + RAMDisk `/ram` + `/proc` + GPT, Área de Trabalho Windows Vista Interativa (arraste, atalhos e seleção azul), Linux `glibc -static` (`FBDOOM`, `BusyBox`) e Win32 PE32+ Pro (`WINPAINT.EXE`, `REGDEMO.EXE`).**
+
+## Destaques da Edição "Brigadeiro" (Yasmin Chrome Pro)
+
+- **Tela Cheia Responsiva Real (`SYS_WIN_SIZE = 521`):** Maximizar o **Yasmin Chrome (`BROWSER.ELF`)** redimensiona o canvas de `920×560` até `1264×724` automaticamente — preenchendo **100% da janela sem espaço branco**!
+- **Acentuação UTF-8 Completa em Português:** Decodificador JSON `\u00XX` + UTF-8 + entidades HTML (`&amp;`, `&quot;`, `&#39;`) exibindo perfeitamente `ç`, `á`, `é`, `í`, `ó`, `ú`, `ã`, `õ`.
+- **YouTube Ao Vivo em 2 Colunas + Página de Vídeo (`/watch?v=`):** Streaming TLS 1.3 de >1,3 MB sem duplicatas, exibindo **canal**, **duração**, chips rápidos (`Musica`, `Jogos`, `Rust OS`) e **tela de player** com título, canal, visualizações e descrição ao clicar em qualquer vídeo!
+- **Busca Web Real (`DuckDuckGo HTML`), Links Clicáveis `<a href>`, Chrome Dark Mode (`Modo Escuro`), Zoom (`A-`/`A+`), Estrela de Favoritos (`*`), Histórico (`C:\YASMIN\HISTORY.INI`), Scroll do Mouse + Scrollbar, `Ctrl+C`/`Ctrl+V` na Omnibox e Inspetor de Código-Fonte (`</>`).**
 
 ## Destaques da v9.0
 
@@ -115,6 +122,18 @@ git clone https://github.com/limine-bootloader/limine.git --branch=v10.x-binary 
 make -C limine
 ./scripts/run.sh
 ```
+
+### Bateria e volume no QEMU
+
+O painel de bateria consulta a carga e a fonte de energia do computador por meio do PowerShell no WSL ou de `/sys/class/power_supply` no Linux. A consulta usa o mesmo canal local do Wi-Fi e também é desativada por `YASMIN_WIFI=0`. Os planos regulam a frequência das animações do Yasmin OS e não alteram o plano do computador.
+
+Arraste o controle de volume ou use as setas. A barra de espaço alterna o som, Enter abre o mixer e Esc fecha o painel. O mixer controla o áudio da máquina virtual.
+
+### Wi-Fi no QEMU
+
+Ao abrir o menu de redes, o Yasmin OS consulta as redes visíveis no computador via Python 3 e `netsh.exe` no WSL ou `nmcli` no Linux. A lista é atualizada a cada 15 segundos enquanto o painel estiver aberto. Para desativar a consulta, use `YASMIN_WIFI=0 ./scripts/run.sh`.
+
+A máquina virtual usa Ethernet. A integração exibe nomes, sinal e conexão ativa, sem consultar senhas. Para trocar de rede, use o sistema anfitrião. A ISO iniciada sozinha não inclui um driver Wi-Fi nativo.
 
 ## Testar em PC Real (via Rufus)
 1. Grave o arquivo gerado `yasmin-os.iso` (híbrido UEFI + Legacy) em um pendrive com o **Rufus** (modo **DD**).

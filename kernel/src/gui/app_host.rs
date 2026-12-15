@@ -84,8 +84,8 @@ pub fn mark_sync_needed() {
 }
 
 pub fn create_window_for_pid(pid: u64, is_windows: bool, title: &str, w: usize, h: usize) -> Option<usize> {
-    let cw = w.clamp(220, 620);
-    let ch = h.clamp(160, 440);
+    let cw = w.clamp(220, 1264);
+    let ch = h.clamp(160, 740);
     let mut wm = APP_WM.lock();
 
     // Reaproveita slot se o mesmo PID ja possuia janela ou pega o primeiro slot livre
@@ -333,4 +333,29 @@ pub fn write_fb0_bytes(slot: usize, byte_offset: usize, data: &[u8]) {
     }
     s.dirty = true;
     mark_sync_needed();
+}
+
+pub fn slot_size(slot: usize) -> (usize, usize) {
+    if slot >= MAX_APP_WINDOWS { return (0, 0); }
+    let wm = APP_WM.lock();
+    (wm.slots[slot].width, wm.slots[slot].height)
+}
+
+pub fn resize_canvas(slot: usize, new_w: usize, new_h: usize) -> Option<u64> {
+    if slot >= MAX_APP_WINDOWS { return None; }
+    let cw = new_w.clamp(220, 1264);
+    let ch = new_h.clamp(160, 740);
+    let mut wm = APP_WM.lock();
+    let s = &mut wm.slots[slot];
+    if !s.active || (s.width == cw && s.height == ch) { return None; }
+    s.width = cw;
+    s.height = ch;
+    s.pixels = vec![pack_rgb24(245, 248, 252); cw * ch];
+    s.dirty = true;
+    if s.events.len() < 64 {
+        s.events.push_back(AppEvent::KeyChar(0x1E)); // Evento de Resize para apps responsivos!
+        EVENT_READY_MASK.fetch_or(1u32 << slot, Ordering::Release);
+    }
+    mark_sync_needed();
+    Some(s.pid)
 }
