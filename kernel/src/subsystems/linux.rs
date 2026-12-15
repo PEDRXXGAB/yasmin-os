@@ -259,7 +259,7 @@ pub fn spawn_elf_with_env(
             "MOZ_ENABLE_WAYLAND=1",
             "NO_AT_BRIDGE=1",
             "HOME=/rootfs",
-            "LD_LIBRARY_PATH=/lib/x86_64-linux-gnu:/usr/lib/x86_64-linux-gnu",
+            "LD_LIBRARY_PATH=/opt/firefox:/lib/x86_64-linux-gnu:/usr/lib/x86_64-linux-gnu",
         ];
         let mut env_ptrs: Vec<u64> = Vec::new();
         for &env_s in &default_env {
@@ -762,7 +762,19 @@ pub fn handle_syscall(regs: &SyscallRegs) -> i64 {
             };
             let Some(path) = uaccess::read_cstr(path_ptr, 256) else { return EFAULT; };
             if path == "/proc/self/exe" {
-                let target = b"/linux/app.elf";
+                let exe_path = sched::with_current_mut(|p| {
+                    let arg0 = p.cmdline.split_whitespace().next().unwrap_or("/linux/app.elf");
+                    if arg0.starts_with('/') {
+                        String::from(arg0)
+                    } else if p.cwd.ends_with('/') {
+                        alloc::format!("{}{}", p.cwd, arg0)
+                    } else if p.cwd.starts_with('/') {
+                        alloc::format!("{}/{}", p.cwd, arg0)
+                    } else {
+                        alloc::format!("/{}", arg0)
+                    }
+                }).unwrap_or_else(|| String::from("/linux/app.elf"));
+                let target = exe_path.as_bytes();
                 let n = target.len().min(bufsiz);
                 if uaccess::write_bytes(buf_ptr, &target[..n]) { n as i64 } else { EFAULT }
             } else {
@@ -1183,13 +1195,13 @@ pub fn handle_syscall(regs: &SyscallRegs) -> i64 {
             sched::exit_current(regs.rdi as i64);
         }
 
-        // SYS_uname(struct utsname *buf)
+        // SYS_uname(struct utsname *buf) — release >= 3.2.0 obrigatorio para glibc moderna!
         63 => {
             let mut uname = [0u8; 390];
-            write_cstr_buf(&mut uname[0..65], "Yasmin OS (Subsistema Linux)");
-            write_cstr_buf(&mut uname[65..130], "yasmin-pc");
-            write_cstr_buf(&mut uname[130..195], "1.1.0-rust-amd64-vfs");
-            write_cstr_buf(&mut uname[195..260], "#1 Preemptive Hybrid Kernel VFS+GPT");
+            write_cstr_buf(&mut uname[0..65], "Linux");
+            write_cstr_buf(&mut uname[65..130], "yasmin-os");
+            write_cstr_buf(&mut uname[130..195], "6.8.0-yasmin");
+            write_cstr_buf(&mut uname[195..260], "#1 SMP Yasmin OS Hybrid Kernel");
             write_cstr_buf(&mut uname[260..325], "x86_64");
             write_cstr_buf(&mut uname[325..390], "local");
             if uaccess::write_bytes(regs.rdi, &uname) { 0 } else { EFAULT }

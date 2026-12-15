@@ -78,6 +78,56 @@ impl Ext2Fs {
         })
     }
 
+    fn get_block_num(&self, inode: &Ext2Inode, blk_idx: usize) -> u32 {
+        let ptrs = self.block_size / 4;
+        if blk_idx < 12 {
+            return inode.i_block[blk_idx];
+        }
+        let rem = blk_idx - 12;
+        if rem < ptrs {
+            if inode.i_block[12] == 0 { return 0; }
+            let mut ind = vec![0u8; self.block_size];
+            if !self.read_block(inode.i_block[12], &mut ind) { return 0; }
+            return rd_u32(&ind, rem * 4);
+        }
+        let drem = rem - ptrs;
+        if drem < ptrs * ptrs {
+            if inode.i_block[13] == 0 { return 0; }
+            let mut dind = vec![0u8; self.block_size];
+            if !self.read_block(inode.i_block[13], &mut dind) { return 0; }
+            let ib = rd_u32(&dind, (drem / ptrs) * 4);
+            if ib == 0 { return 0; }
+            let mut ind = vec![0u8; self.block_size];
+            if !self.read_block(ib, &mut ind) { return 0; }
+            return rd_u32(&ind, (drem % ptrs) * 4);
+        }
+        0
+    }
+
+    fn read_inode_range(&self, inode: &Ext2Inode, offset: usize, dst: &mut [u8]) -> usize {
+        let fsize = inode.size as usize;
+        if offset >= fsize || dst.is_empty() { return 0; }
+        let want = dst.len().min(fsize - offset);
+        let mut done = 0usize;
+        let mut blk = vec![0u8; self.block_size];
+        while done < want {
+            let cur = offset + done;
+            let bidx = cur / self.block_size;
+            let boff = cur % self.block_size;
+            let take = (want - done).min(self.block_size - boff);
+            let bnum = self.get_block_num(inode, bidx);
+            if bnum == 0 {
+                dst[done..done + take].fill(0);
+            } else if self.read_block(bnum, &mut blk) {
+                dst[done..done + take].copy_from_slice(&blk[boff..boff + take]);
+            } else {
+                break;
+            }
+            done += take;
+        }
+        done
+    }
+
     fn read_inode_data(&self, inode: &Ext2Inode, max_bytes: usize) -> Vec<u8> {
         let want = (inode.size as usize).min(max_bytes);
         if want == 0 { return Vec::new(); }
@@ -248,6 +298,13 @@ pub fn read_file(path: &str, max_bytes: usize) -> Option<Vec<u8>> {
     let ino = fs.resolve_path(path, 0)?;
     if ino.is_dir() { return None; }
     Some(fs.read_inode_data(&ino, max_bytes))
+}
+
+pub fn read_range(ino_num: u32, offset: usize, dst: &mut [u8]) -> usize {
+    let g = EXT2.lock();
+    let Some(fs) = g.as_ref() else { return 0; };
+    let Some(inode) = fs.read_inode(ino_num) else { return 0; };
+    fs.read_inode_range(&inode, offset, dst)
 }
 
 pub fn list_dir(path: &str) -> Option<Vec<(String, bool, u32)>> {

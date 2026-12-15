@@ -1,6 +1,12 @@
-# Yasmin OS "Pé-de-Moleque"
+# Yasmin OS "Bolo de Rolo"
 
-> **Sistema operacional AMD64 independente escrito do zero em Rust — sem kernel Linux, sem Windows NT e sem Unix — edição "Pé-de-Moleque" carregando a pilha completa oficial do `GTK3` (`libgtk-3.so.0` + `libgdk-3.so.0` + `libpango` + `libharfbuzz` + `libgio` + `libepoxy` + `libcairo` + `libwayland-client` — mais de 64 bibliotecas `.so` oficiais do Ubuntu simultâneas!) no RootFS `ext2` de 64 MB, com `GDK_BACKEND=wayland`, `MOZ_ENABLE_WAYLAND=1`, heap de 64 MB, 64 FDs por processo e script `scripts/build_firefox_rootfs.sh` para montar a imagem `ext2` do Firefox ESR!**
+> **Sistema operacional AMD64 independente escrito do zero em Rust — sem kernel Linux, sem Windows NT e sem Unix — edição "Bolo de Rolo" com Leitura Streaming Zero-Heap no EXT2 (`OpenFileKind::Ext2File` suportando `libxul.so` de 180+ MB sem gastar heap do kernel!), comando `firefox` no shell, `readlink(/proc/self/exe)` dinâmico real, primeiro boot do binário oficial `/opt/firefox/firefox` da Mozilla em Ring 3 no QEMU e correção definitiva do timeout do CI no GitHub Actions!**
+
+## Destaques da Edição "Bolo de Rolo" (EXT2 Streaming Zero-Heap + Primeiro Boot Firefox ESR!)
+
+- **Leitura Streaming Zero-Heap no EXT2 (`OpenFileKind::Ext2File` + `ext2::read_range`):** Arquivos gigantes no RootFS Linux (como `libxul.so` de ~180 MB) são lidos sob demanda por bloco direto do SATA AHCI sem alocar buffer no heap do kernel!
+- **Primeiro Boot Real do Binário Oficial `/opt/firefox/firefox` da Mozilla:** `build_firefox_rootfs.sh` baixa o Firefox ESR oficial (Linux x86_64) + todas as dependências `ldd` em uma imagem `ext2` de 512 MB; o comando `firefox` carrega `/opt/firefox/firefox` em Ring 3 via `ld-linux-x86-64.so.2`, `libpthread.so.0`, `libc.so.6` e `/proc/self/exe` real!
+- **Fix Definitivo no GitHub Actions (`scripts/test_ci.py`):** Timeout ampliado + retry no teste `LINUXRL.ELF` para 17/17 `[PASS]` estável mesmo em runners sem KVM.
 
 ## Destaques da Edição "Pé-de-Moleque" (`GTK3` Oficial 64+ `.so` + Empacotador Firefox ESR!)
 

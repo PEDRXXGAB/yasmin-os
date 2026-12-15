@@ -121,6 +121,12 @@ pub enum OpenFileKind {
     Epoll {
         watches: Vec<(i32, u32, u64)>, // (fd, events, user_data)
     },
+    Ext2File {
+        ino: u32,
+        path: String,
+        size: usize,
+        pos: usize,
+    },
 }
 
 pub struct OpenFile {
@@ -407,7 +413,8 @@ pub fn stat(cwd: &str, raw_path: &str) -> Result<VfsStat, i64> {
             || trimmed.starts_with("/lib64")
             || trimmed.starts_with("/lib/")
             || trimmed.starts_with("/usr/")
-            || trimmed.starts_with("/etc/"))
+            || trimmed.starts_with("/etc/")
+            || trimmed.starts_with("/opt/"))
     {
         if let Some((is_dir, size, ino)) = crate::fs::ext2::stat_path(trimmed) {
             return Ok(VfsStat { is_dir, is_dev: false, size, ino });
@@ -533,9 +540,10 @@ pub fn open(cwd: &str, raw_path: &str, flags: u32) -> Result<FileHandle, i64> {
             || trimmed.starts_with("/lib64")
             || trimmed.starts_with("/lib/")
             || trimmed.starts_with("/usr/")
-            || trimmed.starts_with("/etc/"))
+            || trimmed.starts_with("/etc/")
+            || trimmed.starts_with("/opt/"))
     {
-        if let Some((is_dir, _, _)) = crate::fs::ext2::stat_path(trimmed) {
+        if let Some((is_dir, size, ino)) = crate::fs::ext2::stat_path(trimmed) {
             if is_dir {
                 let list = crate::fs::ext2::list_dir(trimmed).unwrap_or_default();
                 let entries: Vec<DirEntry> = list
@@ -545,17 +553,14 @@ pub fn open(cwd: &str, raw_path: &str, flags: u32) -> Result<FileHandle, i64> {
                 return Ok(Arc::new(Mutex::new(OpenFile {
                     kind: OpenFileKind::Directory { entries, pos: 0 },
                 })));
-            } else if let Some(data) = crate::fs::ext2::read_file(trimmed, MAX_VFS_FILE_SIZE) {
+            } else {
+                // Streaming direto do EXT2 sem copiar 180MB (ex: libxul.so) para o heap do kernel!
                 return Ok(Arc::new(Mutex::new(OpenFile {
-                    kind: OpenFileKind::Regular {
-                        dir_cluster: RAMDISK_CLUSTER,
-                        filename: String::from(trimmed),
-                        data,
+                    kind: OpenFileKind::Ext2File {
+                        ino: ino as u32,
+                        path: String::from(trimmed),
+                        size: size as usize,
                         pos: 0,
-                        readable: true,
-                        writable: false,
-                        append: false,
-                        dirty: false,
                     },
                 })));
             }
@@ -884,6 +889,14 @@ pub fn poll_read(handle: &FileHandle, dst: &mut [u8]) -> ReadPoll {
             ReadPoll::Ready(8)
         }
         OpenFileKind::Epoll { .. } => ReadPoll::Ready(0),
+        OpenFileKind::Ext2File { ino, size, pos, .. } => {
+            if *pos >= *size || dst.is_empty() {
+                return ReadPoll::Ready(0);
+            }
+            let n = crate::fs::ext2::read_range(*ino, *pos, dst);
+            *pos += n;
+            ReadPoll::Ready(n)
+        }
     }
 }
 
@@ -989,7 +1002,7 @@ pub fn poll_write(handle: &FileHandle, src: &[u8]) -> WritePoll {
             *g = g.saturating_add(add);
             WritePoll::Ready(8)
         }
-        OpenFileKind::Epoll { .. } => WritePoll::NotWritable,
+        OpenFileKind::Epoll { .. } | OpenFileKind::Ext2File { .. } => WritePoll::NotWritable,
     }
 }
 
@@ -1008,6 +1021,18 @@ pub fn lseek(handle: &FileHandle, offset: i64, whence: i32) -> Result<u64, i64> 
                 return Err(EINVAL);
             }
             *pos = next as usize;
+            Ok(*pos as u64)
+        }
+        OpenFileKind::Ext2File { size, pos, .. } => {
+            let base: i64 = match whence {
+                SEEK_SET => 0,
+                SEEK_CUR => *pos as i64,
+                SEEK_END => *size as i64,
+                _ => return Err(EINVAL),
+            };
+            let next = base.checked_add(offset).ok_or(EINVAL)?;
+            if next < 0 { return Err(EINVAL); }
+            *pos = (next as usize).min(*size);
             Ok(*pos as u64)
         }
         OpenFileKind::FramebufferDev { pos } => {
@@ -1055,6 +1080,12 @@ pub fn fstat(handle: &FileHandle) -> VfsStat {
             is_dev: false,
             size: *size as u64,
             ino: 8001,
+        },
+        OpenFileKind::Ext2File { ino, size, .. } => VfsStat {
+            is_dir: false,
+            is_dev: false,
+            size: *size as u64,
+            ino: (*ino as u64).max(100),
         },
         _ => VfsStat {
             is_dir: false,

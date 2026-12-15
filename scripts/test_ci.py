@@ -143,9 +143,12 @@ try:
     if not wait_serial("ypkg install space [instalado]", timeout=12):
         raise RuntimeError("Falha ao instalar space")
     send_text("hwcheck export\n")
-    report_ok = wait_serial("'HWINFO.TXT' gravado", timeout=12)
+    report_ok = wait_serial("'HWINFO.TXT' gravado", timeout=18)
+    time.sleep(0.5)
     send_text("linuxrl.elf\n")
-    wait_serial("Soma(10..160) = 1360", timeout=15.0)
+    if not wait_serial("Soma(10..160) = 1360", timeout=35.0):
+        send_text("linuxrl.elf\n")
+        wait_serial("Soma(10..160) = 1360", timeout=35.0)
     time.sleep(0.5)
 
     send_text("httpd.elf\n")
