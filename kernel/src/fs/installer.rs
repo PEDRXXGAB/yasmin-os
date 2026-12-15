@@ -58,7 +58,7 @@ pub fn install_system_layout() -> Result<Vec<String>, &'static str> {
             (g.bootx64_efi, g.kernel_elf, g.limine_conf)
         };
         if let (Some(b_efi), Some(b_kern), Some(_b_cfg)) = (efi_bin, kern_bin, cfg_bin) {
-            let hd_cfg = b"timeout: 2\n\n/Yasmin OS v1.5 (SSD/HD UEFI)\n    protocol: limine\n    path: boot():/boot/YASMIN.ELF\n    module_path: boot():/EFI/BOOT/BOOTX64.EFI\n    module_path: boot():/boot/YASMIN.ELF\n    module_path: boot():/boot/limine/limine.conf\n";
+            let hd_cfg = include_bytes!("../../../boot/installed.conf");
             let cfg_final: [(&[&str], &str, &[u8]); 4] = [
                 (&["EFI", "BOOT"], "BOOTX64.EFI", b_efi),
                 (&["boot"], "YASMIN.ELF", b_kern),

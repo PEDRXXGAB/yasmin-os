@@ -8,6 +8,7 @@ pub mod pci;
 pub mod rtc;
 pub mod virtio_net;
 pub mod xhci;
+pub mod wifi;
 
 pub fn has_storage() -> bool {
     ahci::active_port().is_some() || nvme::is_active()

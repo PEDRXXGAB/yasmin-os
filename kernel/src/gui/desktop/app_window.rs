@@ -79,7 +79,7 @@ impl Desktop {
             }
         }
 
-        if need_full_redraw || (self.menu_open && dirty_slots.iter().any(|v|*v)) || self.taskbar_hover.is_some() || self.picker.is_some() || self.aero.exit.is_some() || self.screen_mode!=super::ScreenMode::Desktop {
+        if need_full_redraw || ((self.sidebar.gallery || self.menu_open || self.flip3d.is_some() || self.tray_popup.is_some()) && dirty_slots.iter().any(|v|*v)) || self.taskbar_hover.is_some() || self.picker.is_some() || self.aero.exit.is_some() || self.screen_mode!=super::ScreenMode::Desktop {
             self.redraw_all(sh);
             return;
         }

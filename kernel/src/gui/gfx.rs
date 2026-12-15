@@ -107,7 +107,7 @@ pub fn draw_soft_shadow(buf: &mut [u32], bw: usize, bh: usize, x: i32, y: i32, w
     let max_a = if active { 118i32 } else { 62i32 };
 
     let x0 = (x - spread).max(0);
-    let y0 = (y - spread / 2 + y_off).max(0);
+    let y0 = (y - spread + y_off).max(0);
     let x1 = (x + w + spread).min(bw as i32);
     let y1 = (y + h + spread + y_off).min(max_y as i32);
 
@@ -128,7 +128,7 @@ pub fn draw_soft_shadow(buf: &mut [u32], bw: usize, bh: usize, x: i32, y: i32, w
             } else {
                 0
             };
-            if dx == 0 && dy == 0 {
+            if dx == 0 && py >= y && py < y + h {
                 continue;
             }
             let dist = isqrt(dx * dx + dy * dy);

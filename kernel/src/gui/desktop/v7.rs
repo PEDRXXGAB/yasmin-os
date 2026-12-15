@@ -635,14 +635,9 @@ impl Desktop {
 
     pub fn refresh_weather(&mut self) {
         let path = format!("/{}?format=%C+%t", self.weather_city);
-        match crate::net::http_get("wttr.in", 80, &path) {
-            Ok(resp) if !resp.is_empty() => {
-                let line = resp.lines().last().unwrap_or("24 C Ensolarado").trim();
-                self.weather_text = String::from(&line[..line.len().min(36)]);
-            }
-            _ => {
-                self.weather_text = String::from("24 C • Ensolarado (offline)");
-            }
-        }
+        self.weather_text = crate::net::http_get("wttr.in",80,&path).ok()
+            .and_then(|resp|resp.lines().last().map(|line|String::from(line.trim())))
+            .filter(|line|line.len()<=80 && line.ends_with("°C"))
+            .unwrap_or_else(||String::from("Sem leitura"));
     }
 }

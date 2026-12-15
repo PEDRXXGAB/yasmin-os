@@ -159,68 +159,6 @@ def make_vista_start_orb(logo_src: Image.Image) -> Image.Image:
 
     return orb.resize((40, 40), LANCZOS)
 
-def make_vista_clock_face() -> Image.Image:
-    # Relogio Analogico Windows Vista oficial (foto 1: aro escuro/cromado, mostrador claro, marcadores nitidos)
-    S = 360
-    img = Image.new("RGBA", (S, S), (0, 0, 0, 0))
-    sh = Image.new("RGBA", (S, S), (0, 0, 0, 0))
-    ImageDraw.Draw(sh).ellipse([22, 28, S - 22, S - 16], fill=(0, 0, 0, 145))
-    sh = sh.filter(ImageFilter.GaussianBlur(radius=14))
-    img = Image.alpha_composite(img, sh)
-
-    d = ImageDraw.Draw(img)
-    d.ellipse([20, 20, S - 20, S - 20], fill=(28, 34, 42, 255))
-    d.ellipse([26, 26, S - 26, S - 26], fill=(192, 202, 212, 255))
-    d.ellipse([36, 36, S - 36, S - 36], fill=(42, 50, 60, 255))
-    d.ellipse([44, 44, S - 44, S - 44], fill=(248, 250, 252, 255))
-
-    fmask = Image.new("L", (S, S), 0)
-    ImageDraw.Draw(fmask).ellipse([44, 44, S - 44, S - 44], fill=255)
-
-    ish = Image.new("RGBA", (S, S), (0, 0, 0, 0))
-    ImageDraw.Draw(ish).ellipse([44, 44, S - 44, S - 44], outline=(40, 52, 64, 125), width=12)
-    ish = ish.filter(ImageFilter.GaussianBlur(radius=6))
-    ish.putalpha(ImageChops.multiply(ish.split()[3], fmask))
-    img = Image.alpha_composite(img, ish)
-
-    d = ImageDraw.Draw(img)
-    cx = cy = S / 2.0
-    for m in range(60):
-        ang = math.radians(m * 6 - 90)
-        is_hr = (m % 5 == 0)
-        is_q = (m % 15 == 0)
-        r0 = 104 if is_q else (112 if is_hr else 120)
-        r1 = 128
-        w_line = 7 if is_q else (5 if is_hr else 2)
-        col = (24, 30, 38, 255) if is_hr else (142, 152, 164, 210)
-        d.line([(cx + math.cos(ang)*r0, cy + math.sin(ang)*r0), (cx + math.cos(ang)*r1, cy + math.sin(ang)*r1)], fill=col, width=w_line)
-
-    gl = Image.new("RGBA", (S, S), (0, 0, 0, 0))
-    ImageDraw.Draw(gl).ellipse([52, 42, S - 52, 174], fill=(255, 255, 255, 90))
-    gl = gl.filter(ImageFilter.GaussianBlur(radius=4))
-    gl.putalpha(ImageChops.multiply(gl.split()[3], fmask))
-    img = Image.alpha_composite(img, gl)
-
-    return img.resize((116, 116), LANCZOS)
-
-def make_vista_glass_gadget(w: int, h: int) -> Image.Image:
-    # Gadget de vidro escuro translúcido do Windows Vista / Build 6801 (foto 2 e foto 3!)
-    W, H = w * 3, h * 3
-    img = Image.new("RGBA", (W, H), (0, 0, 0, 0))
-    sh = Image.new("RGBA", (W, H), (0, 0, 0, 0))
-    ImageDraw.Draw(sh).rounded_rectangle([14, 16, W - 10, H - 8], radius=20, fill=(0, 0, 0, 125))
-    sh = sh.filter(ImageFilter.GaussianBlur(radius=10))
-    img = Image.alpha_composite(img, sh)
-
-    d = ImageDraw.Draw(img)
-    d.rounded_rectangle([12, 12, W - 12, H - 12], radius=18, fill=(14, 20, 28, 215), outline=(140, 172, 200, 165), width=3)
-    d.rounded_rectangle([16, 16, W - 16, H - 16], radius=15, outline=(255, 255, 255, 45), width=2)
-
-    gl = Image.new("RGBA", (W, H), (0, 0, 0, 0))
-    ImageDraw.Draw(gl).rounded_rectangle([18, 18, W - 18, int(H * 0.42)], radius=14, fill=(255, 255, 255, 28))
-    img = Image.alpha_composite(img, gl)
-    return img.resize((w, h), LANCZOS)
-
 def make_nav_orb(direction: str, enabled: bool) -> Image.Image:
     S = 104
     img = Image.new("RGBA", (S, S), (0, 0, 0, 0))
@@ -291,13 +229,12 @@ with open("kernel/assets/theme/wallpaper.qoi", "wb") as f: f.write(encode_qoi(wp
 logo_path = find_asset("theme/logo")
 base_logo = Image.open(logo_path).convert("RGBA")
 with open("kernel/assets/theme/start_orb.qoi", "wb") as f: f.write(encode_qoi(make_vista_start_orb(base_logo)))
-for name, sz in [("logo_big", 68), ("logo_orb", 42), ("logo_mini", 16)]:
+for name, sz in [("logo_boot", 176), ("logo_big", 68), ("logo_orb", 42), ("logo_mini", 16)]:
     with open(f"kernel/assets/theme/{name}.qoi", "wb") as f: f.write(encode_qoi(base_logo.resize((sz, sz), LANCZOS)))
 
-# 3. Gadgets Vista (Relogio, Calendario vidro escuro, Medidor vidro escuro, Botoes < >)
-with open("kernel/assets/theme/clock_face.qoi", "wb") as f: f.write(encode_qoi(make_vista_clock_face()))
-with open("kernel/assets/theme/calendar_bg.qoi", "wb") as f: f.write(encode_qoi(make_vista_glass_gadget(114, 116)))
-with open("kernel/assets/theme/meter_bg.qoi", "wb") as f: f.write(encode_qoi(make_vista_glass_gadget(128, 96)))
+# 3. Gadgets da Sidebar e botões de navegação
+from sidebar_theme import build as build_sidebar
+build_sidebar(encode_qoi)
 with open("kernel/assets/theme/nav_back.qoi", "wb") as f: f.write(encode_qoi(make_nav_orb("back", True)))
 with open("kernel/assets/theme/nav_fwd.qoi", "wb") as f: f.write(encode_qoi(make_nav_orb("fwd", False)))
 

@@ -178,8 +178,9 @@ pub unsafe extern "C" fn kmain() -> ! {
     let max_lines = desktop.console_max_lines();
     let mut sh = shell::Shell::new(cpu.as_str(), desktop.width, desktop.height, max_lines);
 
-    desktop.redraw_all(&sh);
-    serial_println!("[OK] Desktop Multitarefa Yasmin OS v1.0 pronto!");
+    desktop.show_boot();
+    let boot_start = arch::idt::ticks();
+    serial_println!("[BOOT] Yasmin OS");
 
     arch::pic::flush_ps2();
     arch::cpu_meter::init();
@@ -188,15 +189,18 @@ pub unsafe extern "C" fn kmain() -> ! {
     // 4. Placa de Rede Intel e1000/e1000e ou VirtIO-Net + Pilha TCP/IP + DHCP automatico
     net::init();
     sh.run_autoexec();
+    // A inicialização conta para o tempo mínimo. Aguarde apenas o restante.
+    desktop.animate_boot(boot_start);
     if let Some(st) = net::status() {
         if st.dhcp_ok {
             desktop.show_toast(
                 "Yasmin OS v2.1 Conectado",
                 &format!("Rede IPv4: {}.{}.{}.{}", st.ip[0], st.ip[1], st.ip[2], st.ip[3]),
             );
-            desktop.redraw_all(&sh);
         }
     }
+    desktop.redraw_all(&sh);
+    serial_println!("[OK] Desktop Multitarefa Yasmin OS v1.0 pronto!");
 
     let mut last_sec = 0u64;
     let mut last_anim_tick = 0u64;
@@ -219,7 +223,18 @@ pub unsafe extern "C" fn kmain() -> ! {
                 let _ = desktop.handle_lock_key(ev,&sh) || desktop.handle_oobe_key(ev,&sh);
                 continue;
             }
-            if desktop.files_key(ev,&mut sh){continue;}
+            if desktop.flip3d.is_some() {
+                match ev {
+                    KeyEvent::WinTab | KeyEvent::Tab | KeyEvent::Down => desktop.rotate_flip(false,&sh),
+                    KeyEvent::Up => desktop.rotate_flip(true,&sh),
+                    KeyEvent::Enter | KeyEvent::WinReleased => desktop.commit_flip3d(&sh),
+                    KeyEvent::Escape | KeyEvent::WinKey => desktop.cancel_flip3d(&sh),
+                    KeyEvent::WinL => desktop.lock_session(&sh),
+                    _ => {}
+                }
+                continue;
+            }
+            if desktop.sidebar_key(ev,&sh) || desktop.handle_tray_popup_key(ev,&sh) || desktop.files_key(ev,&mut sh){continue;}
             if desktop.screen_mode == gui::desktop::ScreenMode::Desktop {
                 match ev {
                     KeyEvent::History => { desktop.show_history(&sh); continue; }
@@ -313,7 +328,7 @@ pub unsafe extern "C" fn kmain() -> ! {
                 }
                 continue;
             }
-            if desktop.handle_lock_key(ev, &sh) || desktop.handle_oobe_key(ev, &sh) || desktop.handle_tray_popup_key(ev, &sh) || desktop.handle_calc_key(ev, &sh) || desktop.handle_wordpad_key(ev, &sh) {
+            if desktop.handle_lock_key(ev, &sh) || desktop.handle_oobe_key(ev, &sh) || desktop.handle_calc_key(ev, &sh) || desktop.handle_wordpad_key(ev, &sh) {
                 continue;
             }
             if desktop.handle_code_editor_key(ev, &mut sh).is_some() {
@@ -349,9 +364,21 @@ pub unsafe extern "C" fn kmain() -> ! {
             if desktop.screensaver_active && (ms.moved || ms.left_pressed || ms.right_pressed) {
                 desktop.dismiss_screensaver(&sh);
             }
-            if desktop.snip_mouse(&ms,&sh) {
+            if desktop.flip3d.is_some() {
+                dragging=None;
+                resizing=None;
+                if ms.right_pressed {desktop.cancel_flip3d(&sh);}
+                else if ms.left_pressed {desktop.handle_flip3d_click(ms.x,ms.y,&sh);}
+                else if ms.scroll!=0 {desktop.handle_scroll(ms.scroll,&sh);}
+                desktop.move_cursor(ms.x,ms.y);
+            } else if desktop.volume_drag(&ms,&sh) {
+                desktop.move_cursor(ms.x,ms.y);
+            } else if desktop.gallery_mouse(&ms,&sh) {
+                desktop.move_cursor(ms.x,ms.y);
+            } else if desktop.snip_mouse(&ms,&sh) {
                 desktop.move_cursor(ms.x,ms.y);
             } else {
+            if ms.left_pressed || ms.right_pressed {desktop.finish_note();}
             if ms.scroll != 0 {
                 desktop.handle_scroll(ms.scroll, &sh);
             }
@@ -487,7 +514,8 @@ pub unsafe extern "C" fn kmain() -> ! {
 
         // 6. Atualiza animacoes suaves DWM, relogio RTC, CPU (%) e rede em background!
         let now_ticks = arch::idt::ticks();
-        if now_ticks.saturating_sub(last_anim_tick) >= 2 {
+        let frame_ticks=match desktop.power_mode {0=>4,2=>1,_=>2};
+        if now_ticks.saturating_sub(last_anim_tick) >= frame_ticks {
             last_anim_tick = now_ticks;
             if desktop.screensaver_active {
                 desktop.redraw_all(&sh);
@@ -495,6 +523,7 @@ pub unsafe extern "C" fn kmain() -> ! {
                 desktop.tick_animations(&sh);
             }
         }
+        desktop.poll_tray(&sh);
         desktop.poll_picker(&sh);
         desktop.copy_step(&sh);
         net::poll_background();
