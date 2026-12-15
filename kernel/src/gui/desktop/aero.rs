@@ -1,0 +1,469 @@
+use super::{
+    Desktop, ScreenMode, TOTAL_WINDOW_SLOTS, WindowId, WindowRect, blend_u32, rects_overlap,
+};
+use crate::drivers::mouse::MouseSnapshot;
+use crate::shell::Shell;
+use alloc::{format, string::String, vec::Vec};
+
+pub(super) const DEFAULT_ICONS: [(usize, usize); 6] = [
+    (10, 12),
+    (10, 96),
+    (10, 180),
+    (10, 264),
+    (10, 348),
+    (10, 432),
+];
+
+#[derive(Default)]
+struct Preview {
+    width: usize,
+    height: usize,
+    pixels: Vec<u32>,
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct Exit {
+    id: WindowId,
+    from: WindowRect,
+    to: WindowRect,
+    frame: usize,
+}
+struct Drag {
+    index: usize,
+    origin: (usize, usize),
+    press: (usize, usize),
+    moved: bool,
+}
+pub(super) struct Aero {
+    pub(super) transparency: u32,
+    pub(super) blur: usize,
+    previews: [Preview; TOTAL_WINDOW_SLOTS],
+    pub(super) exit: Option<Exit>,
+    drag: Option<Drag>,
+    slider: Option<(usize, usize, bool)>,
+    pub(super) marquee: Option<(usize, usize, usize, usize)>,
+    pub(super) selected_icons: u32,
+    pub(super) icon_hidden: u32,
+    pub(super) custom_icons: Vec<(String, String, usize, usize)>,
+}
+
+impl Default for Aero {
+    fn default() -> Self {
+        Self {
+            transparency: 100,
+            blur: 5,
+            previews: core::array::from_fn(|_| Preview::default()),
+            exit: None,
+            drag: None,
+            slider: None,
+            marquee: None,
+            selected_icons: 0,
+            icon_hidden: 0,
+            custom_icons: Vec::new(),
+        }
+    }
+}
+
+impl Desktop {
+    pub(super) fn reset_aero(&mut self) {
+        self.aero = Aero::default();
+        self.icon_positions = DEFAULT_ICONS;
+        self.taskbar_hover = None;
+        self.hover_icon = None;
+    }
+    pub(super) fn load_aero_field(&mut self, line: &str) {
+        let Some((key, value)) = line.split_once('=') else {
+            return;
+        };
+        match key {
+            "TRANSPARENCY" => self.aero.transparency = value.parse::<u32>().unwrap_or(100).min(100),
+            "BLUR" => self.aero.blur = value.parse::<usize>().unwrap_or(5).min(10),
+            _ => {
+                let Some(i) = key
+                    .strip_prefix("ICON")
+                    .and_then(|v| v.parse::<usize>().ok())
+                else {
+                    return;
+                };
+                if let Some((x, y)) = value.split_once(',') {
+                    if let (Ok(x), Ok(y)) = (x.parse(), y.parse()) {
+                        self.move_desktop_icon(i, x, y);
+                    }
+                }
+            }
+        }
+    }
+    pub(super) fn draw_glass_controls(&mut self, x: usize, y: usize, w: usize) {
+        let width = w.saturating_sub(218);
+        for (i, (label, value)) in [
+            ("Transparência", self.aero.transparency as usize),
+            ("Desfoque", self.aero.blur * 10),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let top = y + 32 * i;
+            self.draw_text_bold(x + 18, top, label, 12, (31, 82, 133), 112);
+            self.fill_rect(x + 140, top + 6, width, 5, (187, 202, 220));
+            let filled = width * value / 100;
+            self.fill_rect(x + 140, top + 6, filled, 5, (42, 125, 194));
+            self.fill_vgrad(
+                x + 135 + filled,
+                top,
+                11,
+                17,
+                (112, 196, 245),
+                (23, 98, 176),
+            );
+            let text = if i == 0 {
+                format!("{}%", value)
+            } else {
+                format!("{} px", value / 10)
+            };
+            self.draw_text_bold(x + w - 63, top, &text, 12, (37, 76, 113), 58);
+        }
+    }
+    pub(super) fn glass_click(
+        &mut self,
+        mx: usize,
+        my: usize,
+        x: usize,
+        y: usize,
+        w: usize,
+        sh: &Shell,
+    ) -> bool {
+        let width = w.saturating_sub(218).max(1);
+        if !(x + 134..=x + 146 + width).contains(&mx) {
+            return false;
+        }
+        let blur = if (y - 4..y + 22).contains(&my) {
+            false
+        } else if (y + 28..y + 54).contains(&my) {
+            true
+        } else {
+            return false;
+        };
+        self.aero.slider = Some((x + 140, width, blur));
+        self.update_slider(mx, sh);
+        true
+    }
+
+    fn update_slider(&mut self, mx: usize, sh: &Shell) {
+        let Some((start, width, blur)) = self.aero.slider else {
+            return;
+        };
+        let value = (mx.saturating_sub(start).min(width) * 100 + width / 2) / width;
+        if blur {
+            self.aero.blur = (value + 5) / 10;
+        } else {
+            self.aero.transparency = value as u32;
+        }
+        self.redraw_all(sh);
+    }
+
+    pub fn aero_drag_active(&self) -> bool {
+        self.aero.drag.is_some() || self.aero.slider.is_some() || self.aero.marquee.is_some()
+    }
+
+    pub(super) fn draw_desktop_marquee(&mut self) {
+        let Some((x0, y0, x1, y1)) = self.aero.marquee else { return; };
+        let rx = x0.min(x1);
+        let ry = y0.min(y1);
+        let rw = x0.abs_diff(x1).max(2);
+        let rh = y0.abs_diff(y1).max(2);
+        if rw < 3 && rh < 3 { return; }
+        // Retangulo azul translucido identico ao Windows Vista Desktop Selection!
+        self.fill_rect_alpha(rx, ry, rw, rh, (51, 153, 255), 76);
+        self.fill_rect(rx, ry, rw, 1, (42, 134, 232));
+        self.fill_rect(rx, ry + rh.saturating_sub(1), rw, 1, (42, 134, 232));
+        self.fill_rect(rx, ry, 1, rh, (42, 134, 232));
+        self.fill_rect(rx + rw.saturating_sub(1), ry, 1, rh, (42, 134, 232));
+    }
+
+    pub fn add_desktop_shortcut(&mut self, label: &str, target: &str, mx: usize, my: usize, sh: &Shell) {
+        if self.aero.custom_icons.len() >= 10 { return; }
+        let x = mx.min(self.width.saturating_sub(self.sidebar_w + 100));
+        let y = my.min(self.bar_y.saturating_sub(84));
+        self.aero.custom_icons.push((String::from(label), String::from(target), x, y));
+        self.redraw_all(sh);
+    }
+
+    pub fn remove_desktop_icon(&mut self, idx: usize, sh: &Shell) {
+        if idx < 6 {
+            self.aero.icon_hidden |= 1u32 << idx;
+            self.aero.selected_icons &= !(1u32 << idx);
+        } else {
+            let ci = idx - 6;
+            if ci < self.aero.custom_icons.len() {
+                self.aero.custom_icons.remove(ci);
+            }
+        }
+        self.redraw_all(sh);
+    }
+
+    pub fn restore_desktop_icons(&mut self, sh: &Shell) {
+        self.aero.icon_hidden = 0;
+        self.aero.selected_icons = 0;
+        self.icon_positions = DEFAULT_ICONS;
+        self.redraw_all(sh);
+    }
+
+    pub fn route_aero_mouse(&mut self, ms: &MouseSnapshot, sh: &Shell) -> Option<(usize, usize)> {
+        if self.aero.slider.is_some() {
+            if ms.moved && !ms.left_pressed {
+                self.update_slider(ms.x, sh);
+            }
+            if ms.left_released || !ms.left_down || ms.left_pressed {
+                self.aero.slider = None;
+                self.save_theme_to_disk();
+            }
+            if !ms.left_pressed {
+                return None;
+            }
+        }
+        let (x, y) = (ms.x, ms.y);
+
+        // Atualiza selecao azul (Marquee) enquanto o botao esquerdo estiver pressionado no fundo do desktop
+        if let Some((sx, sy, _, _)) = self.aero.marquee {
+            if ms.left_released || !ms.left_down {
+                self.aero.marquee = None;
+                self.redraw_all(sh);
+                return None;
+            }
+            if ms.moved {
+                self.aero.marquee = Some((sx, sy, x, y.min(self.bar_y.saturating_sub(1))));
+                let rx = sx.min(x);
+                let ry = sy.min(y);
+                let rw = sx.abs_diff(x).max(1);
+                let rh = sy.abs_diff(y).max(1);
+                let mut mask = 0u32;
+                for i in 0..self.icon_positions.len() {
+                    if (self.aero.icon_hidden & (1u32 << i)) != 0 { continue; }
+                    let r = self.icon_rect(i);
+                    if rects_overlap(rx, ry, rw, rh, r.x, r.y, r.w, r.h) {
+                        mask |= 1u32 << i;
+                    }
+                }
+                for (ci, (_, _, cx, cy)) in self.aero.custom_icons.iter().enumerate() {
+                    if rects_overlap(rx, ry, rw, rh, *cx, *cy, 92, 78) {
+                        mask |= 1u32 << (6 + ci);
+                    }
+                }
+                self.aero.selected_icons = mask;
+                self.redraw_all(sh);
+            }
+            return None;
+        }
+
+        if ms.left_pressed
+            && y < self.bar_y
+            && x < self.width.saturating_sub(self.sidebar_w)
+            && self.screen_mode == ScreenMode::Desktop
+            && !self.menu_open
+            && self.dialog.is_none()
+            && self.context_menu.is_none()
+            && self.picker.is_none()
+            && self.tray_popup.is_none()
+            && self.flip3d.is_none()
+            && self.alt_tab.is_none()
+            && !self.z_order.iter().any(|id| {
+                !self.minimized[id.index()]
+                    && self.win_workspace[id.index()] == self.active_workspace
+                    && self.rects[id.index()].contains(x, y)
+            })
+        {
+            if let Some(index) = (0..self.icon_positions.len()).find(|&i| {
+                (self.aero.icon_hidden & (1u32 << i)) == 0 && self.icon_rect(i).contains(x, y)
+            }) {
+                self.aero.selected_icons = 1u32 << index;
+                self.aero.drag = Some(Drag {
+                    index,
+                    origin: self.icon_positions[index],
+                    press: (x, y),
+                    moved: false,
+                });
+            } else if let Some(ci) = self.aero.custom_icons.iter().position(|(_, _, cx, cy)| {
+                WindowRect { x: *cx, y: *cy, w: 92, h: 78 }.contains(x, y)
+            }) {
+                let (_, _, cx, cy) = self.aero.custom_icons[ci];
+                self.aero.selected_icons = 1u32 << (6 + ci);
+                self.aero.drag = Some(Drag {
+                    index: 6 + ci,
+                    origin: (cx, cy),
+                    press: (x, y),
+                    moved: false,
+                });
+            } else {
+                // Clique no fundo vazio -> inicia selecao azul (Marquee)!
+                self.aero.selected_icons = 0;
+                self.aero.marquee = Some((x, y, x, y));
+                self.redraw_all(sh);
+                return None;
+            }
+        }
+        let Some(mut drag) = self.aero.drag.take() else {
+            return ms.left_pressed.then_some((x, y));
+        };
+        let (px, py) = drag.press;
+        drag.moved |= x.abs_diff(px).max(y.abs_diff(py)) >= 5;
+        if drag.moved {
+            let nx = x.saturating_sub(px.saturating_sub(drag.origin.0));
+            let ny = y.saturating_sub(py.saturating_sub(drag.origin.1));
+            if drag.index < 6 {
+                self.move_desktop_icon(drag.index, nx, ny);
+            } else if let Some(ci) = self.aero.custom_icons.get_mut(drag.index - 6) {
+                ci.2 = nx.min(self.width.saturating_sub(self.sidebar_w + 100));
+                ci.3 = ny.min(self.bar_y.saturating_sub(84));
+            }
+            self.hover_icon = Some(drag.index);
+        }
+        if ms.left_released || !ms.left_down {
+            if !drag.moved {
+                return Some(drag.press);
+            }
+            if drag.index < 6 {
+                let dest = self.icon_rect(drag.index);
+                if (0..self.icon_positions.len()).any(|i| {
+                    if (self.aero.icon_hidden & (1u32 << i)) != 0 { return false; }
+                    let r = self.icon_rect(i);
+                    i != drag.index && rects_overlap(dest.x, dest.y, dest.w, dest.h, r.x, r.y, r.w, r.h)
+                }) {
+                    self.icon_positions[drag.index] = drag.origin;
+                }
+                self.save_theme_to_disk();
+            }
+            self.hover_icon = None;
+            self.redraw_all(sh);
+        } else {
+            self.aero.drag = Some(drag);
+            if ms.moved {
+                self.redraw_all(sh);
+            }
+        }
+        None
+    }
+
+    // Sample immediately after painting this window, before higher layers cover it.
+    pub(super) fn cache_window(&mut self, id: WindowId, r: WindowRect) {
+        let w = r.w.min(self.width.saturating_sub(r.x));
+        let h = r.h.min(self.bar_y.saturating_sub(r.y));
+        if w == 0 || h == 0 {
+            return;
+        }
+        let scale = w.div_ceil(206).max(h.div_ceil(130));
+        let thumb = &mut self.aero.previews[id.index()];
+        let (tw, th) = ((w / scale).max(1), (h / scale).max(1));
+        thumb.pixels.clear();
+        if thumb.pixels.try_reserve_exact(tw * th).is_err() {
+            return;
+        }
+        thumb.width = tw;
+        thumb.height = th;
+        for y in 0..th {
+            let row = (r.y + y * h / th) * self.width + r.x;
+            for x in 0..tw {
+                thumb.pixels.push(self.back_buf[row + x * w / tw]);
+            }
+        }
+    }
+    pub(super) fn paint_thumbnail(&mut self, id: WindowId, x: usize, y: usize, w: usize, h: usize) {
+        let t = &self.aero.previews[id.index()];
+        if t.pixels.is_empty() {
+            return;
+        }
+        let tw = w.min(h * t.width / t.height).max(1);
+        let th = h.min(w * t.height / t.width).max(1);
+        self.blit_preview(
+            id,
+            WindowRect {
+                x: x + (w - tw) / 2,
+                y: y + (h - th) / 2,
+                w: tw,
+                h: th,
+            },
+            255,
+        );
+    }
+    fn blit_preview(&mut self, id: WindowId, r: WindowRect, alpha: u8) {
+        let t = &self.aero.previews[id.index()];
+        if t.pixels.is_empty() {
+            return;
+        }
+        for y in 0..r.h.min(self.bar_y.saturating_sub(r.y)) {
+            let src = y * t.height / r.h * t.width;
+            let dst = (r.y + y) * self.width + r.x;
+            for x in 0..r.w.min(self.width.saturating_sub(r.x)) {
+                let p = t.pixels[src + x * t.width / r.w];
+                self.back_buf[dst + x] = blend_u32(
+                    self.back_buf[dst + x],
+                    (p >> 16) as u8,
+                    (p >> 8) as u8,
+                    p as u8,
+                    alpha,
+                );
+            }
+        }
+    }
+    pub(super) fn clear_transition(&mut self, id: WindowId) {
+        if self.aero.exit.is_some_and(|e| e.id == id) {
+            self.aero.exit = None;
+        }
+    }
+    pub(super) fn minimize_window(&mut self, id: WindowId, sh: &Shell) {
+        self.begin_exit(id, true);
+        self.minimized[id.index()] = true;
+        self.redraw_all(sh);
+    }
+    pub(super) fn begin_exit(&mut self, id: WindowId, minimize: bool) {
+        let i = id.index();
+        self.taskbar_hover = None;
+        if self.minimized[i] || self.win_workspace[i] != self.active_workspace {
+            return;
+        }
+        let from = self.rects[i];
+        let to = if minimize {
+            let index = self.z_order.iter().position(|w| *w == id).unwrap_or(0);
+            self.taskbar_button_rect(index)
+        } else {
+            WindowRect {
+                x: from.x + from.w / 12,
+                y: from.y + from.h / 12,
+                w: from.w * 5 / 6,
+                h: from.h * 5 / 6,
+            }
+        };
+        self.aero.exit = Some(Exit {
+            id,
+            from,
+            to,
+            frame: 1,
+        });
+    }
+    pub(super) fn advance_exit(&mut self) -> bool {
+        let Some(e) = self.aero.exit.as_mut() else {
+            return false;
+        };
+        e.frame += 1;
+        if e.frame >= 8 {
+            self.aero.exit = None;
+        }
+        true
+    }
+    pub(super) fn draw_exit(&mut self) {
+        let Some(e) = self.aero.exit else {
+            return;
+        };
+        if self.win_workspace[e.id.index()] != self.active_workspace {
+            return;
+        }
+        let t = e.frame * e.frame;
+        let mix = |a, b| (a * (64 - t) + b * t) / 64;
+        let r = WindowRect {
+            x: mix(e.from.x, e.to.x),
+            y: mix(e.from.y, e.to.y),
+            w: mix(e.from.w, e.to.w),
+            h: mix(e.from.h, e.to.h),
+        };
+        self.blit_preview(e.id, r, ((8 - e.frame) * 31) as u8);
+    }
+}

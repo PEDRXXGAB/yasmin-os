@@ -27,9 +27,12 @@ gcc $CFLAGS_ELF apps_linux/telnetd.c -o apps_linux/telnetd.elf
 gcc $CFLAGS_ELF apps_linux/space.c   -o apps_linux/space.elf
 gcc $CFLAGS_ELF apps_linux/synth.c   -o apps_linux/synth.elf
 gcc $CFLAGS_ELF apps_linux/breakout.c -o apps_linux/breakout.elf
+gcc $CFLAGS_ELF apps_linux/wavlab.c  -o apps_linux/wavlab.elf
+gcc $CFLAGS_ELF apps_linux/irc.c     -o apps_linux/irc.elf
 gcc -O2 -static apps_linux/linuxreal.c -o apps_linux/linuxreal.elf
 gcc -O2 -static apps_linux/busybox.c   -o apps_linux/busybox.elf
 gcc -O2 -static apps_linux/fb0demo.c   -o apps_linux/fb0demo.elf
+gcc -O2 -static apps_linux/fbdoom.c    -o apps_linux/fbdoom.elf
 
 x86_64-w64-mingw32-gcc -O2 -ffreestanding -fno-builtin -nostdlib -shared -e DllMain apps_windows/yasminrt.c -lkernel32 -Wl,--out-implib,apps_windows/libyasminrt.a -o apps_windows/yasminrt.dll
 x86_64-w64-mingw32-gcc -O2 -ffreestanding -fno-builtin -nostdlib -e mainCRTStartup -Wl,--subsystem,console apps_windows/dlltest.c -Lapps_windows -lyasminrt -lkernel32 -o apps_windows/dlltest.exe
@@ -45,6 +48,7 @@ x86_64-w64-mingw32-gcc -O2 -ffreestanding -fno-builtin -nostdlib -e WinMainCRTSt
 x86_64-w64-mingw32-gcc -O2 -ffreestanding -fno-builtin -nostdlib -e WinMainCRTStartup -Wl,--subsystem,windows apps_windows/minas.c    -luser32 -lgdi32 -lkernel32 -o apps_windows/minas.exe
 x86_64-w64-mingw32-gcc -O2 -ffreestanding -fno-builtin -nostdlib -e WinMainCRTStartup -Wl,--subsystem,windows apps_windows/pongwin.c  -luser32 -lgdi32 -lkernel32 -o apps_windows/pongwin.exe
 x86_64-w64-mingw32-gcc -O2 -ffreestanding -fno-builtin -nostdlib -e WinMainCRTStartup -Wl,--subsystem,windows apps_windows/regdemo.c  -ladvapi32 -luser32 -lkernel32 -o apps_windows/regdemo.exe
+x86_64-w64-mingw32-gcc -O2 -ffreestanding -fno-builtin -nostdlib -e WinMainCRTStartup -Wl,--subsystem,windows apps_windows/winpaint.c -luser32 -lgdi32 -lkernel32 -o apps_windows/winpaint.exe
 
 echo "=== [2/4] Montando imagem bootavel yasmin-os.iso (UEFI + Legacy) ==="
 rm -rf iso_root
@@ -123,7 +127,10 @@ mcopy -o -i "$PART_IMG" apps_linux/telnetd.elf  ::/LINUX/TELNETD.ELF
 mcopy -o -i "$PART_IMG" apps_linux/space.elf    ::/LINUX/SPACE.ELF
 mcopy -o -i "$PART_IMG" apps_linux/synth.elf    ::/LINUX/SYNTH.ELF
 mcopy -o -i "$PART_IMG" apps_linux/breakout.elf ::/LINUX/BREAKOUT.ELF
+mcopy -o -i "$PART_IMG" apps_linux/wavlab.elf   ::/LINUX/WAVLAB.ELF
+mcopy -o -i "$PART_IMG" apps_linux/irc.elf      ::/LINUX/IRC.ELF
 mcopy -o -i "$PART_IMG" apps_linux/fb0demo.elf  ::/LINUX/FB0DEMO.ELF
+mcopy -o -i "$PART_IMG" apps_linux/fbdoom.elf   ::/LINUX/FBDOOM.ELF
 printf "REM Script de inicializacao automatica Yasmin OS v6.0\necho [AUTOEXEC] Yasmin OS v6.0 inicializado com sucesso!\n" > /tmp/autoexec.bat
 mcopy -o -i "$PART_IMG" /tmp/autoexec.bat       ::/YASMIN/AUTOEXEC.BAT
 rm -f /tmp/autoexec.bat
@@ -147,6 +154,7 @@ mcopy -o -i "$PART_IMG" apps_windows/calcwin.exe  ::/WINDOWS/CALCWIN.EXE
 mcopy -o -i "$PART_IMG" apps_windows/minas.exe    ::/WINDOWS/MINAS.EXE
 mcopy -o -i "$PART_IMG" apps_windows/pongwin.exe  ::/WINDOWS/PONGWIN.EXE
 mcopy -o -i "$PART_IMG" apps_windows/regdemo.exe  ::/WINDOWS/REGDEMO.EXE
+mcopy -o -i "$PART_IMG" apps_windows/winpaint.exe ::/WINDOWS/WINPAINT.EXE
 python3 - << 'PY' 2>/dev/null || true
 import math, wave, struct
 from PIL import Image, ImageDraw

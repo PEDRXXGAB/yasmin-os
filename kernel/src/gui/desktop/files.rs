@@ -281,6 +281,7 @@ impl Desktop {
         let Some(app) = self.top_visible_window() else {
             return false;
         };
+        if app==WindowId::Explorer && self.context_menu.is_none() && self.explorer_search_key(key,sh) {return true;}
         if matches!(
             app,
             WindowId::CodeEditor | WindowId::CalcSheet | WindowId::Notepad | WindowId::WordPad

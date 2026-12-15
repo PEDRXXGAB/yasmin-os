@@ -40,6 +40,7 @@ impl Desktop {
         for slot in 0..MAX_APP_WINDOWS {
             if closed_slots[slot] {
                 let wid = WindowId::App(slot);
+                self.begin_exit(wid,false);
                 self.minimized[wid.index()] = false;
                 self.maximized[wid.index()] = false;
                 self.z_order.retain(|&w| w != wid);
@@ -65,6 +66,9 @@ impl Desktop {
 
                 let wid = WindowId::App(slot);
                 let idx = wid.index();
+                self.clear_transition(wid);
+                self.win_anim[idx]=36;
+                self.win_workspace[idx]=self.active_workspace;
                 self.rects[idx] = WindowRect { x: wx, y: wy, w: win_w, h: win_h };
                 self.saved_rects[idx] = self.rects[idx];
                 self.minimized[idx] = false;
@@ -75,7 +79,7 @@ impl Desktop {
             }
         }
 
-        if need_full_redraw {
+        if need_full_redraw || (self.menu_open && dirty_slots.iter().any(|v|*v)) || self.taskbar_hover.is_some() || self.picker.is_some() || self.aero.exit.is_some() || self.screen_mode!=super::ScreenMode::Desktop {
             self.redraw_all(sh);
             return;
         }
@@ -109,13 +113,12 @@ impl Desktop {
             if !covered_above {
                 // Fast-path: janela no topo ou descoberta -> blit direto da area cliente!
                 self.draw_app_canvas_content(slot, bx, by, bw, bh);
+                self.cache_window(wid,r);
                 self.present_rect(bx + 1, by + 1, bw.saturating_sub(2), bh.saturating_sub(2));
             } else {
                 // Janela animando em background atras de outra janela Aero Glass -> recompoe regiao com blur real!
                 self.restore_wallpaper_rect(r.x, r.y, r.w, r.h);
-                if r.x < 108 {
-                    self.draw_desktop_icons();
-                }
+                self.draw_desktop_icons();
                 if self.sidebar_w > 0 && r.x + r.w >= self.width.saturating_sub(self.sidebar_w) {
                     self.draw_sidebar_full();
                 }
@@ -127,9 +130,6 @@ impl Desktop {
                             self.draw_window(id, sh);
                         }
                     }
-                }
-                if self.menu_open {
-                    self.draw_start_menu_inner();
                 }
                 self.draw_dialog_box();
                 self.present_rect(r.x, r.y, r.w, r.h);

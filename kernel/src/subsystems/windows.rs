@@ -80,6 +80,8 @@ const OP_MESSAGE_BOX_W: u32 = 0x0001_0044;
 const OP_LOAD_LIBRARY: u32 = 0x0001_0045;
 const OP_GET_PROC_ADDRESS: u32 = 0x0001_0046;
 const OP_CREATE_FILE_W: u32 = 0x0001_0047;
+const OP_ELLIPSE: u32 = 0x0001_0048;
+const OP_RECTANGLE: u32 = 0x0001_0049;
 const OP_UNKNOWN_API: u32 = 0x0001_00FF;
 
 static NEXT_WIN_PID: AtomicU64 = AtomicU64::new(2000);
@@ -343,6 +345,8 @@ fn resolve_win32_op(name: &str) -> u32 {
         "SetTextColor" => OP_SET_TEXT_COLOR,
         "TextOutA" => OP_TEXT_OUT_A,
         "SetPixel" => OP_SET_PIXEL,
+        "Ellipse" => OP_ELLIPSE,
+        "Rectangle" => OP_RECTANGLE,
         "ShowWindow" | "GetDC" | "BeginPaint" | "DeleteObject" | "TranslateMessage" | "DispatchMessageA"
         | "SetBkMode" | "RegisterClassA" | "RegisterClassExA" | "LoadCursorA" | "LoadIconA"
         | "GetModuleHandleA" | "GetModuleHandleW" | "GetProcessHeap" | "HeapFree"
@@ -1304,6 +1308,40 @@ pub fn handle_win32_call(regs: &SyscallRegs) -> i64 {
 
         // KERNEL32.DLL LoadLibraryA/W + GetProcAddress
         OP_LOAD_LIBRARY => 0x6FFF_0000i64,
+        OP_ELLIPSE => {
+            // GDI32 Ellipse(hdc=r10, left=rdx, top=r8, right=r9, bottom=[rsp+40])
+            let left = regs.rdx as i32;
+            let top = regs.r8 as i32;
+            let right = regs.r9 as i32;
+            let bottom = uaccess::read_i32(regs.user_rsp + 40).unwrap_or(top + 20);
+            if let Some(ws) = sched::current_win_slot() {
+                let cx = (left + right) / 2;
+                let cy = (top + bottom) / 2;
+                let rx = ((right - left) / 2).max(1);
+                let ry = ((bottom - top) / 2).max(1);
+                let rgb = sched::with_current_mut(|p| p.text_color_rgb).unwrap_or(0x004A90E2);
+                for dy in -ry..=ry {
+                    for dx in -rx..=rx {
+                        if (dx * dx) * (ry * ry) + (dy * dy) * (rx * rx) <= (rx * rx) * (ry * ry) {
+                            app_host::fill_rect(ws, cx + dx, cy + dy, 1, 1, rgb);
+                        }
+                    }
+                }
+            }
+            1
+        }
+        OP_RECTANGLE => {
+            // GDI32 Rectangle(hdc=r10, left=rdx, top=r8, right=r9, bottom=[rsp+40])
+            let left = regs.rdx as i32;
+            let top = regs.r8 as i32;
+            let right = regs.r9 as i32;
+            let bottom = uaccess::read_i32(regs.user_rsp + 40).unwrap_or(top + 20);
+            if let Some(ws) = sched::current_win_slot() {
+                let rgb = sched::with_current_mut(|p| p.text_color_rgb).unwrap_or(0x004A90E2);
+                app_host::fill_rect(ws, left, top, (right - left).max(1), (bottom - top).max(1), rgb);
+            }
+            1
+        }
         OP_GET_PROC_ADDRESS => {
             if let Some(fname) = uaccess::read_cstr(regs.rdx, 64) {
                 let op = resolve_win32_op(&fname);

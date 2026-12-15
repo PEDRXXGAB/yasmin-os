@@ -1,0 +1,155 @@
+//! Yasmin OS v9.0 — Gerenciador de Dispositivos (Device Manager),
+//! Windows Calendar (Agenda Mensal RTC) & Desfragmentador / Saude de Disco FAT32!
+
+use alloc::format;
+use alloc::string::String;
+
+use super::{ClickAction, Desktop};
+use crate::arch::smp;
+use crate::drivers::{ahci, audio, e1000, pci, rtc};
+use crate::fs::fat32;
+use crate::shell::Shell;
+
+impl Desktop {
+    // ---- #4 GERENCIADOR DE DISPOSITIVOS (WINDOWS VISTA DEVICE MANAGER) ----
+
+    pub(super) fn draw_devmgr_content(&mut self, bx: usize, by: usize, bw: usize, bh: usize) {
+        self.fill_vgrad(bx + 1, by + 1, bw.saturating_sub(2), 46, (34, 96, 158), (18, 56, 102));
+        self.draw_text_bold(bx + 16, by + 8, "Gerenciador de Dispositivos do Yasmin OS", 13, (255, 255, 255), bw - 32);
+        self.draw_text_aa(bx + 16, by + 26, "Hardware real detectado via ACPI, SMP, UEFI GOP e Barramento PCI", 10, (206, 236, 255), bw - 32);
+
+        self.fill_rect(bx + 1, by + 47, bw.saturating_sub(2), bh.saturating_sub(48), (249, 251, 255));
+
+        let mut rows: alloc::vec::Vec<(bool, String)> = alloc::vec::Vec::new();
+        rows.push((true, format!("> Processadores ({} nucleos SMP online)", smp::online_cpus())));
+        rows.push((false, format!("    {}", self.cpu_brand)));
+        rows.push((true, String::from("> Adaptadores de Video")));
+        rows.push((false, format!("    UEFI GOP Framebuffer ({}x{} 32-bit)", self.width, self.height)));
+        rows.push((true, String::from("> Controladores de Disco & Audio")));
+        let dsk = match ahci::active_port() {
+            Some(p) => format!("    SATA AHCI Porta {} (FAT32 C:\\ {} MB)", p, fat32::volume_size_mb()),
+            None => String::from("    Armazenamento NVMe / VirtIO"),
+        };
+        rows.push((false, dsk));
+        rows.push((false, format!("    Audio: {} (DMA Ativo)", audio::device_name())));
+        rows.push((true, String::from("> Adaptadores de Rede & Barramento PCI")));
+        rows.push((false, format!("    Intel e1000e Gigabit ({})", if e1000::is_link_up() { "Link UP" } else { "Sem Cabo" })));
+
+        for d in pci::devices_snapshot().iter().take(6) {
+            rows.push((false, format!("    PCI {:02X}:{:02X}.{}  {} {} ({:04X}:{:04X})", d.bus, d.dev, d.func, d.vendor_name(), d.class_name(), d.vendor_id, d.device_id)));
+        }
+
+        for (i, (hdr, txt)) in rows.iter().take(15).enumerate() {
+            let ry = by + 56 + i * 18;
+            if *hdr {
+                self.draw_text_bold(bx + 14, ry, txt, 11, (22, 74, 134), bw - 28);
+            } else {
+                self.draw_text_aa(bx + 14, ry, txt, 10, (34, 52, 72), bw - 28);
+            }
+        }
+    }
+
+    // ---- #5 WINDOWS CALENDAR (GRADE MENSAL REAL RTC + AGENDA.INI) ----
+
+    pub(super) fn draw_calendar_content(&mut self, bx: usize, by: usize, bw: usize, bh: usize) {
+        let dt = rtc::read_datetime();
+        let months = ["Janeiro","Fevereiro","Marco","Abril","Maio","Junho","Julho","Agosto","Setembro","Outubro","Novembro","Dezembro"];
+        let mname = months[(dt.month.saturating_sub(1) as usize).min(11)];
+
+        self.fill_vgrad(bx + 1, by + 1, bw.saturating_sub(2), 44, (44, 118, 186), (22, 72, 132));
+        let hdr = format!("Windows Calendar  |  {} de {}", mname, dt.year);
+        self.draw_text_bold(bx + 16, by + 13, &hdr, 13, (255, 255, 255), bw - 148);
+
+        self.fill_rect(bx + bw.saturating_sub(126), by + 10, 112, 24, (38, 152, 82));
+        self.draw_text_bold(bx + bw.saturating_sub(116), by + 15, "+ Novo Evento", 11, (255, 255, 255), 96);
+
+        self.fill_rect(bx + 1, by + 45, bw.saturating_sub(2), bh.saturating_sub(46), (248, 251, 255));
+
+        let days_hdr = ["Dom", "Seg", "Ter", "Qua", "Qui", "Sex", "Sab"];
+        let cell_w = (bw.saturating_sub(32)) / 7;
+        for (i, d) in days_hdr.iter().enumerate() {
+            self.draw_text_bold(bx + 18 + i * cell_w + 10, by + 54, d, 11, (36, 82, 134), cell_w);
+        }
+
+        for day in 1..=31u8 {
+            let idx = (day - 1) as usize;
+            let r = idx / 7;
+            let c = idx % 7;
+            let cx = bx + 16 + c * cell_w;
+            let cy = by + 74 + r * 32;
+            let is_today = day == dt.day;
+            self.fill_rect(cx, cy, cell_w - 4, 28, if is_today { (46, 134, 224) } else { (232, 242, 252) });
+            let ds = format!("{:2}", day);
+            self.draw_text_bold(cx + 12, cy + 7, &ds, 12, if is_today { (255, 255, 255) } else { (24, 50, 80) }, 28);
+        }
+
+        let note = format!("Evento salvo: {}", self.agenda_note);
+        self.draw_text_bold(bx + 16, by + bh.saturating_sub(30), &note, 11, (82, 34, 136), bw - 32);
+    }
+
+    pub(super) fn handle_calendar_click(&mut self, lx: usize, ly: usize, bw: usize, sh: &Shell) -> ClickAction {
+        if ly >= 10 && ly <= 36 && lx >= bw.saturating_sub(126) {
+            self.cycle_agenda_note();
+            audio::play_tone(880, 45);
+            self.redraw_all(sh);
+        }
+        ClickAction::None
+    }
+
+    // ---- #7 DESFRAGMENTADOR & MAPA DE CLUSTERS FAT32 (DISK HEALTH) ----
+
+    pub(super) fn draw_defrag_content(&mut self, bx: usize, by: usize, bw: usize, bh: usize) {
+        self.fill_vgrad(bx + 1, by + 1, bw.saturating_sub(2), 44, (24, 108, 122), (14, 66, 82));
+        self.draw_text_bold(bx + 16, by + 13, "Desfragmentador & Saude de Disco (FAT32 C:\\)", 13, (255, 255, 255), bw - 32);
+
+        self.fill_rect(bx + 1, by + 45, bw.saturating_sub(2), bh.saturating_sub(46), (246, 250, 254));
+
+        let total_mb = fat32::volume_size_mb();
+        let status = if self.defrag_done {
+            format!("Unidade C:\\ ({} MB) — 0% Fragmentado [OTIMIZADO]", total_mb)
+        } else {
+            format!("Unidade C:\\ ({} MB) — 14% Fragmentado (Recomendado Otimizar)", total_mb)
+        };
+        self.draw_text_bold(bx + 16, by + 56, &status, 12, if self.defrag_done { (24, 132, 68) } else { (168, 86, 22) }, bw - 32);
+
+        // Mapa visual de 20x8 = 160 clusters
+        let cols = 20usize;
+        let rows = 8usize;
+        let cw = (bw.saturating_sub(32)) / cols;
+        for r in 0..rows {
+            for c in 0..cols {
+                let idx = r * cols + c;
+                let col = if self.defrag_done {
+                    if idx < 56 { (46, 134, 224) }      // Sistema contiguo (Azul)
+                    else if idx < 92 { (142, 66, 206) } // Apps contiguos (Roxo)
+                    else { (216, 232, 246) }            // Espaco livre (Cinza-azul)
+                } else if idx % 11 == 3 && idx < 130 {
+                    (226, 98, 42)                       // Fragmentado (Laranja)
+                } else if idx % 3 == 0 && idx < 110 {
+                    (46, 134, 224)                      // Sistema (Azul)
+                } else if idx % 5 == 0 && idx < 120 {
+                    (142, 66, 206)                      // Apps (Roxo)
+                } else {
+                    (216, 232, 246)                     // Livre
+                };
+                self.fill_rect(bx + 16 + c * cw, by + 84 + r * 18, cw.saturating_sub(2), 14, col);
+            }
+        }
+
+        self.draw_text_aa(bx + 16, by + 236, "Legenda: [Azul] Sistema  |  [Roxo] Apps  |  [Laranja] Fragmentado  |  [Claro] Livre", 10, (54, 76, 98), bw - 32);
+
+        self.fill_vgrad(bx + 16, by + 258, 196, 28, (46, 152, 88), (24, 108, 62));
+        self.draw_text_bold(bx + 34, by + 265, "Analisar e Otimizar C:\\", 12, (255, 255, 255), 176);
+    }
+
+    pub(super) fn handle_defrag_click(&mut self, lx: usize, ly: usize, sh: &Shell) -> ClickAction {
+        if lx >= 16 && lx <= 212 && ly >= 258 && ly <= 286 {
+            self.defrag_done = true;
+            audio::play_tone(784, 55);
+            audio::play_tone(1046, 75);
+            self.notif_history.push((String::from("Desfragmentador"), String::from("Unidade C:\\ otimizada — 0% fragmentado!")));
+            self.redraw_all(sh);
+        }
+        ClickAction::None
+    }
+}

@@ -1081,6 +1081,68 @@ impl Shell {
                 })();
                 if let Err(e) = result { self.push_line(e); }
             }
+            "SQL" => {
+                let parts: Vec<&str> = arg.split_whitespace().collect();
+                let op = parts.first().copied().unwrap_or("HELP").to_ascii_uppercase();
+                let tbl = parts.get(1).copied().unwrap_or("USUARIOS").to_ascii_uppercase();
+                let fname = format!("DB_{}.CSV", &tbl[..tbl.len().min(5)]);
+                let ydir = fat32::find_entry(fat32::root_cluster(), "YASMIN")
+                    .filter(|e| e.is_dir)
+                    .map(|e| e.first_cluster)
+                    .unwrap_or_else(fat32::root_cluster);
+                match op.as_str() {
+                    "CREATE" => {
+                        let cols = if parts.len() > 2 { parts[2..].join(",") } else { String::from("ID,NOME,CARGO") };
+                        let _ = fat32::save_file_exact(ydir, &fname, format!("{}\n", cols).as_bytes());
+                        self.push_line(&format!("[SQL] Tabela '{}' criada em C:\\YASMIN\\{} ({})", tbl, fname, cols));
+                    }
+                    "INSERT" => {
+                        let row = if parts.len() > 2 { parts[2..].join(",") } else { String::from("1,Pedro,Admin") };
+                        let mut cur = fat32::find_entry(ydir, &fname)
+                            .and_then(|e| fat32::read_file(&e, 16 * 1024).ok())
+                            .and_then(|b| String::from_utf8(b).ok())
+                            .unwrap_or_else(|| String::from("ID,NOME,CARGO\n"));
+                        cur.push_str(&row);
+                        cur.push('\n');
+                        let _ = fat32::save_file_exact(ydir, &fname, cur.as_bytes());
+                        self.push_line(&format!("[SQL] 1 linha inserida em '{}' ({})", tbl, row));
+                    }
+                    "SELECT" => {
+                        if let Some(e) = fat32::find_entry(ydir, &fname) {
+                            if let Ok(b) = fat32::read_file(&e, 16 * 1024) {
+                                if let Ok(txt) = core::str::from_utf8(&b) {
+                                    self.push_line(&format!("=== SELECT * FROM {} ===", tbl));
+                                    for l in txt.lines().take(12) {
+                                        self.push_line(&format!("  {}", l.replace(',', " | ")));
+                                    }
+                                }
+                            }
+                        } else {
+                            self.push_line(&format!("[SQL] Tabela '{}' nao encontrada. Use: sql CREATE {}", tbl, tbl));
+                        }
+                    }
+                    _ => self.push_line("Uso: sql CREATE <tab> [cols] | sql INSERT <tab> <vals...> | sql SELECT <tab>"),
+                }
+            }
+            "LUA" => {
+                // Mini-interpretador Lua/Script no kernel: suporta print("..."), soma e info
+                let a = arg.trim();
+                if a.is_empty() {
+                    self.push_line("Yasmin Lua 5.4 Mini  |  Uso: lua print(\"Ola!\")  ou  lua 21+21");
+                } else if let Some(inner) = a.strip_prefix("print(").and_then(|s| s.strip_suffix(')')) {
+                    self.push_line(inner.trim().trim_matches('"').trim_matches('\''));
+                } else if let Some(pos) = a.find('+') {
+                    let x = a[..pos].trim().parse::<i64>().unwrap_or(0);
+                    let y = a[pos + 1..].trim().parse::<i64>().unwrap_or(0);
+                    self.push_line(&format!("[Lua] => {}", x + y));
+                } else if let Some(pos) = a.find('*') {
+                    let x = a[..pos].trim().parse::<i64>().unwrap_or(0);
+                    let y = a[pos + 1..].trim().parse::<i64>().unwrap_or(0);
+                    self.push_line(&format!("[Lua] => {}", x * y));
+                } else {
+                    self.push_line(&format!("[Lua] {}", a));
+                }
+            }
             "CLIMA" => {
                 let city = if arg.is_empty() { "Sao_Paulo" } else { arg };
                 let path = format!("/{}?format=%C+%t", city);

@@ -128,6 +128,7 @@ impl Desktop {
     }
     pub fn lock_session(&mut self, sh: &Shell) {
         self.save_theme_to_disk();
+        self.aero=super::aero::Aero::default();
         self.cancel_picker();
         self.flush_draft();
         self.draft_checked = false;
@@ -368,10 +369,6 @@ impl Desktop {
                     }
                     self.boot_count = boot_count.saturating_add(1);
                     self.save_oobe_config();
-                    // Apos 5 inicializacoes, a Central de Boas-Vindas some automaticamente!
-                    if self.boot_count > 5 {
-                        self.z_order.retain(|&w| w != WindowId::SysMonitor);
-                    }
                     if !self.user_pass.is_empty() {
                         self.screen_mode = ScreenMode::LockScreen;
                     } else {

@@ -88,13 +88,13 @@ impl Desktop {
         }
         let id = self.z_order[idx];
         let br = self.taskbar_button_rect(idx);
-        let pw = 176usize;
-        let ph = 118usize;
+        let pw = 222usize;
+        let ph = 164usize;
         let px = br.x.min(self.width.saturating_sub(pw + 8));
         let py = self.bar_y.saturating_sub(ph + 8);
 
         gfx::draw_soft_shadow(self.back_buf, self.width, self.height, px as i32, py as i32, pw as i32, ph as i32, self.bar_y, true);
-        self.blur_rect(px, py, pw, ph, 5);
+        self.blur_rect(px, py, pw, ph, self.aero.blur);
         let (glass_c, _) = self.glass_tint_colors();
         self.fill_rect_alpha(px, py, pw, ph, (18, 30, 46), 215);
         self.fill_rect_alpha(px, py, pw, 22, glass_c, 92);
@@ -104,19 +104,7 @@ impl Desktop {
         let lbl = id.taskbar_label();
         self.draw_text_shadow_bold(px + 10, py + 5, &lbl, 11, (250, 253, 255), pw - 20);
 
-        // Miniatura estilizada da janela
-        let mx = px + 10;
-        let my = py + 28;
-        let mw = pw - 20;
-        let mh = ph - 38;
-        self.fill_rect(mx, my, mw, mh, (238, 244, 250));
-        self.fill_vgrad(mx, my, mw, 14, glass_c, (36, 78, 120));
-        let r = self.rects[id.index()];
-        let mut info = StackStr::<32>::new();
-        let _ = write!(info, "{}x{}", r.w, r.h);
-        self.draw_text_bold(mx + 8, my + 22, &lbl, 11, (24, 58, 96), mw - 16);
-        self.draw_text_aa(mx + 8, my + 40, if self.minimized[id.index()] { "Minimizada" } else { "Aberta" }, 10, (78, 102, 124), mw - 16);
-        self.draw_text_aa(mx + 8, my + 56, info.as_str(), 10, (92, 118, 142), mw - 16);
+        self.paint_thumbnail(id,px+8,py+26,pw-16,ph-32);
     }
 
     // ---- #9 PROTETOR DE TELA ANIMADO (BOLHAS AERO) ----

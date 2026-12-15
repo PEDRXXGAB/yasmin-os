@@ -78,7 +78,7 @@ impl Desktop {
         );
 
         // 2. Desfoque 2-pass real (vidro fosco fino cristalino do Vista!)
-        let rad = 5usize;
+        let rad = self.aero.blur;
         self.blur_rect(r.x, r.y, r.w, top_h, rad);
         self.blur_rect(r.x, r.y + top_h, border, r.h.saturating_sub(top_h), rad);
         self.blur_rect(r.x + r.w.saturating_sub(border), r.y + top_h, border, r.h.saturating_sub(top_h), rad);
@@ -122,7 +122,9 @@ impl Desktop {
                         ((214, 228, 238), 48u32)
                     }
                 };
-                self.blend_px(x, y, c.0, c.1, c.2, ((cov as u32 * a_raw) / 255) as u8);
+                let a_raw=if id==WindowId::Explorer && !outer && !inner {a_raw*2/3} else {a_raw};
+                let alpha = if outer || inner {a_raw} else {255 - (255-a_raw)*self.aero.transparency/100};
+                self.blend_px(x, y, c.0, c.1, c.2, ((cov as u32 * alpha) / 255) as u8);
             }
         }
 
@@ -166,8 +168,8 @@ impl Desktop {
             WindowId::Console => qoi::blit_rgba(self.back_buf, self.width, self.height, &self.theme.console_mini, ix, iy + 1),
             WindowId::Personalize => qoi::blit_rgba(self.back_buf, self.width, self.height, &self.theme.control_mini, ix, iy + 1),
             WindowId::PhotoViewer => qoi::blit_rgba(self.back_buf, self.width, self.height, &self.theme.file, ix, iy),
-            WindowId::ControlPanel | WindowId::Updater | WindowId::Osk | WindowId::TaskManager | WindowId::DiskManager | WindowId::Firewall | WindowId::ClockApp | WindowId::WeiBench | WindowId::RegEdit | WindowId::HexView => qoi::blit_rgba(self.back_buf, self.width, self.height, &self.theme.control_mini, ix, iy + 1),
-            WindowId::Store | WindowId::MediaPlayer | WindowId::CalcSheet | WindowId::Assistant | WindowId::MailApp | WindowId::VaultApp => qoi::blit_rgba(self.back_buf, self.width, self.height, &self.theme.logo_mini, ix + 1, iy + 1),
+            WindowId::ControlPanel | WindowId::Updater | WindowId::Osk | WindowId::TaskManager | WindowId::DiskManager | WindowId::Firewall | WindowId::ClockApp | WindowId::WeiBench | WindowId::RegEdit | WindowId::HexView | WindowId::DevMgr | WindowId::DefragApp => qoi::blit_rgba(self.back_buf, self.width, self.height, &self.theme.control_mini, ix, iy + 1),
+            WindowId::Store | WindowId::MediaPlayer | WindowId::CalcSheet | WindowId::Assistant | WindowId::MailApp | WindowId::VaultApp | WindowId::CalendarApp => qoi::blit_rgba(self.back_buf, self.width, self.height, &self.theme.logo_mini, ix + 1, iy + 1),
             WindowId::App(slot) => {
                 let (_, is_win) = crate::gui::app_host::slot_title_and_kind(slot);
                 if is_win {
@@ -179,7 +181,7 @@ impl Desktop {
         }
 
         let title_str = match id {
-            WindowId::Explorer => format!("Computador [{} / {}] - {}", self.explorer_tab+1,self.explorer_tabs.len()+1,self.explorer.cwd_path),
+            WindowId::Explorer => self.explorer_title(),
             WindowId::SysMonitor => String::from("Central de Boas-Vindas"),
             WindowId::Notepad => format!("{} - Bloco de Notas", self.notepad.filename),
             WindowId::Console => format!("Terminal [{} / {}] - {}",self.terminal_tab+1,self.terminal_tabs.len()+1,sh.cwd_path),
@@ -203,17 +205,28 @@ impl Desktop {
             WindowId::MailApp => String::from("Yasmin Mail - Caixa de Entrada"),
             WindowId::VaultApp => String::from("Yasmin Vault - Cofre Criptografado SHA-256"),
             WindowId::HexView => String::from("HexView - Inspetor ELF64 / PE32+"),
+            WindowId::DevMgr => String::from("Gerenciador de Dispositivos (Vista)"),
+            WindowId::CalendarApp => String::from("Windows Calendar - Agenda Mensal"),
+            WindowId::DefragApp => String::from("Desfragmentador e Saúde de Disco C:\\"),
             WindowId::App(slot) => crate::gui::app_host::slot_title_and_kind(slot).0,
         };
         let tabs=matches!(id,WindowId::Explorer|WindowId::Console);
         self.draw_text_aero_title(r.x + 34, r.y + 7, &title_str, 13, r.w.saturating_sub(if tabs{280}else{148}));
         if tabs{
             let x=r.x+r.w-105-132;
-            for (i,label) in ["+ Aba","Trocar","- Aba"].iter().enumerate(){self.draw_text_bold(x+i*44,r.y+7,label,10,(24,43,69),42);}
+            for (i,label) in ["+ Aba","Trocar","- Aba"].iter().enumerate(){
+                if id==WindowId::Explorer {
+                    let bx=x+i*44;
+                    self.fill_rect_alpha(bx,r.y+3,43,19,(29,59,82),108);
+                    self.fill_rect_alpha(bx+1,r.y+4,41,17,(233,246,255),145);
+                    self.fill_rect_alpha(bx+1,r.y+4,41,8,(255,255,255),85);
+                    self.draw_text_aa(bx+5,r.y+6,label,11,(16,36,56),37);
+                }else{self.draw_text_bold(x+i*44,r.y+7,label,10,(24,43,69),42);}
+            }
         }
 
         // 6. Barra de Navegacao DWM sobre o vidro (orbs 4x supersampled < e > + breadcrumb translucido!)
-        if matches!(id, WindowId::Explorer | WindowId::SysMonitor) {
+        if id==WindowId::Explorer {self.draw_explorer_navigation(r);} else if id==WindowId::SysMonitor {
             let nav_y = r.y + 30;
             qoi::blit_rgba(self.back_buf, self.width, self.height, &self.theme.nav_back, (r.x + 10) as i32, nav_y as i32);
             qoi::blit_rgba(self.back_buf, self.width, self.height, &self.theme.nav_fwd, (r.x + 38) as i32, nav_y as i32);
@@ -223,11 +236,7 @@ impl Desktop {
             let addr_w = r.w.saturating_sub(78 + srch_w + 16);
             self.fill_rect_alpha(addr_x, nav_y + 2, addr_w, 22, (48, 86, 118), 165);
             self.fill_rect_alpha(addr_x + 1, nav_y + 3, addr_w.saturating_sub(2), 20, (255, 255, 255), 218);
-            let breadcrumb = if id == WindowId::Explorer {
-                format!("Computador  >  Disco Local ({})", self.explorer.cwd_path)
-            } else {
-                String::from("Painel de Controle  >  Central de Boas-Vindas")
-            };
+            let breadcrumb=String::from("Sistema e Manutenção  >  Central de Boas-Vindas");
             self.draw_text_aa(addr_x + 10, nav_y + 6, &breadcrumb, 12, (20, 44, 72), addr_w.saturating_sub(18));
 
             let sx = addr_x + addr_w + 6;
@@ -276,8 +285,12 @@ impl Desktop {
             WindowId::MailApp => self.draw_mail_content(bx, bby, bw, bbh),
             WindowId::VaultApp => self.draw_vault_content(bx, bby, bw, bbh),
             WindowId::HexView => self.draw_hexview_content(bx, bby, bw, bbh),
+            WindowId::DevMgr => self.draw_devmgr_content(bx, bby, bw, bbh),
+            WindowId::CalendarApp => self.draw_calendar_content(bx, bby, bw, bbh),
+            WindowId::DefragApp => self.draw_defrag_content(bx, bby, bw, bbh),
             WindowId::App(slot) => self.draw_app_canvas_content(slot, bx, bby, bw, bbh),
         }
+        self.cache_window(id,r);
     }
 
     pub(super) fn draw_vista_command_bar(&mut self, bx: usize, by: usize, bw: usize, text: &str) {

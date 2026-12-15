@@ -153,7 +153,7 @@ impl Desktop {
                 }
             }
             "BMP" | "PNG" | "JPG" | "JPEG" | "QOI" | "PPM" => {
-                self.open_photo_viewer(&entry.name, &bytes, sh)
+                self.open_photo_viewer(path, &bytes, sh)
             }
             "WAV" => self.play_audio_file(&entry.name, &bytes, sh),
             "ELF" | "EXE" => {

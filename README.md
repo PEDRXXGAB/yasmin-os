@@ -1,8 +1,18 @@
-# Yasmin OS (v8.0)
+# Yasmin OS (v9.0)
 
-> **Sistema operacional AMD64 independente escrito do zero em Rust — sem kernel Linux, sem Windows NT e sem Unix — com multitarefa preemptiva real (`CR3` isolado), SMP multi-core, NVMe/AHCI, USB xHCI (HID + USB-Tablet absoluto + Mass Storage), Áudio AC'97/HDA, VFS + `/dev/fb0` Linux Framebuffer + `mmap` de arquivos + RAMDisk `/ram` + `/proc` + Pipes + GPT, tema Windows Vista Aero + Obsidian Dark, Índice de Experiência Vista (WEI Benchmark Real), Yasmin RegEdit, Yasmin Mail, Yasmin Vault (SHA-256), HexView (ELF64/PE32+), Compactador `.ZIP` + Lixeira Real, Synth Studio AC'97, Arkanoid Aero, Workspaces Virtuais (`1`..`4`), Clipboard Global (`518`/`519`), Yasmin Code IDE, Servidor Telnet Remoto (`TELNETD.ELF :2323`), TCP/IP + TLS 1.3, Linux `glibc -static` (`FB0DEMO.ELF`, `BusyBox`) e Win32 PE32+ Pro.**
+> **Sistema operacional AMD64 independente escrito do zero em Rust — sem kernel Linux, sem Windows NT e sem Unix — com multitarefa preemptiva real (`CR3` isolado), SMP multi-core, NVMe/AHCI, USB xHCI (HID + USB-Tablet absoluto + Mass Storage), Áudio AC'97/HDA, VFS + `/dev/fb0` + `/dev/input/event0` + `mmap` de arquivos + RAMDisk `/ram` + `/proc` + Pipes + GPT, Área de Trabalho Interativa Windows Vista (arrastar ícones, adicionar/remover atalhos e seleção azul translúcida), Gerenciador de Dispositivos, Windows Calendar, Desfragmentador FAT32, Decodificador `.PNG` real, Yasmin SQL + Mini-Lua, Win32 GDI32 Pro (`WINPAINT.EXE`), FPS 3D Linux `glibc` (`/dev/fb0` `FBDOOM.ELF`), Osciloscópio (`WAVLAB.ELF`), Chat IRC (`IRC.ELF`), Índice de Experiência Vista (WEI), RegEdit, Mail, Vault SHA-256, HexView e TCP/IP + TLS 1.3.**
+
+## Destaques da v9.0
+
+- **Área de Trabalho Windows Vista 100% Interativa:** Arraste ícones livremente com persistência, adicione ou remova atalhos pelo botão direito e use a **caixa de seleção azul translúcida (Marquee)** clicando e arrastando no papel de parede!
+- **Linux `/dev/input/event0` + FPS 3D `FBDOOM.ELF` (`glibc -static`):** Entrada de teclado padrão Linux (`struct input_event`) somada ao `/dev/fb0` rodando um FPS 3D estilo *Doom* compilado com `gcc -O2 -static`!
+- **Gerenciador de Dispositivos, Windows Calendar & Desfragmentador FAT32:** Árvore real de hardware PCI/SMP/AHCI/e1000e, calendário mensal RTC com `AGENDA.INI` e mapa visual colorido de clusters de `C:\`.
+- **Win32 GDI32 Pro (`Ellipse`/`Rectangle`) + `WINPAINT.EXE`:** Novo Paint gráfico PE32+ Windows nativo rodando sobre o subsistema Win32 do Yasmin OS.
+- **Yasmin SQL (`sql CREATE/INSERT/SELECT`), Mini-Lua (`lua`), Osciloscópio AC'97 (`WAVLAB.ELF`), Chat IRC (`IRC.ELF`) e Decodificador `.PNG` nativo.**
 
 ## Destaques da v8.0
+
+- **Desktop Aero 2.0** — Passe o ponteiro sobre um aplicativo na barra de tarefas para ver uma miniatura. Janelas minimizadas mostram o último quadro. Arraste os ícones da área de trabalho para reorganizá-los. Em **Personalizar**, escolha o papel de parede e a cor das janelas e arraste os controles de transparência e desfoque. O sistema salva o tema e as posições dos ícones no perfil do usuário.
 
 - **Subsistema Linux Gráfico (`/dev/fb0` + `FBIOGET_VSCREENINFO` + `mmap` de Arquivos):** Binários Linux reais compilados com `gcc -O2 -static` (`glibc`) podem abrir `/dev/fb0`, consultar a resolução via `ioctl`, mapear arquivos reais via `mmap()` e renderizar gráficos 32-bit em uma janela Aero (**`FB0DEMO.ELF`**)!
 - **Índice de Experiência do Windows Vista (WEI Benchmark Real):** Executa benchmarks reais de CPU (`RDTSC`), RAM, Gráficos Aero 2D e Disco FAT32, atribuindo notas de **1.0 a 7.9** no card azul oficial do Vista.

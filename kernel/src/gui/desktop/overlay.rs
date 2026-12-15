@@ -21,6 +21,10 @@ pub enum ContextAction {
     OpenFlip3D,
     TakeScreenshot,
     NewFolderDesktop,
+    AddShortcutCode(usize, usize),
+    AddShortcutDevMgr(usize, usize),
+    RemoveDesktopIcon(usize),
+    RestoreDesktopIcons,
     ExplorerOpenEntry(usize),
     ExplorerInstallExe(usize),
     ExplorerCopyEntry(usize),
@@ -265,14 +269,7 @@ impl Desktop {
             // Clique direito na lista de arquivos do Explorador C:\
             if id == WindowId::Explorer {
                 if self.explorer.cwd_path.starts_with("D:"){return None;}
-                let border = 8usize;
-                let top_h = Self::window_top_chrome_h(id);
-                let (bx, bby, bw, bh) = (r.x + border, r.y + top_h, r.w.saturating_sub(border * 2), r.h.saturating_sub(top_h + border));
-                let nav_w = 142usize.min(bw / 3);
-                let (list_x, list_y) = (bx + nav_w + 8, bby + 29 + 6);
-
-                if mx >= list_x && my >= list_y && my < bby + bh.saturating_sub(28) {
-                    let idx = self.explorer.scroll_offset + (my - list_y) / 28;
+                if let Some(idx)=self.explorer_entry_at(r,mx,my) {
                     if let Some(entry) = self.explorer.entries.get(idx) {
                         let mut items = alloc::vec![
                             ContextItem {
@@ -339,12 +336,33 @@ impl Desktop {
             return None;
         }
 
-        // 3. Clique direito na Area de Trabalho (papel de parede)
+        // 3. Clique direito sobre um icone da Area de Trabalho -> Remover ou Abrir!
+        if let Some(idx) = (0..self.icon_positions.len()).find(|&i| {
+            (self.aero.icon_hidden & (1u32 << i)) == 0 && self.icon_rect(i).contains(mx, my)
+        }) {
+            let items = alloc::vec![
+                ContextItem { label: String::from("Remover da Area de Trabalho"), action: ContextAction::RemoveDesktopIcon(idx) },
+                ContextItem { label: String::from("Restaurar Icones Padrao"), action: ContextAction::RestoreDesktopIcons },
+            ];
+            self.open_context_menu(mx, my, items, sh);
+            return None;
+        }
+        if let Some(ci) = self.aero.custom_icons.iter().position(|(_, _, cx, cy)| {
+            super::WindowRect { x: *cx, y: *cy, w: 92, h: 78 }.contains(mx, my)
+        }) {
+            let items = alloc::vec![
+                ContextItem { label: String::from("Remover Atalho"), action: ContextAction::RemoveDesktopIcon(6 + ci) },
+            ];
+            self.open_context_menu(mx, my, items, sh);
+            return None;
+        }
+
+        // 4. Clique direito na Area de Trabalho (papel de parede)
         let items = alloc::vec![
             ContextItem { label: String::from("Personalizar (Wallpaper e Cores)"), action: ContextAction::OpenPersonalize },
-            ContextItem { label: String::from("Yasmin Explorer (Navegador Web)"), action: ContextAction::OpenBrowser },
-            ContextItem { label: String::from("Calculadora Windows (.EXE)"), action: ContextAction::OpenCalcWin },
-            ContextItem { label: String::from("WinFlip 3D (Win+Tab)"), action: ContextAction::OpenFlip3D },
+            ContextItem { label: String::from("+ Novo Atalho: Yasmin Code"), action: ContextAction::AddShortcutCode(mx, my) },
+            ContextItem { label: String::from("+ Novo Atalho: Dispositivos"), action: ContextAction::AddShortcutDevMgr(mx, my) },
+            ContextItem { label: String::from("Restaurar Icones Padrao"), action: ContextAction::RestoreDesktopIcons },
             ContextItem { label: String::from("Capturar Tela (PRINT.BMP)"), action: ContextAction::TakeScreenshot },
             ContextItem { label: String::from("Abrir Explorador (C:\\)"), action: ContextAction::OpenExplorer },
             ContextItem { label: String::from("Prompt de Comando"), action: ContextAction::OpenConsole },
@@ -406,9 +424,20 @@ impl Desktop {
                 self.explorer.refresh();
                 self.redraw_all(sh);
             }
+            ContextAction::AddShortcutCode(x, y) => {
+                self.add_desktop_shortcut("Yasmin Code", "@CODE", x, y, sh);
+            }
+            ContextAction::AddShortcutDevMgr(x, y) => {
+                self.add_desktop_shortcut("Dispositivos", "@DEVMGR", x, y, sh);
+            }
+            ContextAction::RemoveDesktopIcon(idx) => {
+                self.remove_desktop_icon(idx, sh);
+            }
+            ContextAction::RestoreDesktopIcons => {
+                self.restore_desktop_icons(sh);
+            }
             ContextAction::ExplorerNewFolder => {
-                let _ = fat32::create_dir(self.explorer.cwd_cluster, "NOVA");
-                self.explorer.refresh();
+                self.explorer_new_folder();
                 self.redraw_all(sh);
             }
             ContextAction::ExplorerRefresh => {
@@ -501,8 +530,7 @@ impl Desktop {
                 if self.minimized[idx] {
                     self.open_or_focus(id, sh);
                 } else {
-                    self.minimized[idx] = true;
-                    self.redraw_all(sh);
+                    self.minimize_window(id,sh);
                 }
             }
             ContextAction::WindowToggleMax(id) => {

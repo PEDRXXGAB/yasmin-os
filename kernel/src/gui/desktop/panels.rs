@@ -383,7 +383,7 @@ impl Desktop {
     }
 
     pub(super) fn handle_tray_icon_click(&mut self, mx: usize, sh: &Shell) -> bool {
-        let tray_w = 212usize.min(self.width / 2);
+        let tray_w = Self::TRAY_W;
         let x0 = self.width.saturating_sub(tray_w);
         if mx < x0 { return false; }
         let rel = mx - x0;
@@ -612,6 +612,13 @@ impl Desktop {
             ("Yasmin Mail (E-mail)", "@MAIL"),
             ("Yasmin Vault (Cofre SHA256)", "@VAULT"),
             ("HexView (ELF/PE Inspector)", "@HEXVIEW"),
+            ("Gerenciador de Dispositivos", "@DEVMGR"),
+            ("Windows Calendar (Agenda)", "@CALENDAR"),
+            ("Desfragmentador FAT32", "@DEFRAG"),
+            ("FPS 3D /dev/fb0 (FBDOOM)", "FBDOOM.ELF"),
+            ("Osciloscopio WAV (WAVLAB)", "WAVLAB.ELF"),
+            ("Cliente Chat IRC (mIRC)", "IRC.ELF"),
+            ("WinPaint GDI32 (.EXE)", "WINPAINT.EXE"),
             ("Linux /dev/fb0 Demo (glibc)", "FB0DEMO.ELF"),
             ("Yasmin Synth Studio AC97", "SYNTH.ELF"),
             ("Yasmin Arkanoid Aero", "BREAKOUT.ELF"),
@@ -663,8 +670,7 @@ impl Desktop {
             KeyEvent::Enter => {
                 let matches = self.search_start_matches();
                 if let Some((_, target)) = matches.first() {
-                    self.menu_open = false;
-                    self.start_search.clear();
+                    self.dismiss_start();
                     return Some(self.launch_search_target(target, sh));
                 }
                 Some(ClickAction::None)
@@ -701,6 +707,9 @@ impl Desktop {
             "@MAIL" => { self.open_or_focus(WindowId::MailApp, sh); ClickAction::None }
             "@VAULT" => { self.open_or_focus(WindowId::VaultApp, sh); ClickAction::None }
             "@HEXVIEW" => { self.load_hex_sample(0); self.open_or_focus(WindowId::HexView, sh); ClickAction::None }
+            "@DEVMGR" => { self.open_or_focus(WindowId::DevMgr, sh); ClickAction::None }
+            "@CALENDAR" => { self.open_or_focus(WindowId::CalendarApp, sh); ClickAction::None }
+            "@DEFRAG" => { self.open_or_focus(WindowId::DefragApp, sh); ClickAction::None }
             "@CAPTURE" => { self.capture_screenshot_bmp(sh); ClickAction::None }
             "@WORDPAD" => { self.open_or_focus(WindowId::WordPad, sh); ClickAction::None }
             "@CALC" => { self.open_or_focus(WindowId::CalcSheet, sh); ClickAction::None }

@@ -1,0 +1,952 @@
+use super::overlay::{ContextAction, ContextItem};
+use super::{
+    Desktop, DirEntry, ExplorerState, KeyEvent, Shell, WinMessageBox, WindowId, WindowRect, fat32,
+    gfx, qoi,
+};
+use alloc::{format, string::String, vec, vec::Vec};
+
+#[derive(Clone, Default)]
+pub(super) struct View {
+    history: Vec<String>,
+    current: usize,
+    query: String,
+    searching: bool,
+    tiles: bool,
+    column: usize,
+    descending: bool,
+    visible: Vec<usize>,
+    hover: Option<usize>,
+    hot_command: Option<usize>,
+}
+fn kind(e: &DirEntry) -> &'static str {
+    if e.is_dir {
+        return "Pasta de arquivos";
+    }
+    match e
+        .name
+        .rsplit('.')
+        .next()
+        .unwrap_or("")
+        .to_ascii_uppercase()
+        .as_str()
+    {
+        "ELF" => "Aplicativo Linux",
+        "EXE" => "Aplicativo Windows",
+        "TXT" => "Documento de texto",
+        "ZIP" => "Pasta compactada",
+        "JPG" | "JPEG" | "PNG" | "BMP" | "QOI" => "Imagem",
+        "WAV" | "MP3" => "Arquivo de áudio",
+        "INI" | "CFG" => "Configuração",
+        "BAS" => "Código BASIC",
+        "CSV" => "Planilha",
+        _ => "Arquivo",
+    }
+}
+impl ExplorerState {
+    pub(super) fn sync_view(&mut self) {
+        let v = &mut self.view;
+        if v.history.get(v.current) != Some(&self.cwd_path) {
+            v.history.truncate(v.current + 1);
+            v.history.push(self.cwd_path.clone());
+            if v.history.len() > 32 {
+                v.history.remove(0);
+            }
+            v.current = v.history.len() - 1;
+            v.query.clear();
+            v.searching = false;
+        }
+        self.filter_entries();
+    }
+    fn label(&self, e: &DirEntry) -> String {
+        if e.name == ".." {
+            return "Pasta superior".into();
+        }
+        if !e.is_dir && self.cwd_path.eq_ignore_ascii_case("C:\\RECYCLE") {
+            crate::fs::recycle::label(e)
+        } else {
+            e.name.clone()
+        }
+    }
+    fn filter_entries(&mut self) {
+        let q = self.view.query.to_ascii_uppercase();
+        let mut ids: Vec<_> = self
+            .entries
+            .iter()
+            .enumerate()
+            .filter(|(_, e)| q.is_empty() || self.label(e).to_ascii_uppercase().contains(&q))
+            .map(|(i, _)| i)
+            .collect();
+        let v = &mut self.view;
+        if v.column != 0 {
+            ids.sort_unstable_by(|&a, &b| {
+                let (a, b) = (&self.entries[a], &self.entries[b]);
+                let cmp = match v.column {
+                    2 => kind(a).cmp(kind(b)),
+                    3 => a.size.cmp(&b.size),
+                    _ => a.name.cmp(&b.name),
+                }
+                .then(a.name.cmp(&b.name));
+                (b.name == "..")
+                    .cmp(&(a.name == ".."))
+                    .then(b.is_dir.cmp(&a.is_dir))
+                    .then(if v.descending { cmp.reverse() } else { cmp })
+            });
+        }
+        v.visible = ids;
+        v.hover = None;
+        self.scroll_offset = 0;
+    }
+    fn navigate(&mut self, path: &str) -> bool {
+        if path.starts_with("D:") {
+            self.cwd_path = path.into();
+            self.refresh();
+            return true;
+        }
+        let Ok(dir) = fat32::directory(&path.replace('\\', "/")) else {
+            return false;
+        };
+        self.cwd_path = path.into();
+        self.cwd_cluster = dir;
+        self.refresh();
+        true
+    }
+    fn step(&mut self, delta: isize) {
+        let old = self.view.current;
+        let pos = old.saturating_add_signed(delta);
+        if let Some(path) = self.view.history.get(pos).cloned() {
+            self.view.current = pos;
+            if !self.navigate(&path) {
+                self.view.current = old;
+            }
+        }
+    }
+}
+const COMMANDS: [(&str, usize); 6] = [
+    ("Organizar", 87),
+    ("Modos de Exibição", 136),
+    ("Nova pasta", 89),
+    ("Atualizar", 74),
+    ("Lixeira", 63),
+    ("Unidades", 78),
+];
+const LINKS: [&str; 6] = [
+    "Computador",
+    "Linux",
+    "Windows",
+    "Yasmin OS",
+    "Lixeira",
+    "Unidade (D:)",
+];
+struct Layout {
+    x: usize,
+    y: usize,
+    w: usize,
+    nav: usize,
+    list: usize,
+    width: usize,
+    top: usize,
+    foot: usize,
+    cols: usize,
+    row: usize,
+    rows: usize,
+}
+impl Layout {
+    fn new(x: usize, y: usize, w: usize, h: usize, tiles: bool) -> Self {
+        let nav = 180.min(w / 3);
+        let list = x + nav + 2;
+        let width = w.saturating_sub(nav + 19);
+        let foot = y + h - if h >= 385 { 74 } else { 51 };
+        let top = y + if tiles { 34 } else { 55 };
+        let cols = if tiles { (width / 180).max(1) } else { 1 };
+        let row = if tiles { 60 } else { 26 };
+        let rows = foot.saturating_sub(top) / row;
+        Self {
+            x,
+            y,
+            w,
+            nav,
+            list,
+            width,
+            top,
+            foot,
+            cols,
+            row,
+            rows,
+        }
+    }
+    fn limit(&self, n: usize) -> usize {
+        n.div_ceil(self.cols).saturating_sub(self.rows)
+    }
+    fn cell(&self, i: usize) -> WindowRect {
+        let w = self.width / self.cols;
+        WindowRect {
+            x: self.list + (i % self.cols) * w,
+            y: self.top + i / self.cols * self.row,
+            w,
+            h: self.row,
+        }
+    }
+    fn command(&self, i: usize) -> WindowRect {
+        let x = self.x + 5 + COMMANDS[..i].iter().map(|c| c.1).sum::<usize>();
+        WindowRect {
+            x,
+            y: self.y + 3,
+            w: COMMANDS[i].1,
+            h: 24,
+        }
+    }
+    fn link(&self, i: usize) -> WindowRect {
+        WindowRect {
+            x: self.x + 5,
+            y: self.y + 66 + i * 28,
+            w: self.nav - 9,
+            h: 27,
+        }
+    }
+    fn column(&self, i: usize) -> WindowRect {
+        let points = [0, self.width * 48 / 100, self.width * 78 / 100, self.width];
+        WindowRect {
+            x: self.list + points[i],
+            y: self.y + 30,
+            w: points[i + 1] - points[i],
+            h: 24,
+        }
+    }
+}
+impl Desktop {
+    fn explorer_layout(&self, r: WindowRect) -> Layout {
+        Layout::new(
+            r.x + 8,
+            r.y + 64,
+            r.w - 16,
+            r.h - 72,
+            self.explorer.view.tiles,
+        )
+    }
+    pub(super) fn explorer_entry_at(&self, r: WindowRect, x: usize, y: usize) -> Option<usize> {
+        let l = self.explorer_layout(r);
+        let cw = l.width / l.cols;
+        if cw == 0
+            || x < l.list
+            || x >= l.list + cw * l.cols
+            || y < l.top
+            || y >= l.top + l.rows * l.row
+        {
+            return None;
+        }
+        let n = (self.explorer.scroll_offset + (y - l.top) / l.row) * l.cols + (x - l.list) / cw;
+        self.explorer.view.visible.get(n).copied()
+    }
+    pub(super) fn explorer_hover(&mut self, x: usize, y: usize, sh: &Shell) {
+        let id = self.explorer_entry_at(self.rects[0], x, y);
+        let layout = self.explorer_layout(self.rects[0]);
+        let hot = (0..COMMANDS.len()).find(|&i| layout.command(i).contains(x, y));
+        if self.explorer.view.hover != id || hot != self.explorer.view.hot_command {
+            self.explorer.view.hot_command = hot;
+            self.explorer.view.hover = id;
+            self.redraw_all(sh);
+        }
+    }
+    pub(super) fn explorer_scroll(&mut self, delta: i8, sh: &Shell) {
+        let max = self
+            .explorer_layout(self.rects[0])
+            .limit(self.explorer.view.visible.len());
+        self.explorer.scroll_offset = self
+            .explorer
+            .scroll_offset
+            .saturating_add_signed(delta.signum() as isize)
+            .min(max);
+        self.explorer.view.hover = None;
+        self.redraw_all(sh);
+    }
+    pub(super) fn explorer_search_key(&mut self, key: KeyEvent, sh: &Shell) -> bool {
+        let v = &mut self.explorer.view;
+        if !v.searching {
+            return false;
+        }
+        match key {
+            KeyEvent::Char(c) if !c.is_control() => {
+                if v.query.len() < 40 {
+                    v.query.push(c);
+                }
+            }
+            KeyEvent::Backspace => {
+                v.query.pop();
+            }
+            KeyEvent::Escape => {
+                v.query.clear();
+                v.searching = false;
+            }
+            KeyEvent::Enter => v.searching = false,
+            _ => return false,
+        }
+        self.explorer.filter_entries();
+        self.redraw_all(sh);
+        true
+    }
+    pub(super) fn explorer_title(&self) -> String {
+        let name = self
+            .explorer
+            .cwd_path
+            .rsplit('\\')
+            .next()
+            .filter(|n| !n.is_empty())
+            .unwrap_or("Computador");
+        if self.explorer_tabs.is_empty() {
+            name.into()
+        } else {
+            format!(
+                "{}   •   Aba {} de {}",
+                name,
+                self.explorer_tab + 1,
+                self.explorer_tabs.len() + 1
+            )
+        }
+    }
+    fn crumbs(&mut self, r: WindowRect) -> Vec<(usize, usize, String, String)> {
+        let path = &self.explorer.cwd_path;
+        let mut parts = vec![(String::from("Computador"), String::from("C:\\"))];
+        let mut full = String::from(&path[..2]);
+        parts.push((
+            if path.starts_with('D') {
+                "Unidade (D:)".into()
+            } else {
+                "Disco Local (C:)".into()
+            },
+            format!("{}\\", full),
+        ));
+        for part in path[2..].split('\\').filter(|s| !s.is_empty()) {
+            full.push('\\');
+            full.push_str(part);
+            parts.push((String::from(part), full.clone()));
+        }
+        let mut space = r.w.saturating_sub(138 + 196.min(r.w / 4));
+        let mut rows = Vec::new();
+        for (name, path) in parts.into_iter().rev() {
+            let width = self.font.measure_width(&name, 12) + 20;
+            if width > space && !rows.is_empty() {
+                break;
+            }
+            rows.push((0, width.min(space), name, path));
+            space = space.saturating_sub(width);
+        }
+        rows.reverse();
+        let mut x = r.x + 94;
+        for row in &mut rows {
+            row.0 = x;
+            x += row.1;
+        }
+        rows
+    }
+    pub(super) fn draw_explorer_navigation(&mut self, r: WindowRect) {
+        let y = r.y + 32;
+        let sx = r.x + r.w - 10 - 196.min(r.w / 4);
+        let ax = r.x + 69;
+        let v = &self.explorer.view;
+        for (i, icon) in [&self.theme.nav_back, &self.theme.nav_fwd]
+            .iter()
+            .enumerate()
+        {
+            qoi::blit_fit(
+                self.back_buf,
+                self.width,
+                self.height,
+                icon,
+                r.x + 9 + 28 * i,
+                y - 1,
+                26,
+                26,
+            );
+        }
+        let active = v.searching;
+        let q = v.query.clone();
+        for (x, w, focus) in [(ax, sx - ax - 6, false), (sx, r.x + r.w - sx - 10, active)] {
+            self.fill_rect_alpha(
+                x,
+                y,
+                w,
+                24,
+                if focus { (45, 157, 226) } else { (27, 60, 87) },
+                187,
+            );
+            self.fill_rect_alpha(x + 1, y + 1, w - 2, 22, (248, 253, 255), 222);
+            self.fill_rect_alpha(x + 2, y + 2, w - 4, 1, (124, 152, 165), 100);
+        }
+        qoi::blit_fit(
+            self.back_buf,
+            self.width,
+            self.height,
+            &self.theme.computer,
+            ax + 4,
+            y + 3,
+            18,
+            18,
+        );
+        for (x, w, name, _) in self.crumbs(r) {
+            if w < 18 {
+                continue;
+            }
+            self.draw_text_aa(x, y + 5, &name, 12, (17, 36, 52), w - 16);
+            for d in 0..4 {
+                self.fill_rect(x + w - 12 + d, y + 9 + d, 1, 7 - 2 * d, (41, 57, 73));
+            }
+        }
+        let end = r.x + r.w - 25;
+        self.fill_rect(sx - 31, y + 2, 1, 20, (167, 188, 201));
+        for j in 0usize..11 {
+            for i in 0usize..11 {
+                let d = i.abs_diff(5).pow(2) + j.abs_diff(5).pow(2);
+                if (15..=27).contains(&d) {
+                    self.put_px(sx - 24 + i, y + 7 + j, 35, 106, 153);
+                    if q.is_empty() {
+                        self.put_px(end - 6 + i, y + 5 + j, 43, 110, 155);
+                    }
+                }
+            }
+        }
+        for i in 0..5 {
+            self.fill_rect(sx - 17 + i, y + 11 - i, 5 - i, 1, (30, 104, 151));
+            if q.is_empty() {
+                self.fill_rect(end + 3 + i, y + 14 + i, 2, 2, (41, 103, 144));
+            }
+        }
+        if !q.is_empty() {
+            self.draw_text_bold(end - 2, y + 4, "×", 15, (43, 91, 134), 14);
+        }
+        let text = if q.is_empty() && !active {
+            String::from("Pesquisar")
+        } else if active {
+            format!("{}|", q)
+        } else {
+            q
+        };
+        self.draw_text_aa(
+            sx + 7,
+            y + 5,
+            &text,
+            12,
+            if active { (12, 37, 60) } else { (77, 102, 120) },
+            end - sx - 15,
+        );
+    }
+    pub(super) fn explorer_navigation_click(&mut self, x: usize, r: WindowRect, sh: &Shell) {
+        let sx = r.x + r.w - 10 - 196.min(r.w / 4);
+        self.explorer.view.searching = false;
+        if x >= sx {
+            if x >= r.x + r.w - 36 && !self.explorer.view.query.is_empty() {
+                self.explorer.view.query.clear();
+                self.explorer.filter_entries();
+            } else {
+                self.explorer.view.searching = true;
+            }
+        } else if x < r.x + 36 {
+            self.explorer.step(-1);
+        } else if x < r.x + 66 {
+            self.explorer.step(1);
+        } else if x >= sx - 31 {
+            self.explorer.refresh();
+        } else {
+            for (cx, w, _, path) in self.crumbs(r) {
+                if (cx..cx + w).contains(&x) {
+                    self.explorer.navigate(&path);
+                    break;
+                }
+            }
+        }
+        self.redraw_all(sh);
+    }
+    // Render larger folders directly at the requested size, including the paper insert.
+    fn folder_symbol(&mut self, x: usize, y: usize, s: usize) {
+        let unit = |a: usize| a * s / 64;
+        let gold = (182, 126, 37);
+        self.fill_rect_alpha(
+            x + unit(4),
+            y + unit(53),
+            unit(56),
+            unit(3),
+            (41, 54, 67),
+            55,
+        );
+        self.fill_rect(x + unit(3), y + unit(9), unit(24), unit(42), gold);
+        self.fill_rect(
+            x + unit(4),
+            y + unit(10),
+            unit(22),
+            unit(40),
+            (255, 216, 101),
+        );
+        self.fill_rect(x + unit(3), y + unit(14), unit(54), unit(40), gold);
+        self.fill_vgrad(
+            x + unit(4),
+            y + unit(15),
+            unit(52),
+            unit(38),
+            (255, 229, 123),
+            (215, 140, 33),
+        );
+        self.fill_rect(
+            x + unit(8),
+            y + unit(19),
+            unit(45),
+            unit(29),
+            (169, 170, 150),
+        );
+        self.fill_vgrad(
+            x + unit(9),
+            y + unit(20),
+            unit(43),
+            unit(27),
+            (255, 255, 255),
+            (202, 220, 237),
+        );
+        for j in unit(25)..unit(54) {
+            let left = x + unit(4) + (unit(54) - j) / 6;
+            let c = if j == unit(25) || j + 1 == unit(54) {
+                gold
+            } else {
+                gfx::lerp_rgb(
+                    (255, 246, 188),
+                    (242, 176, 53),
+                    ((j - unit(25)) * 255 / unit(29)) as u32,
+                )
+            };
+            self.fill_rect(left, y + j, unit(52), 1, gold);
+            self.fill_rect(left + 1, y + j, unit(52) - 2, 1, c);
+        }
+    }
+    fn file_symbol(&mut self, e: &DirEntry, x: usize, y: usize, s: usize) {
+        if e.is_dir && s >= 36 {
+            self.folder_symbol(x, y, s);
+            return;
+        }
+        let icon = if e.is_dir {
+            &self.theme.folder
+        } else if e.name.ends_with(".ELF") {
+            &self.theme.logo_orb
+        } else if e.name.ends_with(".EXE") {
+            &self.theme.winapp
+        } else {
+            &self.theme.notepad
+        };
+        qoi::blit_fit(self.back_buf, self.width, self.height, icon, x, y, s, s);
+    }
+    pub(super) fn draw_explorer_content(&mut self, x: usize, y: usize, w: usize, h: usize) {
+        let tiles = self.explorer.view.tiles;
+        let l = Layout::new(x, y, w, h, tiles);
+        let white = (253, 254, 255);
+        let ink = (21, 42, 65);
+        let muted = (73, 101, 125);
+        let blue = (23, 77, 141);
+        self.fill_rect(x + 1, y + 1, w - 2, h - 2, white);
+        self.fill_vgrad(x + 1, y + 1, w - 2, 14, (79, 152, 181), (36, 108, 137));
+        self.fill_vgrad(x + 1, y + 15, w - 2, 15, (7, 78, 108), (33, 123, 148));
+        for (i, (label, _)) in COMMANDS.iter().enumerate() {
+            let b = l.command(i);
+            if b.x + b.w > x + w - 8 {
+                break;
+            }
+            if self.explorer.view.hot_command == Some(i) {
+                self.fill_rect_alpha(b.x, b.y, b.w, b.h, white, 44);
+            }
+            if i == 1 {
+                for k in 0..3 {
+                    self.fill_rect(b.x + 6, b.y + 6 + k * 4, 13, 3, white);
+                    self.fill_rect(b.x + 7, b.y + 6 + k * 4, 3, 3, (113, 190, 232));
+                }
+            }
+            self.draw_text_shadow(
+                b.x + if i == 1 { 24 } else { 10 },
+                b.y + 5,
+                label,
+                12,
+                white,
+                b.w - 12,
+            );
+            if i == 0 {
+                for d in 0..4 {
+                    self.fill_rect(b.x + b.w - 17 + d, b.y + 10 + d, 7 - 2 * d, 1, white);
+                }
+            }
+        }
+        let top = y + 30;
+        self.fill_vgrad(
+            x + 1,
+            top,
+            l.nav,
+            l.foot - top,
+            (247, 251, 254),
+            (226, 237, 247),
+        );
+        self.fill_rect(x + l.nav + 1, top, 1, l.foot - top, (175, 198, 216));
+        self.fill_vgrad(
+            x + 2,
+            top + 2,
+            l.nav - 2,
+            27,
+            (252, 254, 255),
+            (218, 232, 245),
+        );
+        self.draw_text_bold(x + 12, top + 8, "Links Favoritos", 12, blue, l.nav - 16);
+        let path = self.explorer.cwd_path.clone();
+        for (i, label) in LINKS.iter().enumerate() {
+            let r = l.link(i);
+            if r.y + r.h >= l.foot {
+                break;
+            }
+            let selected = match i {
+                0 => path == "C:\\",
+                1 => path.starts_with("C:\\LINUX"),
+                2 => path.starts_with("C:\\WINDOWS"),
+                3 => path.starts_with("C:\\YASMIN"),
+                4 => path.starts_with("C:\\RECYCLE"),
+                _ => path.starts_with("D:"),
+            };
+            if selected {
+                gfx::draw_vista_selection_pill(
+                    self.back_buf,
+                    self.width,
+                    self.height,
+                    r.x,
+                    r.y,
+                    r.w,
+                    r.h,
+                    true,
+                );
+            }
+            let icon = match i {
+                0 => &self.theme.computer,
+                1 => &self.theme.folder,
+                2 => &self.theme.winapp,
+                3 => &self.theme.logo_orb,
+                4 => &self.theme.recycle,
+                _ => &self.theme.drive,
+            };
+            qoi::blit_fit(
+                self.back_buf,
+                self.width,
+                self.height,
+                icon,
+                r.x + 8,
+                r.y + 3,
+                21,
+                21,
+            );
+            self.draw_text_aa(r.x + 35, r.y + 6, label, 12, ink, r.w - 39);
+        }
+        let tree = top + 217;
+        if tree + 95 < l.foot {
+            self.fill_vgrad(x + 2, tree, l.nav - 2, 26, (253, 255, 255), (214, 230, 243));
+            self.draw_text_bold(x + 12, tree + 6, "Pastas", 12, blue, l.nav - 20);
+            for (i, label) in ["Computador", "Disco Local (C:)", "Usuários", "Yasmin OS"]
+                .iter()
+                .enumerate()
+            {
+                let ty = tree + 30 + i * 24;
+                if ty + 23 >= l.foot {
+                    break;
+                }
+                let tx = x + 10 + i.min(2) * 13;
+                for d in 0..4 {
+                    self.fill_rect(tx + d, ty + 9 + d, 7 - 2 * d, 1, muted);
+                }
+                let icon = match i {
+                    0 => &self.theme.computer,
+                    1 => &self.theme.drive,
+                    _ => &self.theme.folder,
+                };
+                qoi::blit_fit(
+                    self.back_buf,
+                    self.width,
+                    self.height,
+                    icon,
+                    tx + 10,
+                    ty + 2,
+                    19,
+                    19,
+                );
+                self.draw_text_aa(tx + 32, ty + 5, label, 12, ink, x + l.nav - tx - 34);
+            }
+        }
+        if !tiles {
+            self.fill_vgrad(
+                l.list,
+                top,
+                l.width + 16,
+                24,
+                (254, 255, 255),
+                (235, 243, 250),
+            );
+            self.fill_rect(l.list, top + 24, l.width + 16, 1, (201, 216, 228));
+            for (i, label) in ["Nome", "Tipo", "Tamanho"].iter().enumerate() {
+                let b = l.column(i);
+                self.fill_rect(b.x + b.w - 1, b.y + 2, 1, 20, (209, 222, 232));
+                self.draw_text_aa(b.x + 8, b.y + 5, label, 12, muted, b.w - 10);
+                if self.explorer.view.column == i + 1 {
+                    for d in 0..4 {
+                        self.fill_rect(
+                            b.x + b.w / 2 + d,
+                            b.y + if self.explorer.view.descending {
+                                2 + d
+                            } else {
+                                5 - d
+                            },
+                            7 - 2 * d,
+                            1,
+                            muted,
+                        );
+                    }
+                }
+            }
+        }
+        let n = self.explorer.view.visible.len();
+        let count = n - self
+            .explorer
+            .view
+            .visible
+            .first()
+            .is_some_and(|&i| self.explorer.entries[i].name == "..")
+            as usize;
+        let limit = l.limit(n);
+        self.explorer.scroll_offset = self.explorer.scroll_offset.min(limit);
+        let offset = self.explorer.scroll_offset;
+        if n == 0 {
+            let msg = if path.starts_with("D:") {
+                crate::fs::extra_fs::drive_d_summary()
+            } else if !self.explorer.view.query.is_empty() {
+                "Nenhum resultado nesta pasta.".into()
+            } else {
+                "Esta pasta está vazia.".into()
+            };
+            self.draw_text_aa(l.list + 16, l.top + 18, &msg, 13, muted, l.width - 25);
+        }
+        for i in 0..l.rows * l.cols {
+            let Some(&id) = self.explorer.view.visible.get(offset * l.cols + i) else {
+                break;
+            };
+            let e = self.explorer.entries[id].clone();
+            let label = self.explorer.label(&e);
+            let b = l.cell(i);
+            if self.explorer.view.hover == Some(id) {
+                gfx::draw_vista_selection_pill(
+                    self.back_buf,
+                    self.width,
+                    self.height,
+                    b.x + 2,
+                    b.y,
+                    b.w - 4,
+                    b.h - 1,
+                    true,
+                );
+            }
+            if tiles {
+                self.file_symbol(&e, b.x + 8, b.y + 6, 46);
+                self.draw_text_aa(b.x + 60, b.y + 12, &label, 13, ink, b.w - 66);
+                self.draw_text_aa(b.x + 60, b.y + 31, kind(&e), 12, muted, b.w - 66);
+            } else {
+                self.file_symbol(&e, b.x + 7, b.y + 3, 20);
+                self.draw_text_aa(b.x + 32, b.y + 6, &label, 13, ink, l.column(0).w - 36);
+                let t = l.column(1);
+                self.draw_text_aa(t.x + 8, b.y + 6, kind(&e), 12, muted, t.w - 14);
+                if !e.is_dir {
+                    let s = l.column(2);
+                    let size = format!("{} KB", e.size.div_ceil(1024));
+                    let sw = self.font.measure_width(&size, 12).min(s.w - 10);
+                    self.draw_text_aa(s.x + s.w - sw - 7, b.y + 6, &size, 12, muted, sw + 3);
+                }
+            }
+        }
+        if limit > 0 {
+            let ht = l.foot - l.top;
+            let th = (ht * l.rows / (limit + l.rows)).max(20);
+            let sy = l.top + (ht - th) * offset / limit;
+            self.fill_rect(l.list + l.width, l.top, 15, ht, (235, 241, 247));
+            self.fill_rect(l.list + l.width, sy, 15, th, (138, 168, 194));
+            self.fill_vgrad(
+                l.list + l.width + 1,
+                sy + 1,
+                13,
+                th - 2,
+                (235, 248, 255),
+                (161, 200, 230),
+            );
+            for d in 0..3 {
+                self.fill_rect(l.list + l.width + 4, sy + th / 2 + d * 2 - 2, 7, 1, muted);
+            }
+        }
+        let fy = l.foot;
+        let fh = y + h - fy;
+        self.fill_rect(x + 1, fy, w - 2, 1, (155, 188, 211));
+        self.fill_vgrad(
+            x + 1,
+            fy + 2,
+            w - 2,
+            fh - 3,
+            (235, 247, 254),
+            (180, 214, 240),
+        );
+        let sz = (fh - 8).min(58);
+        let mid = fy + fh / 2;
+        if let Some(e) = self
+            .explorer
+            .view
+            .hover
+            .and_then(|id| self.explorer.entries.get(id))
+            .cloned()
+        {
+            self.file_symbol(&e, x + 12, mid - sz / 2, sz);
+            self.draw_text_bold(
+                x + sz + 24,
+                mid - 18,
+                &self.explorer.label(&e),
+                14,
+                ink,
+                w - 100,
+            );
+            let text = if e.is_dir {
+                kind(&e).into()
+            } else {
+                format!("{}   •   {} bytes", kind(&e), e.size)
+            };
+            self.draw_text_aa(x + sz + 24, mid + 3, &text, 12, blue, w - 100);
+        } else {
+            if path.len() == 3 {
+                qoi::blit_fit(
+                    self.back_buf,
+                    self.width,
+                    self.height,
+                    &self.theme.drive,
+                    x + 12,
+                    mid - sz / 2,
+                    sz,
+                    sz,
+                );
+            } else {
+                self.folder_symbol(x + 12, mid - sz / 2, sz);
+            }
+            self.draw_text_bold(
+                x + sz + 24,
+                mid - 18,
+                &format!("{} {}", count, if count == 1 { "item" } else { "itens" }),
+                14,
+                ink,
+                w - 100,
+            );
+            self.draw_text_aa(x + sz + 24, mid + 3, &path, 12, blue, w - 100);
+        }
+    }
+    pub(super) fn explorer_click(&mut self, r: WindowRect, x: usize, y: usize, sh: &Shell) {
+        let l = self.explorer_layout(r);
+        self.explorer.view.searching = false;
+        self.explorer.view.hover = None;
+        for i in 0..COMMANDS.len() {
+            let b = l.command(i);
+            if b.x + b.w > l.x + l.w - 8 || !b.contains(x, y) {
+                continue;
+            }
+            match i {
+                0 => {
+                    let mut items = vec![ContextItem {
+                        label: "Atualizar".into(),
+                        action: ContextAction::ExplorerRefresh,
+                    }];
+                    if !self.explorer.cwd_path.starts_with("D:") {
+                        items.push(ContextItem {
+                            label: "Nova pasta".into(),
+                            action: ContextAction::ExplorerNewFolder,
+                        });
+                        if self.file_clipboard.is_some() {
+                            items.push(ContextItem {
+                                label: "Colar".into(),
+                                action: ContextAction::ExplorerPaste,
+                            });
+                        }
+                    }
+                    self.open_context_menu(b.x, b.y + 25, items, sh);
+                    return;
+                }
+                1 => {
+                    self.explorer.view.tiles = !self.explorer.view.tiles;
+                    self.explorer.scroll_offset = 0;
+                }
+                2 if self.explorer.cwd_path.starts_with("D:") => {
+                    self.show_toast("Unidade D:", "Volume sem acesso a arquivos")
+                }
+                2 => self.explorer_new_folder(),
+                3 => self.explorer.refresh(),
+                4 => self.explorer.open_recycle_bin(),
+                _ => {
+                    self.dialog = Some(WinMessageBox {
+                        title: "Unidades".into(),
+                        text: format!(
+                            "Disco Local (C:)   {}   FAT32\n{}",
+                            fat32::volume_label().unwrap_or_default(),
+                            crate::fs::extra_fs::drive_d_summary()
+                        ),
+                        flags: 0,
+                    })
+                }
+            }
+            self.redraw_all(sh);
+            return;
+        }
+        for i in 0..LINKS.len() {
+            let b = l.link(i);
+            if b.y + b.h < l.foot && b.contains(x, y) {
+                match i {
+                    0 => self.explorer.go_root(),
+                    1 => self.explorer.open_root_subdir("LINUX"),
+                    2 => self.explorer.open_root_subdir("WINDOWS"),
+                    3 => self.explorer.open_root_subdir("YASMIN"),
+                    4 => self.explorer.open_recycle_bin(),
+                    _ => {
+                        self.explorer.navigate("D:\\");
+                    }
+                }
+                self.redraw_all(sh);
+                return;
+            }
+        }
+        let tree = l.y + 247;
+        if x < l.list && tree + 65 < l.foot && y >= tree && y < l.foot {
+            let i = (y - tree) / 24;
+            if tree + i * 24 + 23 < l.foot {
+                match i {
+                    0 | 1 => self.explorer.go_root(),
+                    2 => self.explorer.open_root_subdir("USERS"),
+                    3 => self.explorer.open_root_subdir("YASMIN"),
+                    _ => {}
+                }
+            }
+        } else if x >= l.list + l.width && x < l.x + l.w && y >= l.top && y < l.foot {
+            let max = l.limit(self.explorer.view.visible.len());
+            self.explorer.scroll_offset = (y - l.top) * (max + 1) / (l.foot - l.top);
+        } else if !self.explorer.view.tiles {
+            for i in 0..3 {
+                if l.column(i).contains(x, y) {
+                    let v = &mut self.explorer.view;
+                    v.descending = v.column == i + 1 && !v.descending;
+                    v.column = i + 1;
+                    self.explorer.filter_entries();
+                    break;
+                }
+            }
+        }
+        self.redraw_all(sh);
+    }
+    pub(super) fn explorer_new_folder(&mut self) {
+        let dir = self.explorer.cwd_cluster;
+        for i in 1..1000 {
+            let name = format!("PASTA{}", i);
+            if fat32::find_entry(dir, &name).is_some() {
+                continue;
+            }
+            if fat32::create_dir(dir, &name).is_err() {
+                self.show_toast("Explorador", "Não foi possível criar a pasta.");
+            } else {
+                self.explorer.view.query.clear();
+                self.explorer.refresh();
+            }
+            return;
+        }
+    }
+}

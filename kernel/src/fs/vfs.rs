@@ -84,6 +84,7 @@ pub enum OpenFileKind {
     DevNull,
     DevZero,
     FramebufferDev { pos: usize },
+    InputEvent0,
     Regular {
         dir_cluster: u32,
         filename: String,
@@ -290,6 +291,7 @@ enum VirtualDev {
     Zero,
     Console,
     Fb0,
+    InputEvent0,
 }
 
 fn check_virtual_dev(comps: &[String]) -> Option<VirtualDev> {
@@ -301,6 +303,9 @@ fn check_virtual_dev(comps: &[String]) -> Option<VirtualDev> {
             "FB0" => return Some(VirtualDev::Fb0),
             _ => {}
         }
+    }
+    if comps.len() == 3 && comps[0] == "DEV" && comps[1] == "INPUT" && comps[2] == "EVENT0" {
+        return Some(VirtualDev::InputEvent0);
     }
     None
 }
@@ -436,6 +441,7 @@ pub fn open(cwd: &str, raw_path: &str, flags: u32) -> Result<FileHandle, i64> {
             VirtualDev::Zero => OpenFileKind::DevZero,
             VirtualDev::Console => OpenFileKind::ConsoleOut,
             VirtualDev::Fb0 => OpenFileKind::FramebufferDev { pos: 0 },
+            VirtualDev::InputEvent0 => OpenFileKind::InputEvent0,
         };
         return Ok(Arc::new(Mutex::new(OpenFile { kind })));
     }
@@ -653,6 +659,34 @@ pub fn poll_read(handle: &FileHandle, dst: &mut [u8]) -> ReadPoll {
             dst.fill(0);
             ReadPoll::Ready(dst.len())
         }
+        OpenFileKind::InputEvent0 => {
+            if dst.len() < 24 {
+                return ReadPoll::Ready(0);
+            }
+            if let Some(slot) = crate::sched::current_win_slot() {
+                if let Some(crate::gui::app_host::AppEvent::KeyChar(ch)) = crate::gui::app_host::pop_event(slot) {
+                    // Converte ASCII para Linux KEY_* code padrao (linux/input-event-codes.h)
+                    let code: u16 = match ch {
+                        b'w' | b'W' => 17, // KEY_W
+                        b'a' | b'A' => 30, // KEY_A
+                        b's' | b'S' => 31, // KEY_S
+                        b'd' | b'D' => 32, // KEY_D
+                        b' ' => 57,        // KEY_SPACE
+                        27 => 1,           // KEY_ESC
+                        _ => ch as u16,
+                    };
+                    let mut ev = [0u8; 24];
+                    let secs = crate::arch::idt::uptime_seconds();
+                    ev[0..8].copy_from_slice(&secs.to_le_bytes());
+                    ev[16..18].copy_from_slice(&1u16.to_le_bytes()); // EV_KEY
+                    ev[18..20].copy_from_slice(&code.to_le_bytes());
+                    ev[20..24].copy_from_slice(&1i32.to_le_bytes()); // value = press
+                    dst[..24].copy_from_slice(&ev);
+                    return ReadPoll::Ready(24);
+                }
+            }
+            ReadPoll::Ready(0)
+        }
         OpenFileKind::Regular { data, pos, readable, .. } => {
             if !*readable {
                 return ReadPoll::ConsoleOutErr;
@@ -692,7 +726,7 @@ pub fn poll_write(handle: &FileHandle, src: &[u8]) -> WritePoll {
     match &mut file.kind {
         OpenFileKind::ConsoleOut => WritePoll::ConsoleOut,
         OpenFileKind::ConsoleIn => WritePoll::NotWritable,
-        OpenFileKind::DevNull | OpenFileKind::DevZero => WritePoll::Ready(src.len()),
+        OpenFileKind::DevNull | OpenFileKind::DevZero | OpenFileKind::InputEvent0 => WritePoll::Ready(src.len()),
         OpenFileKind::FramebufferDev { pos } => {
             let slot = match crate::sched::current_win_slot() {
                 Some(s) => s,

@@ -269,9 +269,7 @@ pub unsafe extern "C" fn kmain() -> ! {
                     desktop.cancel_alt_tab(&sh);
                     desktop.cancel_flip3d(&sh);
                     desktop.close_context_menu(&sh);
-                    desktop.menu_open = !desktop.menu_open;
-                    desktop.menu_hover = None;
-                    desktop.redraw_all(&sh);
+                    desktop.toggle_start(&sh);
                     continue;
                 }
                 KeyEvent::Escape => {
@@ -289,9 +287,7 @@ pub unsafe extern "C" fn kmain() -> ! {
                         continue;
                     }
                     if desktop.menu_open {
-                        desktop.menu_open = false;
-                        desktop.menu_hover = None;
-                        desktop.redraw_all(&sh);
+                        desktop.toggle_start(&sh);
                         continue;
                     }
                 }
@@ -382,8 +378,8 @@ pub unsafe extern "C" fn kmain() -> ! {
                 }
             }
 
-            if ms.left_pressed {
-                match desktop.handle_left_click(ms.x, ms.y, &mut sh) {
+            if let Some((click_x,click_y))=desktop.route_aero_mouse(&ms,&sh) {
+                match desktop.handle_left_click(click_x, click_y, &mut sh) {
                     ClickAction::StartDrag(id, ox, oy) => {
                         dragging = Some((id, ox, oy));
                     }
@@ -418,7 +414,7 @@ pub unsafe extern "C" fn kmain() -> ! {
                 if ms.left_down && ms.moved {
                     desktop.resize_window(id, edge, ms.x, ms.y, sx, sy, orig, &sh);
                 }
-            } else if ms.moved {
+            } else if ms.moved && !desktop.aero_drag_active() {
                 if ms.left_down {
                     if let Some(slot) = desktop.active_app_slot() {
                         if let Some((cx, cy)) = desktop.app_client_hit(slot, ms.x, ms.y) {
@@ -428,7 +424,7 @@ pub unsafe extern "C" fn kmain() -> ! {
                         }
                     }
                 } else {
-                    desktop.handle_hover(ms.x, ms.y);
+                    desktop.handle_hover(ms.x, ms.y, &sh);
                 }
             }
 

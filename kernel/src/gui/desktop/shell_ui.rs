@@ -1,21 +1,14 @@
 use core::fmt::Write;
 
-use super::{DESKTOP_ICONS, Desktop, START_LEFT_ITEMS, START_RIGHT_ITEMS, WindowId, WindowRect, clock_vec};
+use super::{DESKTOP_ICONS, Desktop, WindowId, WindowRect, clock_vec};
 use crate::arch::{cpu_meter, smp};
 use crate::drivers::rtc;
 use crate::gui::{gfx, qoi};
 use crate::memory::pmm;
 use crate::serial::StackStr;
 
-const START_LEFT_SUBS: [&str; 5] = [
-    "Hardware e introdução",
-    "Navegador HTTP/HTTPS Ring 3",
-    "Apps Linux & Windows (.EXE)",
-    "App Windows PE32+ nativo",
-    "Shell do sistema (C:\\>)",
-];
-
 impl Desktop {
+    pub(super) const TRAY_W:usize=150;
     pub(super) fn icon_rect(&self, idx: usize) -> WindowRect {
         let (ix, iy) = self.icon_positions[idx.min(self.icon_positions.len() - 1)];
         WindowRect { x: ix, y: iy, w: 92, h: 78 }
@@ -24,7 +17,7 @@ impl Desktop {
     pub fn move_desktop_icon(&mut self, idx: usize, nx: usize, ny: usize) {
         if idx < self.icon_positions.len() {
             self.icon_positions[idx] = (
-                nx.min(self.width.saturating_sub(100)),
+                nx.min(self.width.saturating_sub(self.sidebar_w+100)),
                 ny.min(self.bar_y.saturating_sub(84)),
             );
         }
@@ -32,9 +25,11 @@ impl Desktop {
 
     pub(super) fn draw_desktop_icons(&mut self) {
         for (i, label) in DESKTOP_ICONS.iter().enumerate() {
+            if (self.aero.icon_hidden & (1u32 << i)) != 0 { continue; }
             let r = self.icon_rect(i);
-            if self.hover_icon == Some(i) {
-                gfx::draw_vista_selection_pill(self.back_buf, self.width, self.height, r.x, r.y, r.w, r.h, false);
+            let is_sel = (self.aero.selected_icons & (1u32 << i)) != 0;
+            if self.hover_icon == Some(i) || is_sel {
+                gfx::draw_vista_selection_pill(self.back_buf, self.width, self.height, r.x, r.y, r.w, r.h, is_sel);
             }
             let ix = (r.x + 23) as i32;
             let iy = (r.y + 4) as i32;
@@ -50,6 +45,19 @@ impl Desktop {
             let tx = r.x + r.w.saturating_sub(tw) / 2;
             self.draw_text_shadow(tx, r.y + 53, label, 11, (254, 255, 255), r.w);
         }
+        // Atalhos personalizados adicionados pelo usuario na Area de Trabalho
+        let customs = self.aero.custom_icons.clone();
+        for (ci, (label, _, cx, cy)) in customs.iter().enumerate() {
+            let is_sel = (self.aero.selected_icons & (1u32 << (6 + ci))) != 0;
+            if self.hover_icon == Some(6 + ci) || is_sel {
+                gfx::draw_vista_selection_pill(self.back_buf, self.width, self.height, *cx, *cy, 92, 78, is_sel);
+            }
+            qoi::blit_rgba(self.back_buf, self.width, self.height, &self.theme.logo_orb, (*cx + 25) as i32, (*cy + 6) as i32);
+            let tw = self.font.measure_width(label, 11);
+            let tx = *cx + 92usize.saturating_sub(tw) / 2;
+            self.draw_text_shadow(tx, *cy + 53, label, 11, (254, 255, 255), 92);
+        }
+        self.draw_desktop_marquee();
     }
 
     // ---- SIDEBAR VISTA ULTRASUTIL + GADGETS 4x SUPERSAMPLED ----
@@ -196,34 +204,30 @@ impl Desktop {
     fn draw_taskbar_glass(&mut self, x0: usize, x1: usize) {
         let xe = x1.min(self.width);
         self.restore_wallpaper_rect(x0, self.bar_y, xe.saturating_sub(x0), self.bar_h);
-        self.blur_rect(x0, self.bar_y, xe.saturating_sub(x0), self.bar_h, 4);
-        let mid = (self.bar_h * 46) / 100;
-        for y in self.bar_y..self.height {
-            let ly = y - self.bar_y;
-            for x in x0..xe {
-                if ly == 0 {
-                    self.blend_px(x, y, 4, 8, 12, 245);
-                } else if ly == 1 {
-                    self.blend_px(x, y, 228, 242, 255, 120);
-                } else if ly < mid {
-                    let t = ((ly - 2) * 255 / mid.max(1)) as u32;
-                    let c = gfx::lerp_rgb((92, 102, 112), (38, 46, 52), t);
-                    self.blend_px(x, y, c.0, c.1, c.2, 212);
-                } else {
-                    let t = ((ly - mid) * 255 / (self.bar_h - mid).max(1)) as u32;
-                    let c = gfx::lerp_rgb((4, 7, 10), (20, 32, 42), t);
-                    self.blend_px(x, y, c.0, c.1, c.2, 244);
-                }
-            }
+        self.blur_rect(x0,self.bar_y,xe.saturating_sub(x0),self.bar_h,self.aero.blur);
+        let split=self.bar_h*46/100;
+        for dy in 0..self.bar_h {
+            let top=dy<split;
+            let (c,opacity)=match dy {
+                0=>((7,13,19),190),
+                1=>((233,248,255),134),
+                _ if top=>(gfx::lerp_rgb((153,167,183),(62,72,82),((dy-2)*255/split) as u32),self.glass_alpha(105)),
+                _=>(gfx::lerp_rgb((1,6,12),(15,23,31),((dy-split)*255/(self.bar_h-split)) as u32),self.glass_alpha(161)),
+            };
+            self.fill_rect_alpha(x0,self.bar_y+dy,xe.saturating_sub(x0),1,c,opacity);
         }
     }
 
+    pub(super) fn glass_alpha(&self,base:u32)->u8{
+        (255-(255-base)*self.aero.transparency/100) as u8
+    }
+
     pub(super) fn taskbar_button_rect(&self, idx: usize) -> WindowRect {
-        let count = self.z_order.len().max(5);
-        let max_area = self.width.saturating_sub(458);
-        let btn_w = (max_area / count).saturating_sub(4).clamp(64, 156);
+        let count=self.z_order.len().max(1);
+        let stride=(self.width.saturating_sub(Self::TRAY_W+208)/count).min(160);
+        let btn_w=stride.saturating_sub(2);
         WindowRect {
-            x: 150 + idx * (btn_w + 4),
+            x: 154 + idx * stride,
             y: self.bar_y + 2,
             w: btn_w,
             h: self.bar_h.saturating_sub(4),
@@ -233,20 +237,24 @@ impl Desktop {
     pub(super) fn draw_taskbar_full(&mut self) {
         self.draw_taskbar_glass(0, self.width);
 
-        // Quick Launch Vista (Pasta, Console, Navegador, WinFlip 3D)
-        qoi::blit_rgba(self.back_buf, self.width, self.height, &self.theme.folder, 52, (self.bar_y + 5) as i32);
-        qoi::blit_rgba(self.back_buf, self.width, self.height, &self.theme.console_mini, 76, (self.bar_y + 6) as i32);
-        qoi::blit_rgba(self.back_buf, self.width, self.height, &self.theme.browser_mini, 100, (self.bar_y + 6) as i32);
-        // Mini icone Flip 3D (tres janelinhas em cascata azul/branca)
-        self.fill_rect(125, self.bar_y + 7, 10, 10, (186, 224, 252));
-        self.fill_rect(128, self.bar_y + 10, 10, 10, (94, 174, 236));
-        self.fill_rect(131, self.bar_y + 13, 10, 10, (242, 250, 255));
+        let y=self.bar_y;
+        for (i,img) in [&self.theme.folder,&self.theme.console_mini,&self.theme.browser_mini].iter().enumerate(){
+            qoi::blit_fit(self.back_buf,self.width,self.height,img,53+i*23,y+6,18,18);
+        }
+        for k in 0..3 {
+            let x=123+3*k;
+            self.fill_rect(x,y+6+3*k,12,10,(185,209,230));
+            self.fill_vgrad(x+1,y+8+3*k,10,7,(107,203,249),(26,70,147));
+        }
+        self.fill_rect_alpha(148,y+5,1,20,(0,0,0),100);
+        self.fill_rect_alpha(149,y+5,1,20,(255,255,255),72);
 
         // Botoes de janelas abertas estilo preto-vidro brilhante do Vista!
         let active = self.top_visible_window();
         let open_list = self.z_order.clone();
         for (i, id) in open_list.iter().enumerate() {
             let br = self.taskbar_button_rect(i);
+            if br.w<8 {continue;}
             let is_act = active == Some(*id);
             let is_min = self.minimized[id.index()];
             let (wi, hi) = (br.w as i32, br.h as i32);
@@ -257,89 +265,65 @@ impl Desktop {
                     let cov = gfx::rrect_coverage(lx, ly, wi, hi, 3, 2);
                     if cov == 0 { continue; }
                     let edge = lx == 0 || lx == wi - 1 || ly == 0 || ly == hi - 1;
-                    let (c, ba) = if edge {
-                        ((196, 232, 252), if is_act { 170u32 } else { 70u32 })
-                    } else if is_act {
-                        if top {
-                            ((114, 136, 154), 185u32)
-                        } else {
-                            let t = ((ly - split) * 255 / (hi - split).max(1)) as u32;
-                            (gfx::lerp_rgb((16, 48, 72), (56, 142, 186), t), 222u32)
-                        }
-                    } else if is_min {
-                        if top { ((42, 52, 62), 160u32) } else { ((8, 14, 20), 210u32) }
-                    } else if top {
-                        ((74, 88, 100), 175u32)
-                    } else {
-                        ((18, 28, 36), 215u32)
+                    let hovered=self.taskbar_hover==Some(i);
+                    let (c,ba)=if edge {
+                        ((2,8,15),if is_act {218u32}else{148})
+                    }else if ly==1 || lx==1 || lx==wi-2 || ly==hi-2 {
+                        ((237,248,255),if hovered {165}else if is_act{106}else{62})
+                    }else if hovered {
+                        let f=lx.abs_diff(wi/2)*255/(wi/2) as u32;
+                        (gfx::lerp_rgb(if top{(168,218,255)}else{(54,172,235)},(27,55,82),f),175)
+                    }else if top{
+                        ((215,230,245),if is_act{42}else if is_min{14}else{68})
+                    }else{
+                        ((4,9,19),if is_act{122}else if is_min{79}else{38})
                     };
                     self.blend_px(br.x + lx as usize, br.y + ly as usize, c.0, c.1, c.2, ((cov as u32 * ba) / 255) as u8);
                 }
             }
+            if br.w<26{continue;}
             // Mini icone real dentro do botao da barra!
             let (bix, biy) = ((br.x + 6) as i32, (br.y + 4) as i32);
             match id {
+                WindowId::SysMonitor => qoi::blit_fit(self.back_buf,self.width,self.height,&self.theme.computer,br.x+5,br.y+4,18,18),
                 WindowId::Explorer => qoi::blit_rgba(self.back_buf, self.width, self.height, &self.theme.folder, bix, biy),
                 WindowId::Notepad | WindowId::WordPad | WindowId::CodeEditor => qoi::blit_rgba(self.back_buf, self.width, self.height, &self.theme.file, bix, biy),
                 WindowId::Console => qoi::blit_rgba(self.back_buf, self.width, self.height, &self.theme.console_mini, bix, biy + 1),
                 WindowId::Personalize => qoi::blit_rgba(self.back_buf, self.width, self.height, &self.theme.control_mini, bix, biy + 1),
                 WindowId::PhotoViewer => qoi::blit_rgba(self.back_buf, self.width, self.height, &self.theme.file, bix, biy),
-                WindowId::ControlPanel | WindowId::Updater | WindowId::Osk | WindowId::TaskManager | WindowId::DiskManager | WindowId::Firewall | WindowId::ClockApp | WindowId::WeiBench | WindowId::RegEdit | WindowId::HexView => qoi::blit_rgba(self.back_buf, self.width, self.height, &self.theme.control_mini, bix, biy + 1),
-                WindowId::Store | WindowId::MediaPlayer | WindowId::CalcSheet | WindowId::Assistant | WindowId::MailApp | WindowId::VaultApp => qoi::blit_rgba(self.back_buf, self.width, self.height, &self.theme.logo_mini, bix + 1, biy + 1),
+                WindowId::ControlPanel | WindowId::Updater | WindowId::Osk | WindowId::TaskManager | WindowId::DiskManager | WindowId::Firewall | WindowId::ClockApp | WindowId::WeiBench | WindowId::RegEdit | WindowId::HexView | WindowId::DevMgr | WindowId::DefragApp => qoi::blit_rgba(self.back_buf, self.width, self.height, &self.theme.control_mini, bix, biy + 1),
+                WindowId::Store | WindowId::MediaPlayer | WindowId::CalcSheet | WindowId::Assistant | WindowId::MailApp | WindowId::VaultApp | WindowId::CalendarApp => qoi::blit_rgba(self.back_buf, self.width, self.height, &self.theme.logo_mini, bix + 1, biy + 1),
                 WindowId::App(slot) if crate::gui::app_host::slot_title_and_kind(*slot).1 => {
                     qoi::blit_rgba(self.back_buf, self.width, self.height, &self.theme.winapp_mini, bix, biy + 1);
                 }
                 _ => qoi::blit_rgba(self.back_buf, self.width, self.height, &self.theme.logo_mini, bix + 1, biy + 1),
             }
             let lbl = id.taskbar_label();
-            self.draw_text_shadow(br.x + 26, br.y + 6, &lbl, 12, (248, 253, 255), br.w.saturating_sub(30));
+            self.draw_text_shadow(br.x + 26, br.y + 5, &lbl, 12, (248, 253, 255), br.w.saturating_sub(30));
         }
 
-        // Seletor de Areas de Trabalho Virtuais [1][2][3][4] na Barra de Tarefas
-        let ws_x0 = self.width.saturating_sub(212 + 88);
-        for wi in 0..4usize {
-            let bx = ws_x0 + wi * 21;
-            let active = self.active_workspace as usize == wi;
-            self.fill_rect_alpha(bx, self.bar_y + 6, 19, 20, if active { (76, 168, 242) } else { (26, 42, 58) }, if active { 230 } else { 170 });
-            let mut s = StackStr::<2>::new();
-            let _ = write!(s, "{}", wi + 1);
-            self.draw_text_shadow_bold(bx + 6, self.bar_y + 9, s.as_str(), 11, (255, 255, 255), 14);
+        let ws=self.width.saturating_sub(Self::TRAY_W+52);
+        for i in 0..4{
+            let x=ws+i*12;
+            self.fill_rect_alpha(x,y+11,10,8,(225,240,252),135);
+            self.fill_vgrad(x+1,y+12,8,6,if self.active_workspace as usize==i{(82,212,255)}else{(98,111,126)},(12,27,42));
         }
-
-        // Start Orb 3D 40x40 saltado 10px acima da barra de 30px (ZERO corte embaixo!)
-        let orb_y = self.height.saturating_sub(40) as i32;
-        qoi::blit_rgba(self.back_buf, self.width, self.height, &self.theme.start_orb, 4, orb_y);
+        // The open menu paints the orb above its lower edge.
+        if !self.menu_open { self.start_orb(); }
 
         let kb = pmm::current_stats().map_or(0, |m| m.allocated_by_kernel_bytes / 1024);
         self.draw_taskbar_tray_inner(0, kb);
     }
 
-    pub(super) fn draw_taskbar_tray_inner(&mut self, _uptime_secs: u64, used_kb: u64) {
+    pub(super) fn draw_taskbar_tray_inner(&mut self, _uptime_secs: u64, _used_kb: u64) {
         let dt = rtc::read_datetime();
-        let mb = (used_kb / 1024).max(1);
-        let mut tray = StackStr::<32>::new();
-        let _ = write!(tray, "{} MB   {:02}:{:02}", mb, dt.hour, dt.minute);
-        let s = tray.as_str();
-
-        let tray_w = 212usize.min(self.width / 2);
-        let x0 = self.width.saturating_sub(tray_w);
-        self.restore_wallpaper_rect(x0, self.bar_y, tray_w, self.bar_h);
-        self.blur_rect(x0, self.bar_y, tray_w, self.bar_h, 4);
-        let mid = (self.bar_h * 46) / 100;
-        for y in self.bar_y..self.height {
-            let ly = y - self.bar_y;
-            for x in x0..self.width {
-                if x == x0 {
-                    self.blend_px(x, y, 168, 214, 240, 105);
-                } else if ly == 0 {
-                    self.blend_px(x, y, 6, 12, 18, 245);
-                } else if ly < mid {
-                    self.blend_px(x, y, 62, 104, 130, 198);
-                } else {
-                    self.blend_px(x, y, 12, 46, 70, 236);
-                }
-            }
-        }
+        let mut tray=StackStr::<8>::new();
+        let _=write!(tray,"{:02}:{:02}",dt.hour,dt.minute);
+        let s=tray.as_str();
+        let tray_w=Self::TRAY_W;
+        let x0=self.width-tray_w;
+        self.draw_taskbar_glass(x0,self.width);
+        self.fill_rect_alpha(x0,self.bar_y+2,1,self.bar_h-2,(216,239,255),96);
 
         // 1. Bateria ACPI (x0+6..x0+22)
         let (bx_bat, by_bat) = (x0 + 6, self.bar_y + 10);
@@ -370,6 +354,11 @@ impl Desktop {
         self.fill_rect(vx, ny + 3, 3, 4, (224, 240, 252));
         self.fill_rect(vx + 3, ny + 1, 3, 8, (242, 250, 255));
 
+        for d in 0..4 {
+            self.fill_rect(vx+3+d,ny+3-d,1,4+2*d,(238,248,255));
+            self.fill_rect(vx+8+d/2,ny+1+d,1,1,(211,251,255));
+            self.fill_rect(vx+8+d/2,ny+8-d,1,1,(211,251,255));
+        }
         // 5. Central de Notificacoes (x0+74..x0+92)
         let nfx = x0 + 75;
         self.fill_rect(nfx, ny + 1, 12, 8, (218, 238, 254));
@@ -380,180 +369,7 @@ impl Desktop {
 
         let tw = self.font.measure_width(s, 12);
         let text_x = self.width.saturating_sub(tw + 12);
-        self.draw_text_shadow(text_x, self.bar_y + 9, s, 12, (248, 253, 255), tray_w);
+        self.draw_text_shadow(text_x, self.bar_y + 8, s, 12, (248, 253, 255), tray_w);
     }
 
-    // ---- MENU INICIAR WINDOWS VISTA 2 COLUNAS AUTENTICO ----
-
-    pub(super) fn draw_start_menu_inner(&mut self) {
-        let (mx, my, mw, mh) = (self.menu_x, self.menu_y, self.menu_w, self.menu_h);
-        gfx::draw_soft_shadow(self.back_buf, self.width, self.height, mx as i32, my as i32, mw as i32, mh as i32, self.bar_y, true);
-        self.blur_rect(mx, my, mw, mh, 7);
-
-        let (wi, hi) = (mw as i32, mh as i32);
-        for ly in 0..hi {
-            for lx in 0..wi {
-                let cov = gfx::rrect_coverage(lx, ly, wi, hi, 7, 2);
-                if cov == 0 { continue; }
-                let outer = lx == 0 || lx == wi - 1 || ly == 0 || ly == hi - 1 || cov < 200;
-                let inner = lx == 1 || lx == wi - 2 || ly == 1 || ly == hi - 2;
-                let (c, ba) = if outer {
-                    ((8, 16, 24), 240u32)
-                } else if inner {
-                    ((232, 246, 255), 185u32)
-                } else {
-                    let t = (ly * 255 / hi.max(1)) as u32;
-                    (gfx::lerp_rgb((36, 48, 58), (12, 20, 28), t), 215u32)
-                };
-                self.blend_px(mx + lx as usize, my + ly as usize, c.0, c.1, c.2, ((cov as u32 * ba) / 255) as u8);
-            }
-        }
-
-        // Coluna esquerda BRANCA arredondada
-        let (lx, ly, lw, lh) = (mx + 8, my + 10, (mw * 57) / 100, mh - 50);
-        self.fill_rect(lx, ly, lw, lh, (112, 138, 162));
-        self.fill_rect(lx + 1, ly + 1, lw - 2, lh - 2, (255, 255, 255));
-
-        if !self.start_search.is_empty() {
-            let matches = self.search_start_matches();
-            self.draw_text_bold(lx + 14, ly + 8, "Resultados da Pesquisa:", 11, (24, 66, 114), lw - 24);
-            for (idx, (lbl, _)) in matches.iter().enumerate() {
-                let iy = ly + 28 + idx * 34;
-                if self.menu_hover == Some((false, 70 + idx)) {
-                    gfx::draw_vista_selection_pill(self.back_buf, self.width, self.height, lx + 4, iy, lw - 8, 30, true);
-                }
-                qoi::blit_rgba(self.back_buf, self.width, self.height, &self.theme.winapp_mini, (lx + 10) as i32, (iy + 6) as i32);
-                self.draw_text_bold(lx + 34, iy + 8, lbl, 11, (20, 42, 68), lw.saturating_sub(42));
-            }
-            if matches.is_empty() {
-                self.draw_text_aa(lx + 14, ly + 36, "Nenhum item encontrado.", 11, (108, 124, 140), lw - 24);
-            }
-        } else if self.all_programs_open {
-            self.draw_text_bold(lx + 14, ly + 8, "Programas Instalados:", 11, (24, 66, 114), lw - 24);
-            let apps=self.menu_apps();
-            let max_rows = 7usize;
-            for idx in 0..apps.len().min(max_rows) {
-                let iy = ly + 28 + idx * 32;
-                let app_name = apps[idx].name.clone();
-                if self.menu_hover == Some((false, 50 + idx)) {
-                    gfx::draw_vista_selection_pill(self.back_buf, self.width, self.height, lx + 4, iy, lw - 8, 28, true);
-                }
-                qoi::blit_rgba(self.back_buf, self.width, self.height, &self.theme.winapp_mini, (lx + 10) as i32, (iy + 5) as i32);
-                self.draw_text_bold(lx + 34, iy + 7, &app_name, 12, (20, 42, 68), lw.saturating_sub(42));
-            }
-            if apps.is_empty() {
-                self.draw_text_aa(lx + 14, ly + 36, "Clique direito em um .EXE no", 11, (96, 116, 136), lw - 24);
-                self.draw_text_aa(lx + 14, ly + 52, "Explorador para instalar aqui!", 11, (96, 116, 136), lw - 24);
-            }
-        } else {
-            for (i, label) in START_LEFT_ITEMS.iter().enumerate() {
-                let iy = ly + 7 + i * 48;
-                if self.menu_hover == Some((false, i)) {
-                    gfx::draw_vista_selection_pill(self.back_buf, self.width, self.height, lx + 4, iy, lw - 8, 42, true);
-                }
-                match i {
-                    0 => qoi::blit_rgba(self.back_buf, self.width, self.height, &self.theme.logo_mini, (lx + 13) as i32, (iy + 12) as i32),
-                    1 => qoi::blit_rgba(self.back_buf, self.width, self.height, &self.theme.browser_mini, (lx + 12) as i32, (iy + 12) as i32),
-                    2 => qoi::blit_rgba(self.back_buf, self.width, self.height, &self.theme.folder, (lx + 11) as i32, (iy + 11) as i32),
-                    3 => qoi::blit_rgba(self.back_buf, self.width, self.height, &self.theme.winapp_mini, (lx + 12) as i32, (iy + 12) as i32),
-                    _ => qoi::blit_rgba(self.back_buf, self.width, self.height, &self.theme.console_mini, (lx + 12) as i32, (iy + 12) as i32),
-                }
-                self.draw_text_bold(lx + 40, iy + 6, label, 12, (20, 42, 68), lw.saturating_sub(46));
-                self.draw_text_aa(lx + 40, iy + 22, START_LEFT_SUBS[i], 11, (108, 124, 140), lw.saturating_sub(46));
-            }
-        }
-
-        let ap_y = ly + lh - 25;
-        self.fill_rect(lx + 10, ap_y - 4, lw - 20, 1, (218, 228, 238));
-        let ap_lbl = if self.all_programs_open { "<  Voltar" } else { ">  Todos os Programas" };
-        self.draw_text_bold(lx + 16, ap_y + 4, ap_lbl, 12, (22, 64, 108), lw - 24);
-
-        let sr_y = my + mh - 32;
-        self.fill_rect(lx, sr_y, lw, 23, (96, 130, 160));
-        self.fill_rect(lx + 1, sr_y + 1, lw - 2, 21, (255, 255, 255));
-        if self.start_search.is_empty() {
-            self.draw_text_aa(lx + 8, sr_y + 5, "Pesquisar programas...", 12, (124, 144, 164), lw - 30);
-        } else {
-            let q = self.start_search.clone();
-            self.draw_text_bold(lx + 8, sr_y + 5, &q, 12, (18, 42, 68), lw - 30);
-        }
-        gfx::draw_line_buf(self.back_buf, self.width, self.height, (lx + lw - 12) as i32, (sr_y + 13) as i32, (lx + lw - 8) as i32, (sr_y + 17) as i32, (48, 114, 178), 255);
-
-        // Coluna direita VIDRO ESCURO + AVATAR 3D FLUTUANTE COM LOGO ROXO!
-        let rx = lx + lw + 6;
-        let rw = mw.saturating_sub(lw + 22);
-
-        let av_x = rx + rw.saturating_sub(56) / 2;
-        let av_y = my.saturating_sub(24);
-        gfx::draw_soft_shadow(self.back_buf, self.width, self.height, av_x as i32, av_y as i32, 56, 56, self.bar_y, true);
-        self.fill_vgrad(av_x, av_y, 56, 56, (242, 248, 255), (126, 152, 176));
-        self.fill_rect(av_x + 3, av_y + 3, 50, 50, (24, 34, 48));
-        qoi::blit_rgba(self.back_buf, self.width, self.height, &self.theme.logo_orb, (av_x + 7) as i32, (av_y + 7) as i32);
-
-        for (i, label) in START_RIGHT_ITEMS.iter().enumerate() {
-            let iy = my + 44 + i * 38;
-            if self.menu_hover == Some((true, i)) {
-                gfx::draw_vista_selection_pill(self.back_buf, self.width, self.height, rx, iy, rw, 30, false);
-            }
-            let uname = self.user_name.clone();
-            let txt = if i == 0 { uname.as_str() } else { *label };
-            self.draw_text_shadow(rx + 10, iy + 8, txt, 12, (246, 252, 255), rw.saturating_sub(14));
-        }
-
-        let pwr_y = my + mh - 32;
-        let lock_w = 50usize;
-        let pwr_w = rw.saturating_sub(lock_w + 4);
-        let pwr_hover = self.menu_hover == Some((true, 99));
-        self.fill_rect(rx, pwr_y, pwr_w, 23, if pwr_hover { (248, 186, 152) } else { (114, 142, 166) });
-        let (pt, pb) = if pwr_hover { ((238, 132, 68), (192, 66, 28)) } else { ((108, 86, 66), (48, 36, 24)) };
-        self.fill_vgrad(rx + 1, pwr_y + 1, pwr_w.saturating_sub(2), 10, pt, pb);
-        self.fill_vgrad(rx + 1, pwr_y + 11, pwr_w.saturating_sub(2), 11, pb, (24, 18, 14));
-        self.draw_text_shadow_bold(rx + 14, pwr_y + 5, "Desligar", 11, (255, 250, 245), pwr_w.saturating_sub(18));
-
-        let lk_x = rx + pwr_w + 4;
-        let lk_hover = self.menu_hover == Some((true, 98));
-        self.fill_rect(lk_x, pwr_y, lock_w, 23, if lk_hover { (168, 218, 252) } else { (102, 132, 158) });
-        self.fill_vgrad(lk_x + 1, pwr_y + 1, lock_w - 2, 21, (54, 78, 102), (24, 38, 54));
-        self.draw_text_shadow_bold(lk_x + 9, pwr_y + 5, "Bloq.", 11, (245, 252, 255), lock_w - 10);
-    }
-
-    pub(super) fn hit_start_menu(&self, mx: usize, my: usize) -> Option<(bool, usize)> {
-        if !self.menu_open { return None; }
-        let (lx, ly, lw, lh) = (self.menu_x + 8, self.menu_y + 10, (self.menu_w * 57) / 100, self.menu_h - 50);
-        let (rx, rw) = (lx + lw + 6, self.menu_w.saturating_sub(lw + 22));
-        let ap_y = ly + lh - 25;
-        if mx >= lx + 4 && mx < lx + lw - 4 && my >= ap_y && my < ap_y + 24 {
-            return Some((false, 90));
-        }
-        if mx >= lx + 4 && mx < lx + lw - 4 && my >= ly + 7 && my < ap_y {
-            if !self.start_search.is_empty() {
-                if my >= ly + 28 {
-                    let idx = (my - (ly + 28)) / 34;
-                    if idx < self.search_start_matches().len() {
-                        return Some((false, 70 + idx));
-                    }
-                }
-            } else if self.all_programs_open {
-                if my >= ly + 28 {
-                    let idx = (my - (ly + 28)) / 32;
-                    if idx < self.menu_apps().len().min(7) {
-                        return Some((false, 50 + idx));
-                    }
-                }
-            } else {
-                let idx = (my - (ly + 7)) / 48;
-                if idx < START_LEFT_ITEMS.len() { return Some((false, idx)); }
-            }
-        }
-        let pwr_y = self.menu_y + self.menu_h - 32;
-        let lock_w = 50usize;
-        let pwr_w = rw.saturating_sub(lock_w + 4);
-        if mx >= rx && mx < rx + pwr_w && my >= pwr_y && my < pwr_y + 23 { return Some((true, 99)); }
-        if mx >= rx + pwr_w + 4 && mx < rx + rw && my >= pwr_y && my < pwr_y + 23 { return Some((true, 98)); }
-        if mx >= rx && mx < rx + rw && my >= self.menu_y + 44 {
-            let idx = (my - (self.menu_y + 44)) / 38;
-            if idx < START_RIGHT_ITEMS.len() { return Some((true, idx)); }
-        }
-        None
-    }
 }
