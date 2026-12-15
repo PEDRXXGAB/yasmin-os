@@ -1,6 +1,11 @@
-# Yasmin OS "Beijinho"
+# Yasmin OS "Pé-de-Moleque"
 
-> **Sistema operacional AMD64 independente escrito do zero em Rust — sem kernel Linux, sem Windows NT e sem Unix — edição "Beijinho" rodando a pilha gráfica oficial do Linux (`libcairo.so.2` + `libpixman-1.so.0` + `libglib-2.0.so.0` + `libfreetype.so.6` + `libfontconfig.so.1` + `libpng16.so.16` + `libwayland-client.so.0` — ~20 bibliotecas `.so` simultâneas!) sobre o compositor Wayland Aero Vista, com `/dev/shm`, `wl_output`, `wl_data_device_manager`, `madvise`, `prctl`, `readlink(/proc/self/exe)` e `MAX_VFS_FILE_SIZE = 16 MB`!**
+> **Sistema operacional AMD64 independente escrito do zero em Rust — sem kernel Linux, sem Windows NT e sem Unix — edição "Pé-de-Moleque" carregando a pilha completa oficial do `GTK3` (`libgtk-3.so.0` + `libgdk-3.so.0` + `libpango` + `libharfbuzz` + `libgio` + `libepoxy` + `libcairo` + `libwayland-client` — mais de 64 bibliotecas `.so` oficiais do Ubuntu simultâneas!) no RootFS `ext2` de 64 MB, com `GDK_BACKEND=wayland`, `MOZ_ENABLE_WAYLAND=1`, heap de 64 MB, 64 FDs por processo e script `scripts/build_firefox_rootfs.sh` para montar a imagem `ext2` do Firefox ESR!**
+
+## Destaques da Edição "Pé-de-Moleque" (`GTK3` Oficial 64+ `.so` + Empacotador Firefox ESR!)
+
+- **`libgtk-3.so.0` Oficial em Ring 3 (`GTK3REAL.ELF`):** Carrega **64+ bibliotecas `.so` oficiais do Linux simultaneamente** direto da partição RootFS `ext2` de 64 MB, consulta `gtk_get_major/minor/micro_version()` e executa `gdk_set_allowed_backends("wayland")` + `gtk_init_check()`!
+- **Preparação Final para Firefox ESR:** `HEAP_SIZE = 64 MB`, `MAX_FDS = 64`, `GDK_BACKEND=wayland`, `MOZ_ENABLE_WAYLAND=1`, `NO_AT_BRIDGE=1` e empacotador [build_firefox_rootfs.sh](scripts/build_firefox_rootfs.sh) para gerar a imagem `ext2` de 512 MB com o Firefox ESR oficial da Mozilla!
 
 ## Destaques da Edição "Beijinho" (`Cairo + GLib + Pixman + FreeType` Oficiais em Ring 3!)
 

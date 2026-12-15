@@ -44,7 +44,7 @@ pub const ESPIPE: i64 = -29;
 pub const EPIPE: i64 = -32;
 pub const ENOTEMPTY: i64 = -39;
 
-pub const MAX_FDS: usize = 32;
+pub const MAX_FDS: usize = 64;
 const MAX_VFS_FILE_SIZE: usize = 16 * 1024 * 1024; // 16 MB por arquivo em buffer VFS (suporta libcairo/libgtk-3!)
 const PIPE_CAPACITY: usize = 16 * 1024;
 

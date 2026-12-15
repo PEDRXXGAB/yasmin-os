@@ -53,6 +53,9 @@ fi
 if [ -f /usr/lib/x86_64-linux-gnu/libcairo.so.2 ] && [ -f /usr/lib/x86_64-linux-gnu/libglib-2.0.so.0 ]; then
     gcc -O2 apps_linux/glib_cairo.c /usr/lib/x86_64-linux-gnu/libcairo.so.2 /usr/lib/x86_64-linux-gnu/libglib-2.0.so.0 -Wl,--no-as-needed -o apps_linux/glib_cairo.elf
 fi
+if [ -f /usr/lib/x86_64-linux-gnu/libgtk-3.so.0 ] && [ -f /usr/lib/x86_64-linux-gnu/libgdk-3.so.0 ]; then
+    gcc -O2 apps_linux/gtk3_real.c /usr/lib/x86_64-linux-gnu/libgtk-3.so.0 /usr/lib/x86_64-linux-gnu/libgdk-3.so.0 -Wl,--no-as-needed -o apps_linux/gtk3_real.elf
+fi
 
 x86_64-w64-mingw32-gcc -O2 -ffreestanding -fno-builtin -nostdlib -shared -e DllMain apps_windows/yasminrt.c -lkernel32 -Wl,--out-implib,apps_windows/libyasminrt.a -o apps_windows/yasminrt.dll
 x86_64-w64-mingw32-gcc -O2 -ffreestanding -fno-builtin -nostdlib -e mainCRTStartup -Wl,--subsystem,console apps_windows/dlltest.c -Lapps_windows -lyasminrt -lkernel32 -o apps_windows/dlltest.exe
@@ -88,28 +91,28 @@ xorriso -as mkisofs \
 
 ./limine/limine bios-install yasmin-os.iso
 
-echo "=== [3/4] Preparando disco SATA com tabela UEFI GPT real (EFI 33MB + C:\\ 64MB + RootFS EXT2 32MB) ==="
-# Particao GPT #1: LBA 2048..69631   (33 MB FAT32 YASMIN_EFI em @@1M)
-# Particao GPT #2: LBA 71680..202751 (64 MB FAT32 YASMIN_C em @@35M)
-# Particao GPT #3: LBA 204800..270335 (32 MB EXT2 LINUX_ROOTFS em @@100M)
+echo "=== [3/4] Preparando disco SATA com tabela UEFI GPT real (EFI 33MB + C:\\ 64MB + RootFS EXT2 64MB) ==="
+# Particao GPT #1: LBA 2048..69631    (33 MB FAT32 YASMIN_EFI em @@1M)
+# Particao GPT #2: LBA 71680..202751  (64 MB FAT32 YASMIN_C em @@35M)
+# Particao GPT #3: LBA 204800..335871 (64 MB EXT2 LINUX_ROOTFS em @@100M — cabe GTK3 64+ .so!)
 EFI_IMG="disk_c.img@@1M"
 PART_IMG="disk_c.img@@35M"
 
 NEED_FORMAT=0
 if [ ! -f disk_c.img ]; then
     NEED_FORMAT=1
-elif [ "$(stat -c%s disk_c.img)" -ne 140509184 ]; then
-    echo "[GPT] Atualizando disk_c.img para layout UEFI Boot + RootFS EXT2 (134MB)..."
+elif [ "$(stat -c%s disk_c.img)" -ne 174063616 ]; then
+    echo "[GPT] Atualizando disk_c.img para layout UEFI Boot + RootFS EXT2 64MB (166MB)..."
     rm -f disk_c.img
     NEED_FORMAT=1
 fi
 
 if [ "$NEED_FORMAT" = "1" ]; then
-    dd if=/dev/zero of=disk_c.img bs=1M count=134 status=none
+    dd if=/dev/zero of=disk_c.img bs=1M count=166 status=none
     /usr/sbin/sgdisk -Z \
         -n 1:2048:69631     -t 1:ef00 -c 1:"EFI_SYSTEM" \
         -n 2:71680:202751   -t 2:0700 -c 2:"YASMIN_OS_C" \
-        -n 3:204800:270335  -t 3:8300 -c 3:"LINUX_ROOTFS" \
+        -n 3:204800:335871  -t 3:8300 -c 3:"LINUX_ROOTFS" \
         disk_c.img >/dev/null
     mformat -i "$EFI_IMG"  -F -c 1 -T 67584 -v YASMIN_EFI ::
     mformat -i "$PART_IMG" -F -T 131072 -v YASMIN_C ::
@@ -130,7 +133,12 @@ fi
 # Popula/atualiza a Particao #3 EXT2 (RootFS Linux case-sensitive + symlinks + glibc .so OFICIAIS!)
 rm -rf /tmp/yasmin_rootfs /tmp/yasmin_rootfs.ext2
 mkdir -p /tmp/yasmin_rootfs/etc /tmp/yasmin_rootfs/lib64 /tmp/yasmin_rootfs/lib/x86_64-linux-gnu /tmp/yasmin_rootfs/usr/bin /tmp/yasmin_rootfs/usr/share /tmp/yasmin_rootfs/run/user/0 /tmp/yasmin_rootfs/tmp
-printf "NAME=\"Yasmin OS Linux RootFS\"\nVERSION=\"Pudim (EXT2 + Wayland + glibc .so oficial)\"\nID=yasmin-linux\n" > /tmp/yasmin_rootfs/etc/os-release
+printf "NAME=\"Yasmin OS Linux RootFS\"\nVERSION=\"Pe-de-Moleque (EXT2 + Wayland + GTK 3.24)\"\nID=yasmin-linux\n" > /tmp/yasmin_rootfs/etc/os-release
+printf "1234567890abcdef1234567890abcdef\n" > /tmp/yasmin_rootfs/etc/machine-id
+if [ -d /usr/share/X11/xkb ]; then
+    mkdir -p /tmp/yasmin_rootfs/usr/share/X11
+    cp -rL /usr/share/X11/xkb /tmp/yasmin_rootfs/usr/share/X11/xkb
+fi
 printf "Yasmin OS RootFS EXT2 montado com sucesso (case-sensitive + symlinks + libc.so.6)!\nPronto para bibliotecas Linux (.so), GTK3 e Firefox ESR (--wayland).\n" > /tmp/yasmin_rootfs/usr/share/firefox-roadmap.txt
 cp -L /lib64/ld-linux-x86-64.so.2 /tmp/yasmin_rootfs/lib64/ld-linux-x86-64.so.2
 cp -L /lib/x86_64-linux-gnu/libc.so.6 /tmp/yasmin_rootfs/lib/x86_64-linux-gnu/libc.so.6
@@ -151,7 +159,16 @@ if [ -f apps_linux/glib_cairo.elf ]; then
         fi
     done
 fi
-/sbin/mke2fs -q -t ext2 -b 4096 -L LINUX_ROOTFS -d /tmp/yasmin_rootfs /tmp/yasmin_rootfs.ext2 32M
+if [ -f apps_linux/gtk3_real.elf ]; then
+    for dep in $(ldd apps_linux/gtk3_real.elf | awk '/=> \//{print $3}'); do
+        base=$(basename "$dep")
+        if [ ! -f "/tmp/yasmin_rootfs/lib/x86_64-linux-gnu/$base" ]; then
+            cp -L "$dep" "/tmp/yasmin_rootfs/lib/x86_64-linux-gnu/$base"
+            ln -sf "/lib/x86_64-linux-gnu/$base" "/tmp/yasmin_rootfs/usr/lib/x86_64-linux-gnu/$base"
+        fi
+    done
+fi
+/sbin/mke2fs -q -t ext2 -b 4096 -L LINUX_ROOTFS -d /tmp/yasmin_rootfs /tmp/yasmin_rootfs.ext2 64M
 dd if=/tmp/yasmin_rootfs.ext2 of=disk_c.img bs=512 seek=204800 conv=notrunc status=none
 rm -rf /tmp/yasmin_rootfs /tmp/yasmin_rootfs.ext2
 mmd -D s -i "$PART_IMG" ::/USERS 2>/dev/null || true
@@ -201,6 +218,9 @@ if [ -f apps_linux/wlreal.elf ]; then
 fi
 if [ -f apps_linux/glib_cairo.elf ]; then
     mcopy -o -i "$PART_IMG" apps_linux/glib_cairo.elf ::/LINUX/CAIRO.ELF
+fi
+if [ -f apps_linux/gtk3_real.elf ]; then
+    mcopy -o -i "$PART_IMG" apps_linux/gtk3_real.elf ::/LINUX/GTK3REAL.ELF
 fi
 printf "REM Script de inicializacao automatica Yasmin OS v6.0\necho [AUTOEXEC] Yasmin OS v6.0 inicializado com sucesso!\n" > /tmp/autoexec.bat
 mcopy -o -i "$PART_IMG" /tmp/autoexec.bat       ::/YASMIN/AUTOEXEC.BAT

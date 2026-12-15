@@ -251,10 +251,13 @@ pub fn spawn_elf_with_env(
             arg_ptrs.push(str_cursor);
         }
 
-        // Grava variaveis de ambiente padrao (Wayland + XDG + LD_LIBRARY_PATH!)
+        // Grava variaveis de ambiente padrao (Wayland + GTK3 + XDG + LD_LIBRARY_PATH!)
         let default_env = [
             "WAYLAND_DISPLAY=wayland-0",
             "XDG_RUNTIME_DIR=/run/user/0",
+            "GDK_BACKEND=wayland",
+            "MOZ_ENABLE_WAYLAND=1",
+            "NO_AT_BRIDGE=1",
             "HOME=/rootfs",
             "LD_LIBRARY_PATH=/lib/x86_64-linux-gnu:/usr/lib/x86_64-linux-gnu",
         ];
@@ -278,7 +281,7 @@ pub fn spawn_elf_with_env(
         // Layout System V AMD64 ABI em RSP (alinhado em 16 bytes!):
         // [argc, argv..., 0, envp..., 0, auxv..., AT_NULL, 0]
         let phdr_addr = if lowest_vaddr != u64::MAX { lowest_vaddr + (phoff as u64) } else { 0 };
-        let auxv: [(u64, u64); 12] = [
+        let auxv: [(u64, u64); 15] = [
             (3, phdr_addr),          // AT_PHDR
             (4, phentsize as u64),   // AT_PHENT
             (5, phnum as u64),       // AT_PHNUM
@@ -289,7 +292,10 @@ pub fn spawn_elf_with_env(
             (12, 0),                 // AT_EUID
             (13, 0),                 // AT_GID
             (14, 0),                 // AT_EGID
+            (17, 100),               // AT_CLKTCK (100 Hz)
+            (23, 0),                 // AT_SECURE (obrigatorio para getauxval(AT_SECURE) no GLib/GTK3!)
             (25, rand_ptr),          // AT_RANDOM
+            (31, arg_ptrs[0]),       // AT_EXECFN (obrigatorio para getauxval(AT_EXECFN) no GLib!)
             (0, 0),                  // AT_NULL
         ];
         let words = 1 + arg_ptrs.len() + 1 + env_ptrs.len() + 1 + auxv.len() * 2;
@@ -716,10 +722,33 @@ pub fn handle_syscall(regs: &SyscallRegs) -> i64 {
             }
         }
 
-        // SYS_madvise(28) | SYS_umask(95) | SYS_prctl(157) | SYS_getresuid(118) | SYS_getresgid(120) | SYS_getpgrp(111) | SYS_getppid(110) | SYS_setsid(112)
-        28 | 157 | 118 | 120 | 112 => 0,
+        // SYS_madvise(28) | SYS_umask(95) | SYS_prctl(157) | SYS_getpgrp(111) | SYS_getppid(110) | SYS_setsid(112) | SYS_getpeername(52)
+        28 | 52 | 157 | 112 => 0,
         95 => 0o022,
         110 | 111 => 1,
+
+        // SYS_gettimeofday(96) — Usado por GLib/GTK3/Firefox!
+        96 => {
+            if regs.rdi != 0 {
+                let ticks = idt::ticks();
+                let secs = (ticks / 100) as u64;
+                let usecs = ((ticks % 100) * 10_000) as u64;
+                let mut tv = [0u8; 16];
+                tv[0..8].copy_from_slice(&secs.to_le_bytes());
+                tv[8..16].copy_from_slice(&usecs.to_le_bytes());
+                let _ = uaccess::write_bytes(regs.rdi, &tv);
+            }
+            0
+        }
+
+        // SYS_getresuid(118) | SYS_getresgid(120) — Preenche ruid=euid=suid=0 para GTK3 nao detectar setuid!
+        118 | 120 => {
+            let z = 0u32.to_le_bytes();
+            if regs.rdi != 0 { let _ = uaccess::write_bytes(regs.rdi, &z); }
+            if regs.rsi != 0 { let _ = uaccess::write_bytes(regs.rsi, &z); }
+            if regs.rdx != 0 { let _ = uaccess::write_bytes(regs.rdx, &z); }
+            0
+        }
 
         // SYS_clone3(435) -> -ENOSYS para glibc usar nosso SYS_clone(56) real!
         435 => -38,
@@ -763,6 +792,15 @@ pub fn handle_syscall(regs: &SyscallRegs) -> i64 {
             sf[32..40].copy_from_slice(&4096u64.to_le_bytes());   // f_bavail
             sf[64..72].copy_from_slice(&255u64.to_le_bytes());    // f_namelen
             if uaccess::write_bytes(regs.rsi, &sf) { 0 } else { EFAULT }
+        }
+
+        // SYS_time(tloc)
+        201 => {
+            let secs = (idt::ticks() / 100) as i64;
+            if regs.rdi != 0 {
+                let _ = uaccess::write_bytes(regs.rdi, &secs.to_le_bytes());
+            }
+            secs
         }
 
         // SYS_sched_getaffinity(204) -> 2 CPUs SMP (mask 0x3)
