@@ -115,6 +115,9 @@ pub enum OpenFileKind {
         pending_fds: VecDeque<FileHandle>,
         peer_path: String,
     },
+    EventFd {
+        counter: Arc<Mutex<u64>>,
+    },
 }
 
 pub struct OpenFile {
@@ -279,6 +282,14 @@ pub fn create_unix_socket() -> FileHandle {
     }))
 }
 
+pub fn create_eventfd(init_val: u64) -> FileHandle {
+    Arc::new(Mutex::new(OpenFile {
+        kind: OpenFileKind::EventFd {
+            counter: Arc::new(Mutex::new(init_val)),
+        },
+    }))
+}
+
 /// Normaliza qualquer caminho Unix ou Windows (`C:\WINDOWS\..`, `./arq.txt`, `/linux/ola.elf`)
 /// para componentes canonicos a partir da raiz `/` (equivalente a `C:\`).
 pub fn normalize_components(cwd: &str, raw_path: &str) -> Vec<String> {
@@ -381,6 +392,18 @@ fn resolve_parent_cluster(comps: &[String]) -> Result<(u32, Option<&str>), i64> 
 }
 
 pub fn stat(cwd: &str, raw_path: &str) -> Result<VfsStat, i64> {
+    let trimmed = raw_path.trim();
+    if crate::fs::ext2::is_mounted()
+        && (trimmed.starts_with("/rootfs")
+            || trimmed.starts_with("/lib64")
+            || trimmed.starts_with("/lib/")
+            || trimmed.starts_with("/usr/")
+            || trimmed.starts_with("/etc/"))
+    {
+        if let Some((is_dir, size, ino)) = crate::fs::ext2::stat_path(trimmed) {
+            return Ok(VfsStat { is_dir, is_dev: false, size, ino });
+        }
+    }
     let comps = normalize_components(cwd, raw_path);
     if check_virtual_dev(&comps).is_some() {
         return Ok(VfsStat {
@@ -484,6 +507,40 @@ pub fn rmdir(cwd: &str, raw_path: &str) -> Result<(), i64> {
 }
 
 pub fn open(cwd: &str, raw_path: &str, flags: u32) -> Result<FileHandle, i64> {
+    let trimmed = raw_path.trim();
+    if crate::fs::ext2::is_mounted()
+        && (trimmed.starts_with("/rootfs")
+            || trimmed.starts_with("/lib64")
+            || trimmed.starts_with("/lib/")
+            || trimmed.starts_with("/usr/")
+            || trimmed.starts_with("/etc/"))
+    {
+        if let Some((is_dir, _, _)) = crate::fs::ext2::stat_path(trimmed) {
+            if is_dir {
+                let list = crate::fs::ext2::list_dir(trimmed).unwrap_or_default();
+                let entries: Vec<DirEntry> = list
+                    .into_iter()
+                    .map(|(name, d, ino)| DirEntry { name, is_dir: d, size: 0, first_cluster: ino })
+                    .collect();
+                return Ok(Arc::new(Mutex::new(OpenFile {
+                    kind: OpenFileKind::Directory { entries, pos: 0 },
+                })));
+            } else if let Some(data) = crate::fs::ext2::read_file(trimmed, 4 * 1024 * 1024) {
+                return Ok(Arc::new(Mutex::new(OpenFile {
+                    kind: OpenFileKind::Regular {
+                        dir_cluster: RAMDISK_CLUSTER,
+                        filename: String::from(trimmed),
+                        data,
+                        pos: 0,
+                        readable: true,
+                        writable: false,
+                        append: false,
+                        dirty: false,
+                    },
+                })));
+            }
+        }
+    }
     let comps = normalize_components(cwd, raw_path);
 
     if let Some(vdev) = check_virtual_dev(&comps) {
@@ -793,6 +850,14 @@ pub fn poll_read(handle: &FileHandle, dst: &mut [u8]) -> ReadPoll {
                 ReadPoll::Ready(0)
             }
         }
+        OpenFileKind::EventFd { counter } => {
+            if dst.len() < 8 { return ReadPoll::Ready(0); }
+            let mut g = counter.lock();
+            let v = *g;
+            *g = 0;
+            dst[..8].copy_from_slice(&v.to_le_bytes());
+            ReadPoll::Ready(8)
+        }
     }
 }
 
@@ -890,6 +955,13 @@ pub fn poll_write(handle: &FileHandle, src: &[u8]) -> WritePoll {
             } else {
                 WritePoll::BrokenPipe
             }
+        }
+        OpenFileKind::EventFd { counter } => {
+            if src.len() < 8 { return WritePoll::Ready(0); }
+            let add = u64::from_le_bytes([src[0], src[1], src[2], src[3], src[4], src[5], src[6], src[7]]);
+            let mut g = counter.lock();
+            *g = g.saturating_add(add);
+            WritePoll::Ready(8)
         }
     }
 }

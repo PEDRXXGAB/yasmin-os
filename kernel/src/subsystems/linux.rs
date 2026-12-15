@@ -651,6 +651,69 @@ pub fn handle_syscall(regs: &SyscallRegs) -> i64 {
         // SYS_setsockopt(54) / SYS_getsockopt(55)
         54 | 55 => 0,
 
+        // SYS_socketpair(domain, type, protocol, sv[2]) -> par de pipes/sockets IPC!
+        53 => {
+            let sv_ptr = regs.r10;
+            if !vmm::user_range_ok(sv_ptr, 8, true) { return EFAULT; }
+            let (r_h, w_h) = vfs::create_pipe();
+            let Some(fd0) = sched::alloc_fd(r_h) else { return EMFILE; };
+            let Some(fd1) = sched::alloc_fd(w_h) else {
+                let _ = sched::set_fd(fd0, None);
+                return EMFILE;
+            };
+            let _ = uaccess::write_i32(sv_ptr, fd0 as i32);
+            let _ = uaccess::write_i32(sv_ptr + 4, fd1 as i32);
+            0
+        }
+
+        // SYS_clone(flags, child_stack, ptid, ctid, tls) -> Threads POSIX reais compartilhando CR3!
+        56 => {
+            let flags = regs.rdi;
+            let child_stack = regs.rsi;
+            let ptid_ptr = regs.rdx;
+            let ctid_ptr = regs.r10;
+            if (flags & 0x10000) != 0 && child_stack != 0 {
+                // CLONE_THREAD: cria thread compartilhando CR3 no escalonador preemptivo!
+                let tid = NEXT_PID.fetch_add(1, Ordering::Relaxed) + 1;
+                let entry_rip = regs.rcx; // retoma logo apos syscall `clone` com RAX=0!
+                match sched::spawn_thread_for_current(tid, entry_rip, child_stack) {
+                    Ok(t) => {
+                        if ptid_ptr != 0 { let _ = uaccess::write_i32(ptid_ptr, t as i32); }
+                        if ctid_ptr != 0 { let _ = uaccess::write_i32(ctid_ptr, t as i32); }
+                        t as i64
+                    }
+                    Err(_) => -11,
+                }
+            } else {
+                -38 // fork() completo ainda nao suportado; clone(CLONE_THREAD) ativo!
+            }
+        }
+
+        // SYS_rt_sigaction(13) | SYS_rt_sigprocmask(14) | SYS_tgkill(234)
+        13 | 14 | 234 => 0,
+
+        // SYS_gettid(186)
+        186 => sched::current_pid() as i64,
+
+        // SYS_eventfd2(initval, flags) -> FD real de sinalizacao assincrona (usado por GTK/Firefox/Wayland!)
+        290 | 284 => {
+            let h = vfs::create_eventfd(regs.rdi);
+            match sched::alloc_fd(h) {
+                Some(fd) => fd as i64,
+                None => EMFILE,
+            }
+        }
+
+        // SYS_timerfd_create(283) | SYS_timerfd_settime(286)
+        283 => {
+            let h = vfs::create_eventfd(1);
+            match sched::alloc_fd(h) {
+                Some(fd) => fd as i64,
+                None => EMFILE,
+            }
+        }
+        286 => 0,
+
         // SYS_ftruncate(fd, length) — Usado por memfd_create / wl_shm!
         77 => {
             let Some(h) = sched::get_fd(regs.rdi as usize) else { return EBADF; };

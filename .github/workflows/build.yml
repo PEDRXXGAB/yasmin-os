@@ -17,7 +17,7 @@ jobs:
       - name: Install Build Dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y build-essential nasm xorriso mtools gdisk python3-pil fonts-liberation gcc-mingw-w64-x86-64 qemu-system-x86 ovmf
+          sudo apt-get install -y build-essential nasm xorriso mtools gdisk e2fsprogs python3-pil fonts-liberation gcc-mingw-w64-x86-64 qemu-system-x86 ovmf
 
       - name: Install Rust Nightly + rust-src
         uses: dtolnay/rust-toolchain@nightly

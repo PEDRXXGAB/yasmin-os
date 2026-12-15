@@ -48,6 +48,8 @@ enum WlObj {
     XdgToplevel {
         surface_id: u32,
     },
+    Pointer,
+    Keyboard,
 }
 
 struct WlClient {
@@ -249,6 +251,15 @@ pub fn client_write(client_id: usize, data: &[u8], passed_fds: &mut VecDeque<Fil
                         _ => {}
                     }
                 }
+                // wl_seat::get_pointer(new_id) / wl_seat::get_keyboard(new_id)
+                (WlObj::Seat, 0) => {
+                    let new_id = rd_u32(&payload, 0);
+                    cli.set_obj(new_id, WlObj::Pointer);
+                }
+                (WlObj::Seat, 1) => {
+                    let new_id = rd_u32(&payload, 0);
+                    cli.set_obj(new_id, WlObj::Keyboard);
+                }
                 // wl_compositor::create_surface(new_id)
                 (WlObj::Compositor, 0) => {
                     let new_id = rd_u32(&payload, 0);
@@ -370,6 +381,61 @@ pub fn client_read(client_id: usize, dst: &mut [u8]) -> usize {
     let Some(cli) = wl.clients.iter_mut().find(|c| c.id == client_id) else {
         return 0;
     };
+
+    // Converte eventos reais de mouse/teclado da janela Aero em eventos Wayland (wl_pointer / wl_keyboard)!
+    let ptr_id = cli.objects.iter().find(|(_, o)| matches!(o, WlObj::Pointer)).map(|(id, _)| *id);
+    let kbd_id = cli.objects.iter().find(|(_, o)| matches!(o, WlObj::Keyboard)).map(|(id, _)| *id);
+    let surf_slot = cli.objects.iter().find_map(|(_, o)| match o {
+        WlObj::Surface { win_slot: Some(ws), .. } => Some(*ws),
+        _ => None,
+    });
+    if let Some(ws) = surf_slot {
+        while let Some(ev) = app_host::pop_event(ws) {
+            let now_ms = (crate::arch::idt::ticks() * 10) as u32;
+            match ev {
+                app_host::AppEvent::MouseMove { x, y, .. } => {
+                    if let Some(pid_obj) = ptr_id {
+                        let mut p = Vec::new();
+                        WlClient::push_u32(&mut p, now_ms);
+                        WlClient::push_u32(&mut p, (x as u32) << 8); // wl_fixed_t (24.8)
+                        WlClient::push_u32(&mut p, (y as u32) << 8);
+                        cli.push_event(pid_obj, 2, &p); // wl_pointer::motion
+                    }
+                }
+                app_host::AppEvent::MouseDown { x, y } => {
+                    if let Some(pid_obj) = ptr_id {
+                        let mut pm = Vec::new();
+                        WlClient::push_u32(&mut pm, now_ms);
+                        WlClient::push_u32(&mut pm, (x as u32) << 8);
+                        WlClient::push_u32(&mut pm, (y as u32) << 8);
+                        cli.push_event(pid_obj, 2, &pm);
+                        let serial = cli.next_serial;
+                        cli.next_serial += 1;
+                        let mut pb = Vec::new();
+                        WlClient::push_u32(&mut pb, serial);
+                        WlClient::push_u32(&mut pb, now_ms);
+                        WlClient::push_u32(&mut pb, 0x110); // BTN_LEFT
+                        WlClient::push_u32(&mut pb, 1);     // WL_POINTER_BUTTON_STATE_PRESSED
+                        cli.push_event(pid_obj, 3, &pb);    // wl_pointer::button
+                    }
+                }
+                app_host::AppEvent::KeyChar(ch) => {
+                    if let Some(kid_obj) = kbd_id {
+                        let serial = cli.next_serial;
+                        cli.next_serial += 1;
+                        let mut pk = Vec::new();
+                        WlClient::push_u32(&mut pk, serial);
+                        WlClient::push_u32(&mut pk, now_ms);
+                        WlClient::push_u32(&mut pk, ch as u32);
+                        WlClient::push_u32(&mut pk, 1); // WL_KEYBOARD_KEY_STATE_PRESSED
+                        cli.push_event(kid_obj, 3, &pk); // wl_keyboard::key
+                    }
+                }
+                app_host::AppEvent::Quit => {}
+            }
+        }
+    }
+
     let mut n = 0;
     while n < dst.len() {
         let Some(b) = cli.tx_events.pop_front() else { break; };

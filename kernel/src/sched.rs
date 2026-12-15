@@ -88,6 +88,7 @@ pub struct TaskSlot {
     pub launched_from_shell: bool,
     pub cwd: String,
     pub cmdline: String,
+    pub shared_cr3: bool,
     pub fds: [Option<FileHandle>; MAX_FDS],
 }
 
@@ -116,6 +117,7 @@ impl TaskSlot {
             launched_from_shell: false,
             cwd: String::new(),
             cmdline: String::new(),
+            shared_cr3: false,
             fds: [const { None }; MAX_FDS],
         }
     }
@@ -344,6 +346,7 @@ pub fn register_spawned_task(
             launched_from_shell,
             cwd: norm_cwd,
             cmdline: cmdline.to_string(),
+            shared_cr3: false,
             fds,
         };
 
@@ -676,9 +679,11 @@ pub fn reap_zombies() -> Vec<ReapedProc> {
             let idx = (1..MAX_TASKS).find(|&i| sched.tasks[i].state == ProcState::Zombie)?;
             let t = &mut sched.tasks[idx];
             let cr3 = t.cr3_phys;
+            let shared_cr3 = t.shared_cr3;
             let kstack_phys = t.kstack_phys;
             let item = (
                 cr3,
+                shared_cr3,
                 kstack_phys,
                 t.pid,
                 core::mem::take(&mut t.name),
@@ -691,14 +696,15 @@ pub fn reap_zombies() -> Vec<ReapedProc> {
                 t.launched_from_shell,
             );
             *t = TaskSlot::empty();
+            let cr3_still_used = (1..MAX_TASKS).any(|j| sched.tasks[j].state != ProcState::Unused && sched.tasks[j].cr3_phys == cr3);
             ACTIVE_USER_PROCS.fetch_sub(1, Ordering::Relaxed);
-            Some(item)
+            Some((item, cr3_still_used))
         }) else {
             break;
         };
 
-        let (cr3, kstack_phys, pid, name, kind, exit_code, resolved_imports, output, message_box, had_gui_window, launched_from_shell) = zombie_data;
-        let pages_freed = vmm::destroy_user_cr3(cr3);
+        let ((cr3, shared_cr3, kstack_phys, pid, name, kind, exit_code, resolved_imports, output, message_box, had_gui_window, launched_from_shell), cr3_still_used) = zombie_data;
+        let pages_freed = if !shared_cr3 && !cr3_still_used { vmm::destroy_user_cr3(cr3) } else { 0 };
         if kstack_phys != 0 {
             if let Some(ref mut pmm) = *PMM.lock() {
                 for p in 0..KSTACK_PAGES {
@@ -712,18 +718,20 @@ pub fn reap_zombies() -> Vec<ReapedProc> {
             name, pid, cr3, exit_code, pages_freed
         );
 
-        out.push(ReapedProc {
-            pid,
-            name,
-            kind,
-            exit_code,
-            pages_freed,
-            resolved_imports,
-            output,
-            message_box,
-            had_gui_window,
-            launched_from_shell,
-        });
+        if !shared_cr3 {
+            out.push(ReapedProc {
+                pid,
+                name,
+                kind,
+                exit_code,
+                pages_freed,
+                resolved_imports,
+                output,
+                message_box,
+                had_gui_window,
+                launched_from_shell,
+            });
+        }
     }
     out
 }
@@ -826,5 +834,70 @@ pub fn set_fd(fd: usize, handle: Option<FileHandle>) -> Option<FileHandle> {
         } else {
             core::mem::replace(&mut sched.tasks[cur].fds[fd], handle)
         }
+    })
+}
+
+/// Cria uma nova thread POSIX (`clone(CLONE_THREAD)`) compartilhando o mesmo CR3 e FDs do processo atual!
+pub fn spawn_thread_for_current(tid: u64, entry_rip: u64, child_rsp: u64) -> Result<u64, &'static str> {
+    let (kstack_phys, kstack_virt) = {
+        let mut pmm_guard = PMM.lock();
+        let pmm = pmm_guard.as_mut().ok_or("PMM INDISPONIVEL")?;
+        let phys = pmm.alloc_contiguous(KSTACK_PAGES).ok_or("SEM RAM PARA PILHA DE KERNEL")?;
+        let virt = pmm.phys_to_virt(phys);
+        unsafe {
+            core::ptr::write_bytes(virt as *mut u8, 0, KSTACK_PAGES * (PAGE_SIZE as usize));
+        }
+        (phys, virt)
+    };
+    let kstack_top = kstack_virt + (KSTACK_PAGES as u64) * PAGE_SIZE;
+    let init_krsp = kstack_top - 56;
+    unsafe {
+        let sp = init_krsp as *mut u64;
+        sp.add(0).write(0);
+        sp.add(1).write(0);
+        sp.add(2).write(child_rsp); // r13 = user_rsp da thread
+        sp.add(3).write(entry_rip); // r12 = entry_rip da thread
+        sp.add(4).write(0);
+        sp.add(5).write(0);
+        sp.add(6).write(yasmin_task_usermode_entry as *const () as u64);
+    }
+
+    interrupts::without_interrupts(|| {
+        let mut sched = SCHED.lock();
+        let cur = sched.current;
+        if cur == 0 { return Err("THREAD NO KERNEL"); }
+        let Some(slot_idx) = (1..MAX_TASKS).find(|&i| sched.tasks[i].state == ProcState::Unused) else {
+            if let Some(ref mut pmm) = *PMM.lock() {
+                for p in 0..KSTACK_PAGES {
+                    pmm.free_frame(kstack_phys + (p as u64) * PAGE_SIZE);
+                }
+            }
+            return Err("LIMITE DE THREADS/PROCESSOS ATINGIDO");
+        };
+        let parent_cr3 = sched.tasks[cur].cr3_phys;
+        let parent_brk = sched.tasks[cur].brk_or_heap;
+        let parent_cwd = sched.tasks[cur].cwd.clone();
+        let parent_name = format!("{}#t{}", sched.tasks[cur].name, tid);
+        let parent_fds = sched.tasks[cur].fds.clone();
+
+        let t = &mut sched.tasks[slot_idx];
+        t.state = ProcState::Ready;
+        t.kind = ProcKind::LinuxElf;
+        t.pid = tid;
+        t.name = parent_name;
+        t.cr3_phys = parent_cr3;
+        t.shared_cr3 = true;
+        t.kstack_phys = kstack_phys;
+        t.kstack_top = kstack_top;
+        t.saved_krsp = init_krsp;
+        t.fx_area = FxArea::clean_sse();
+        t.brk_or_heap = parent_brk;
+        t.pages_mapped = 0;
+        t.cwd = parent_cwd;
+        t.fds = parent_fds;
+        t.slice_left = QUANTUM_TICKS;
+        t.launched_from_shell = false;
+        ACTIVE_USER_PROCS.fetch_add(1, Ordering::Relaxed);
+        Ok(tid)
     })
 }

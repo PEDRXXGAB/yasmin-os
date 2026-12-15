@@ -32,15 +32,19 @@ subprocess.run(["mcopy", "-o", "-i", f"{DISK}@@35M", f"{WORKDIR}/oobe.ini", "::/
 def put_fixture(dest, data):
     subprocess.run(["mcopy","-o","-i",f"{DISK}@@35M","-",dest],input=data,check=True)
 put_fixture("::/YASMIN/PKG.INI", b"PKG=piano\nBIN=PIANO.ELF\nVER=7.0\n")
-subprocess.run(["mmd","-i",f"{DISK}@@35M","::/YASMIN/TESTBIN"],check=True)
+def ensure_dir(path):
+    if subprocess.run(["mdir","-i",f"{DISK}@@35M",f"{path}/."],capture_output=True).returncode != 0:
+        subprocess.run(["mmd","-i",f"{DISK}@@35M",path],check=True,stdin=subprocess.DEVNULL)
+
+ensure_dir("::/YASMIN/TESTBIN")
 put_fixture("::/YASMIN/TESTBIN/VOLTA.TXT", b"restaurar na pasta original")
 payload = bytes(range(256)) * 2500
 for folder in ("FONTE","ALVO"):
-    subprocess.run(["mmd","-i",f"{DISK}@@35M",f"::/YASMIN/{folder}"],check=True,stdin=subprocess.DEVNULL)
+    ensure_dir(f"::/YASMIN/{folder}")
 put_fixture("::/YASMIN/FONTE/GRANDE.BIN",payload)
+ensure_dir("::/USERS")
 for user,volume in [("PEDRO",34),("CONVIDAD",68)]:
-    if subprocess.run(["mdir","-i",f"{DISK}@@35M",f"::/USERS/{user}/."],capture_output=True).returncode:
-        subprocess.run(["mmd","-i",f"{DISK}@@35M",f"::/USERS/{user}"],check=True,stdin=subprocess.DEVNULL)
+    ensure_dir(f"::/USERS/{user}")
     put_fixture(f"::/USERS/{user}/CONFIG.INI",f"WALLPAPER=1\nGLASS=2\nVOLUME={volume}\n".encode())
 for p in (SOCK, SERIAL):
     if os.path.exists(p):

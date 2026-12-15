@@ -43,6 +43,7 @@ gcc -O2 -static apps_linux/fb0demo.c   -o apps_linux/fb0demo.elf
 gcc -O2 -static apps_linux/fbdoom.c    -o apps_linux/fbdoom.elf
 gcc -O2 -static apps_linux/wlclient.c  -o apps_linux/wlclient.elf
 gcc -O2 -static apps_linux/posixnet.c  -o apps_linux/posixnet.elf
+gcc -O2 -static apps_linux/pacoca_test.c -o apps_linux/pacocat.elf
 gcc -O2 -ffreestanding -fno-builtin -mno-sse -mno-sse2 -fPIC -fvisibility=hidden -shared -nostdlib -Wl,-Bsymbolic -Wl,--build-id=none -Wl,-z,max-page-size=0x1000 apps_linux/yld.c -o apps_linux/yld.so
 gcc -O2 -ffreestanding -fno-builtin -mno-sse -mno-sse2 -fPIC -pie -nostdlib -Wl,--dynamic-linker=/LINUX/YLD.SO -Wl,--build-id=none -Wl,-z,max-page-size=0x1000 apps_linux/dyntest.c -o apps_linux/dyntest.elf
 
@@ -80,27 +81,28 @@ xorriso -as mkisofs \
 
 ./limine/limine bios-install yasmin-os.iso
 
-echo "=== [3/4] Preparando disco SATA com tabela UEFI GPT real (EFI 8MB + C:\ 64MB) ==="
-# Particao GPT #1: LBA 2048..18431   (8 MB EFI System FAT32 em @@1M)
-# Particao GPT #1: LBA 2048..69631  (33 MB FAT32 YASMIN_EFI em @@1M, >65525 clusters c/ -c 1)
+echo "=== [3/4] Preparando disco SATA com tabela UEFI GPT real (EFI 33MB + C:\\ 64MB + RootFS EXT2 32MB) ==="
+# Particao GPT #1: LBA 2048..69631   (33 MB FAT32 YASMIN_EFI em @@1M)
 # Particao GPT #2: LBA 71680..202751 (64 MB FAT32 YASMIN_C em @@35M)
+# Particao GPT #3: LBA 204800..270335 (32 MB EXT2 LINUX_ROOTFS em @@100M)
 EFI_IMG="disk_c.img@@1M"
 PART_IMG="disk_c.img@@35M"
 
 NEED_FORMAT=0
 if [ ! -f disk_c.img ]; then
     NEED_FORMAT=1
-elif [ "$(stat -c%s disk_c.img)" -ne 104857600 ]; then
-    echo "[GPT] Atualizando disk_c.img para layout UEFI Boot (EFI 33MB + C:\\ 64MB)..."
+elif [ "$(stat -c%s disk_c.img)" -ne 140509184 ]; then
+    echo "[GPT] Atualizando disk_c.img para layout UEFI Boot + RootFS EXT2 (134MB)..."
     rm -f disk_c.img
     NEED_FORMAT=1
 fi
 
 if [ "$NEED_FORMAT" = "1" ]; then
-    dd if=/dev/zero of=disk_c.img bs=1M count=100 status=none
+    dd if=/dev/zero of=disk_c.img bs=1M count=134 status=none
     /usr/sbin/sgdisk -Z \
-        -n 1:2048:69631   -t 1:ef00 -c 1:"EFI_SYSTEM" \
-        -n 2:71680:202751 -t 2:0700 -c 2:"YASMIN_OS_C" \
+        -n 1:2048:69631     -t 1:ef00 -c 1:"EFI_SYSTEM" \
+        -n 2:71680:202751   -t 2:0700 -c 2:"YASMIN_OS_C" \
+        -n 3:204800:270335  -t 3:8300 -c 3:"LINUX_ROOTFS" \
         disk_c.img >/dev/null
     mformat -i "$EFI_IMG"  -F -c 1 -T 67584 -v YASMIN_EFI ::
     mformat -i "$PART_IMG" -F -T 131072 -v YASMIN_C ::
@@ -108,14 +110,27 @@ if [ "$NEED_FORMAT" = "1" ]; then
     mmd -i "$PART_IMG" ::/LINUX
     mmd -i "$PART_IMG" ::/WINDOWS
     mmd -i "$PART_IMG" ::/ETC
-    printf "Bem-vindo ao Yasmin OS v1.5 (TLS 1.3 + Navegador + Boot UEFI HD)!\nTeste no Prompt C:\\>:\n  browser.elf\n  setup.elf\n  https ...\n" > /tmp/leiame.txt
-    printf "Yasmin OS 1.5\nKernel: Hibrido Preemptivo Rust AMD64\nRede: Intel e1000e + TLS 1.3 + Sockets Ring 3 + UEFI Boot\n" > /tmp/versao.txt
-    printf "[AERO]\nTEMA=WINDOWS_VISTA\nBLUR=REAL_2PASS\nVFS=ENABLED\nGPT=ENABLED\n" > /tmp/config.ini
+    mmd -i "$PART_IMG" ::/USERS
+    printf "Bem-vindo ao Yasmin OS Paçoca (Wayland + RootFS EXT2 + Threads POSIX)!\n" > /tmp/leiame.txt
+    printf "Yasmin OS Pacoca\nKernel: Hibrido Preemptivo Rust AMD64 + EXT2 RootFS + Wayland\n" > /tmp/versao.txt
+    printf "[AERO]\nTEMA=WINDOWS_VISTA\nBLUR=REAL_2PASS\nVFS=ENABLED\nGPT=ENABLED\nEXT2=ENABLED\n" > /tmp/config.ini
     mcopy -i "$PART_IMG" /tmp/leiame.txt ::/LEIAME.TXT
     mcopy -i "$PART_IMG" /tmp/versao.txt ::/VERSAO.TXT
     mcopy -i "$PART_IMG" /tmp/config.ini ::/YASMIN/CONFIG.INI
     rm -f /tmp/leiame.txt /tmp/versao.txt /tmp/config.ini
 fi
+
+# Popula/atualiza a Particao #3 EXT2 (RootFS Linux case-sensitive + symlinks!)
+rm -rf /tmp/yasmin_rootfs /tmp/yasmin_rootfs.ext2
+mkdir -p /tmp/yasmin_rootfs/etc /tmp/yasmin_rootfs/lib64 /tmp/yasmin_rootfs/usr/bin /tmp/yasmin_rootfs/usr/share /tmp/yasmin_rootfs/run/user/0 /tmp/yasmin_rootfs/tmp
+printf "NAME=\"Yasmin OS Linux RootFS\"\nVERSION=\"Pacoca (EXT2 + Wayland + PT_INTERP)\"\nID=yasmin-linux\n" > /tmp/yasmin_rootfs/etc/os-release
+printf "Yasmin OS RootFS EXT2 montado com sucesso (case-sensitive + symlinks)!\nPronto para bibliotecas Linux (.so), GTK3 e Firefox ESR (--wayland).\n" > /tmp/yasmin_rootfs/usr/share/firefox-roadmap.txt
+cp apps_linux/yld.so /tmp/yasmin_rootfs/lib64/yld.so
+ln -sf yld.so /tmp/yasmin_rootfs/lib64/ld-linux-x86-64.so.2
+/sbin/mke2fs -q -t ext2 -b 4096 -L LINUX_ROOTFS -d /tmp/yasmin_rootfs /tmp/yasmin_rootfs.ext2 32M
+dd if=/tmp/yasmin_rootfs.ext2 of=disk_c.img bs=512 seek=204800 conv=notrunc status=none
+rm -rf /tmp/yasmin_rootfs /tmp/yasmin_rootfs.ext2
+mmd -D s -i "$PART_IMG" ::/USERS 2>/dev/null || true
 
 mcopy -o -i "$PART_IMG" apps_linux/ola.elf      ::/LINUX/OLA.ELF
 mcopy -o -i "$PART_IMG" apps_linux/calc.elf     ::/LINUX/CALC.ELF
@@ -153,6 +168,7 @@ mcopy -o -i "$PART_IMG" apps_linux/fb0demo.elf  ::/LINUX/FB0DEMO.ELF
 mcopy -o -i "$PART_IMG" apps_linux/fbdoom.elf   ::/LINUX/FBDOOM.ELF
 mcopy -o -i "$PART_IMG" apps_linux/wlclient.elf ::/LINUX/WLCLIENT.ELF
 mcopy -o -i "$PART_IMG" apps_linux/posixnet.elf ::/LINUX/POSIXNET.ELF
+mcopy -o -i "$PART_IMG" apps_linux/pacocat.elf  ::/LINUX/PACOCAT.ELF
 mcopy -o -i "$PART_IMG" apps_linux/yld.so       ::/LINUX/YLD.SO
 mcopy -o -i "$PART_IMG" apps_linux/dyntest.elf  ::/LINUX/DYNTEST.ELF
 printf "REM Script de inicializacao automatica Yasmin OS v6.0\necho [AUTOEXEC] Yasmin OS v6.0 inicializado com sucesso!\n" > /tmp/autoexec.bat

@@ -143,8 +143,9 @@ pub unsafe extern "C" fn kmain() -> ! {
     let nvme_ok = drivers::nvme::init().is_some();
     if ahci_ok || nvme_ok {
         let _ = fs::fat32::init_drive_c();
-        // Sonda particoes secundarias ext2 / exFAT em discos adicionais
+        // Sonda particoes secundarias ext2 / exFAT e monta RootFS Linux em /rootfs!
         let parts = fs::partition::scan_disk();
+        let _ = fs::ext2::mount_from_partitions(&parts);
         for p in parts.iter().skip(2) {
             if let Some(vol) = fs::extra_fs::probe_exfat(p.first_lba) {
                 fs::extra_fs::register_drive_d(vol);

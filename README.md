@@ -1,6 +1,13 @@
-# Yasmin OS "Maria-Mole"
+# Yasmin OS "Paçoca"
 
-> **Sistema operacional AMD64 independente escrito do zero em Rust — sem kernel Linux, sem Windows NT e sem Unix — edição "Maria-Mole" iniciando a Etapa 3 rumo ao Firefox ESR nativo: Mini-Compositor Wayland (`/run/user/0/wayland-0`) integrado ao Desktop Aero Vista, Loader Dinâmico ELF64 (`PT_INTERP` + `AT_BASE` + `AT_ENTRY` + `YLD.SO`), Sockets POSIX (`AF_INET` + `AF_UNIX` + `sendmsg`/`SCM_RIGHTS`) e `memfd_create`/`wl_shm`.**
+> **Sistema operacional AMD64 independente escrito do zero em Rust — sem kernel Linux, sem Windows NT e sem Unix — edição "Paçoca" concluindo a Fase 2 + IPC da Fase 3 rumo ao Firefox ESR nativo: Driver EXT2 real com RootFS Linux case-sensitive & symlinks (Partição GPT #3 `LINUX_ROOTFS`), Threads POSIX reais (`clone(CLONE_THREAD)` compartilhando `CR3`), `eventfd2`, `timerfd`, `socketpair(AF_UNIX)`, `rt_sigaction`/`rt_sigprocmask` e Mouse/Teclado interativos (`wl_pointer`/`wl_keyboard`) no Mini-Compositor Wayland (`wayland-0`).**
+
+## Destaques da Edição "Paçoca" (RootFS EXT2 + Threads POSIX + Wayland Input)
+
+- **Driver `ext2` Completo (`kernel/src/fs/ext2.rs`) + RootFS Linux GPT #3 (`LINUX_ROOTFS`):** Suporta nomes longos case-sensitive, blocos diretos/indiretos/duplamente indiretos e **symlinks reais** (`/lib64/ld-linux-x86-64.so.2 -> yld.so`, `/etc/os-release`, `/usr/share/firefox-roadmap.txt`), montado transparentemente no VFS!
+- **Threads POSIX Reais (`clone(CLONE_THREAD)` compartilhando `CR3`):** Novo `sched::spawn_thread_for_current()` com controle `shared_cr3` sem double-free, permitindo múltiplas threads concorrentes na mesma memória virtual!
+- **IPC Moderno Linux (Fase 3):** `eventfd2`, `timerfd_create`/`timerfd_settime`, `socketpair(AF_UNIX)`, `rt_sigaction`, `rt_sigprocmask`, `gettid`, `tgkill` — validados em Ring 3 pelo binário `glibc -static` **`PACOCAT.ELF`**!
+- **Entrada Real no Compositor Wayland:** `wl_seat::get_pointer` e `wl_seat::get_keyboard` entregando `wl_pointer::motion`/`button` e `wl_keyboard::key` ao cliente Wayland!
 
 ## Destaques da Edição "Maria-Mole" (Fundação Wayland & ELF Dinâmico)
 

@@ -1,3 +1,4 @@
+pub mod ext2;
 pub mod extra_fs;
 pub mod fat32;
 pub mod installer;
