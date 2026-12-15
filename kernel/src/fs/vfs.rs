@@ -45,7 +45,7 @@ pub const EPIPE: i64 = -32;
 pub const ENOTEMPTY: i64 = -39;
 
 pub const MAX_FDS: usize = 32;
-const MAX_VFS_FILE_SIZE: usize = 1024 * 1024; // 1 MB por arquivo em buffer VFS
+const MAX_VFS_FILE_SIZE: usize = 4 * 1024 * 1024; // 4 MB por arquivo em buffer VFS (suporta libc.so.6!)
 const PIPE_CAPACITY: usize = 16 * 1024;
 
 #[derive(Clone, Debug)]

@@ -1,8 +1,8 @@
 use linked_list_allocator::LockedHeap;
 use crate::memory::pmm::{PAGE_SIZE, PMM};
 
-/// Heap de 8 MB para suportar multitarefa preemptiva e multiplas janelas Aero simultaneas
-pub const HEAP_SIZE: usize = 8 * 1024 * 1024;
+/// Heap de 32 MB para suportar multitarefa preemptiva, RootFS EXT2 e bibliotecas .so (glibc/GTK)
+pub const HEAP_SIZE: usize = 32 * 1024 * 1024;
 
 #[global_allocator]
 static ALLOCATOR: LockedHeap = LockedHeap::empty();

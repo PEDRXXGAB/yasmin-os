@@ -763,7 +763,7 @@ pub fn handle_syscall(regs: &SyscallRegs) -> i64 {
             }
         }
 
-        // SYS_mmap(addr, len, prot, flags, fd, off) - Alocacao anonima OU mapeamento real de arquivo no CR3!
+        // SYS_mmap(addr, len, prot, flags, fd, off) - Alocacao anonima OU mapeamento real de arquivo/SO (MAP_FIXED)!
         9 => {
             let req_addr = regs.rdi;
             let req_len = regs.rsi as usize;
@@ -777,7 +777,8 @@ pub fn handle_syscall(regs: &SyscallRegs) -> i64 {
             let Some((cr3, cur_brk)) = sched::with_current_mut(|p| (p.cr3_phys, p.brk_or_heap)) else {
                 return -12;
             };
-            let base = if req_addr >= 0x0010_0000 && req_addr + (len as u64) < USER_STACK_BASE - 0x10_0000 {
+            let is_fixed = (flags & 0x10) != 0;
+            let base = if (is_fixed || req_addr >= 0x0010_0000) && req_addr >= 0x1000 && req_addr + (len as u64) < USER_STACK_BASE - 0x10_0000 {
                 req_addr & !0xFFF
             } else {
                 cur_brk.max(0x1000_0000)
@@ -785,11 +786,21 @@ pub fn handle_syscall(regs: &SyscallRegs) -> i64 {
             if let Some(added) = vmm::map_user_range_in_cr3(cr3, base, len) {
                 let end = (base + len as u64 + 0xFFF) & !0xFFF;
                 sched::with_current_mut(|p| {
-                    if end > p.brk_or_heap {
+                    if !is_fixed && end > p.brk_or_heap {
                         p.brk_or_heap = end;
                     }
                     p.pages_mapped += added;
                 });
+                // Se for MAP_ANONYMOUS + MAP_FIXED (ex: .bss de libc.so.6 sobre regiao ja mapeada), zera!
+                if (flags & 0x20) != 0 && is_fixed {
+                    let zeros = [0u8; 4096];
+                    let mut zoff = 0usize;
+                    while zoff < len {
+                        let z = (len - zoff).min(4096);
+                        let _ = uaccess::write_bytes(base + zoff as u64, &zeros[..z]);
+                        zoff += z;
+                    }
+                }
                 // Se for mmap de arquivo real (nao MAP_ANONYMOUS=0x20 e fd >= 0), carrega os bytes do VFS ou registra MemFd!
                 if (flags & 0x20) == 0 && fd >= 0 {
                     if let Some(h) = sched::get_fd(fd as usize) {
@@ -804,13 +815,30 @@ pub fn handle_syscall(regs: &SyscallRegs) -> i64 {
                             }
                         };
                         if !is_memfd {
+                            let saved_pos = vfs::lseek(&h, 0, vfs::SEEK_CUR).unwrap_or(0);
                             let _ = vfs::lseek(&h, off.max(0), vfs::SEEK_SET);
-                            let mut fbuf = alloc::vec![0u8; req_len.min(512 * 1024)];
-                            if let ReadPoll::Ready(n) = vfs::poll_read(&h, &mut fbuf) {
-                                if n > 0 {
-                                    let _ = uaccess::write_bytes(base, &fbuf[..n]);
+                            let mut copied = 0usize;
+                            let mut chunk = alloc::vec![0u8; 65536];
+                            while copied < req_len {
+                                let want = (req_len - copied).min(chunk.len());
+                                match vfs::poll_read(&h, &mut chunk[..want]) {
+                                    ReadPoll::Ready(n) if n > 0 => {
+                                        let _ = uaccess::write_bytes(base + copied as u64, &chunk[..n]);
+                                        copied += n;
+                                    }
+                                    _ => break,
                                 }
                             }
+                            if copied < len {
+                                let zeros = [0u8; 4096];
+                                let mut zoff = copied;
+                                while zoff < len {
+                                    let z = (len - zoff).min(4096);
+                                    let _ = uaccess::write_bytes(base + zoff as u64, &zeros[..z]);
+                                    zoff += z;
+                                }
+                            }
+                            let _ = vfs::lseek(&h, saved_pos as i64, vfs::SEEK_SET);
                         }
                     }
                 }
@@ -1251,17 +1279,52 @@ pub fn handle_syscall(regs: &SyscallRegs) -> i64 {
             };
             let flags = regs.rdx as u32;
             let cwd = sched::current_cwd();
-            match vfs::open(&cwd, &path, flags) {
+            let res = match vfs::open(&cwd, &path, flags) {
                 Ok(handle) => sched::alloc_fd(handle).map_or(EMFILE, |fd| fd as i64),
                 Err(errno) => errno,
+            };
+            if path.starts_with("/lib") || path.starts_with("/etc") {
+                serial_println!("[ld-linux] openat('{}') -> {}", path, res);
             }
+            res
         }
 
-        // SYS_newfstatat(dirfd, pathname, statbuf, flags)
+        // SYS_pread64(fd, buf, count, offset) - Usado pelo ld-linux-x86-64.so.2 para ler headers ELF de .so!
+        17 => {
+            let Some(h) = sched::get_fd(regs.rdi as usize) else { return EBADF; };
+            let count = (regs.rdx as usize).min(65536);
+            let off = regs.r10 as i64;
+            if count == 0 { return 0; }
+            if !vmm::user_range_ok(regs.rsi, count, true) { return EFAULT; }
+            let saved = vfs::lseek(&h, 0, vfs::SEEK_CUR).unwrap_or(0);
+            let _ = vfs::lseek(&h, off.max(0), vfs::SEEK_SET);
+            let mut kbuf = alloc::vec![0u8; count];
+            let res = match vfs::poll_read(&h, &mut kbuf) {
+                ReadPoll::Ready(n) => {
+                    if n > 0 && !uaccess::write_bytes(regs.rsi, &kbuf[..n]) {
+                        EFAULT
+                    } else {
+                        n as i64
+                    }
+                }
+                _ => EBADF,
+            };
+            let _ = vfs::lseek(&h, saved as i64, vfs::SEEK_SET);
+            res
+        }
+
+        // SYS_newfstatat(dirfd, pathname, statbuf, flags) — Suporta AT_EMPTY_PATH (0x1000) usado pela glibc!
         262 => {
+            let dirfd = regs.rdi as i32;
+            let flags = regs.r10 as u32;
             let Some(path) = uaccess::read_cstr(regs.rsi, 256) else {
                 return EFAULT;
             };
+            if path.is_empty() && (flags & 0x1000) != 0 && dirfd >= 0 {
+                let Some(h) = sched::get_fd(dirfd as usize) else { return EBADF; };
+                let st = vfs::fstat(&h);
+                return write_linux_stat(regs.rdx, &st);
+            }
             let cwd = sched::current_cwd();
             match vfs::stat(&cwd, &path) {
                 Ok(st) => write_linux_stat(regs.rdx, &st),

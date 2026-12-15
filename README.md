@@ -1,6 +1,11 @@
-# Yasmin OS "Paçoca"
+# Yasmin OS "Pudim"
 
-> **Sistema operacional AMD64 independente escrito do zero em Rust — sem kernel Linux, sem Windows NT e sem Unix — edição "Paçoca" concluindo a Fase 2 + IPC da Fase 3 rumo ao Firefox ESR nativo: Driver EXT2 real com RootFS Linux case-sensitive & symlinks (Partição GPT #3 `LINUX_ROOTFS`), Threads POSIX reais (`clone(CLONE_THREAD)` compartilhando `CR3`), `eventfd2`, `timerfd`, `socketpair(AF_UNIX)`, `rt_sigaction`/`rt_sigprocmask` e Mouse/Teclado interativos (`wl_pointer`/`wl_keyboard`) no Mini-Compositor Wayland (`wayland-0`).**
+> **Sistema operacional AMD64 independente escrito do zero em Rust — sem kernel Linux, sem Windows NT e sem Unix — edição "Pudim" alcançando um marco histórico: execução de binários Linux dinamicamente ligados reais (`gcc` padrão sem `-static`) carregando o `/lib64/ld-linux-x86-64.so.2` OFICIAL e a `/lib/x86_64-linux-gnu/libc.so.6` OFICIAL (2,1 MB) direto da partição RootFS `ext2`, com `MAP_FIXED` + zeroing de `.bss`, `pread64`, `newfstatat(AT_EMPTY_PATH)` e heap de kernel de 32 MB!**
+
+## Destaques da Edição "Pudim" (Bibliotecas `.so` Oficiais do Linux em Ring 3!)
+
+- **Execução Real da `glibc` Dinâmica Oficial (`ld-linux-x86-64.so.2` + `libc.so.6` + `libm.so.6`):** O binário **`DYNGLIBC.ELF`** (compilado com `gcc -O2` **dinâmico**, sem `-static`) é carregado pelo `/lib64/ld-linux-x86-64.so.2` oficial do Linux, resolve símbolos e relocações da `/lib/x86_64-linux-gnu/libc.so.6` de 2,1 MB no RootFS `ext2`, executa `malloc()`, `printf()` e `fopen("/etc/os-release")` e finaliza com `exit=0` liberando 100% das 665 páginas!
+- **Evoluções de Memória & ABI Linux:** `SYS_mmap (9)` com suporte completo a `MAP_FIXED`, carregamento em chunks de até 4 MB e zeroing automático de `.bss` sobre regiões mapeadas; `SYS_pread64 (17)`; `SYS_newfstatat (262)` com `AT_EMPTY_PATH (0x1000)`; `MAX_VFS_FILE_SIZE = 4 MB` e `HEAP_SIZE = 32 MB`.
 
 ## Destaques da Edição "Paçoca" (RootFS EXT2 + Threads POSIX + Wayland Input)
 

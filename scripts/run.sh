@@ -46,6 +46,7 @@ gcc -O2 -static apps_linux/posixnet.c  -o apps_linux/posixnet.elf
 gcc -O2 -static apps_linux/pacoca_test.c -o apps_linux/pacocat.elf
 gcc -O2 -ffreestanding -fno-builtin -mno-sse -mno-sse2 -fPIC -fvisibility=hidden -shared -nostdlib -Wl,-Bsymbolic -Wl,--build-id=none -Wl,-z,max-page-size=0x1000 apps_linux/yld.c -o apps_linux/yld.so
 gcc -O2 -ffreestanding -fno-builtin -mno-sse -mno-sse2 -fPIC -pie -nostdlib -Wl,--dynamic-linker=/LINUX/YLD.SO -Wl,--build-id=none -Wl,-z,max-page-size=0x1000 apps_linux/dyntest.c -o apps_linux/dyntest.elf
+gcc -O2 apps_linux/dynglibc.c -o apps_linux/dynglibc.elf
 
 x86_64-w64-mingw32-gcc -O2 -ffreestanding -fno-builtin -nostdlib -shared -e DllMain apps_windows/yasminrt.c -lkernel32 -Wl,--out-implib,apps_windows/libyasminrt.a -o apps_windows/yasminrt.dll
 x86_64-w64-mingw32-gcc -O2 -ffreestanding -fno-builtin -nostdlib -e mainCRTStartup -Wl,--subsystem,console apps_windows/dlltest.c -Lapps_windows -lyasminrt -lkernel32 -o apps_windows/dlltest.exe
@@ -120,13 +121,14 @@ if [ "$NEED_FORMAT" = "1" ]; then
     rm -f /tmp/leiame.txt /tmp/versao.txt /tmp/config.ini
 fi
 
-# Popula/atualiza a Particao #3 EXT2 (RootFS Linux case-sensitive + symlinks!)
+# Popula/atualiza a Particao #3 EXT2 (RootFS Linux case-sensitive + symlinks + glibc .so OFICIAIS!)
 rm -rf /tmp/yasmin_rootfs /tmp/yasmin_rootfs.ext2
-mkdir -p /tmp/yasmin_rootfs/etc /tmp/yasmin_rootfs/lib64 /tmp/yasmin_rootfs/usr/bin /tmp/yasmin_rootfs/usr/share /tmp/yasmin_rootfs/run/user/0 /tmp/yasmin_rootfs/tmp
-printf "NAME=\"Yasmin OS Linux RootFS\"\nVERSION=\"Pacoca (EXT2 + Wayland + PT_INTERP)\"\nID=yasmin-linux\n" > /tmp/yasmin_rootfs/etc/os-release
-printf "Yasmin OS RootFS EXT2 montado com sucesso (case-sensitive + symlinks)!\nPronto para bibliotecas Linux (.so), GTK3 e Firefox ESR (--wayland).\n" > /tmp/yasmin_rootfs/usr/share/firefox-roadmap.txt
-cp apps_linux/yld.so /tmp/yasmin_rootfs/lib64/yld.so
-ln -sf yld.so /tmp/yasmin_rootfs/lib64/ld-linux-x86-64.so.2
+mkdir -p /tmp/yasmin_rootfs/etc /tmp/yasmin_rootfs/lib64 /tmp/yasmin_rootfs/lib/x86_64-linux-gnu /tmp/yasmin_rootfs/usr/bin /tmp/yasmin_rootfs/usr/share /tmp/yasmin_rootfs/run/user/0 /tmp/yasmin_rootfs/tmp
+printf "NAME=\"Yasmin OS Linux RootFS\"\nVERSION=\"Pudim (EXT2 + Wayland + glibc .so oficial)\"\nID=yasmin-linux\n" > /tmp/yasmin_rootfs/etc/os-release
+printf "Yasmin OS RootFS EXT2 montado com sucesso (case-sensitive + symlinks + libc.so.6)!\nPronto para bibliotecas Linux (.so), GTK3 e Firefox ESR (--wayland).\n" > /tmp/yasmin_rootfs/usr/share/firefox-roadmap.txt
+cp -L /lib64/ld-linux-x86-64.so.2 /tmp/yasmin_rootfs/lib64/ld-linux-x86-64.so.2
+cp -L /lib/x86_64-linux-gnu/libc.so.6 /tmp/yasmin_rootfs/lib/x86_64-linux-gnu/libc.so.6
+cp -L /lib/x86_64-linux-gnu/libm.so.6 /tmp/yasmin_rootfs/lib/x86_64-linux-gnu/libm.so.6
 /sbin/mke2fs -q -t ext2 -b 4096 -L LINUX_ROOTFS -d /tmp/yasmin_rootfs /tmp/yasmin_rootfs.ext2 32M
 dd if=/tmp/yasmin_rootfs.ext2 of=disk_c.img bs=512 seek=204800 conv=notrunc status=none
 rm -rf /tmp/yasmin_rootfs /tmp/yasmin_rootfs.ext2
@@ -171,6 +173,7 @@ mcopy -o -i "$PART_IMG" apps_linux/posixnet.elf ::/LINUX/POSIXNET.ELF
 mcopy -o -i "$PART_IMG" apps_linux/pacocat.elf  ::/LINUX/PACOCAT.ELF
 mcopy -o -i "$PART_IMG" apps_linux/yld.so       ::/LINUX/YLD.SO
 mcopy -o -i "$PART_IMG" apps_linux/dyntest.elf  ::/LINUX/DYNTEST.ELF
+mcopy -o -i "$PART_IMG" apps_linux/dynglibc.elf ::/LINUX/DYNGLIBC.ELF
 printf "REM Script de inicializacao automatica Yasmin OS v6.0\necho [AUTOEXEC] Yasmin OS v6.0 inicializado com sucesso!\n" > /tmp/autoexec.bat
 mcopy -o -i "$PART_IMG" /tmp/autoexec.bat       ::/YASMIN/AUTOEXEC.BAT
 rm -f /tmp/autoexec.bat
