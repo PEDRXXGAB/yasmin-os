@@ -50,6 +50,9 @@ gcc -O2 apps_linux/dynglibc.c -o apps_linux/dynglibc.elf
 if [ -f /usr/lib/x86_64-linux-gnu/libwayland-client.so.0 ]; then
     gcc -O2 apps_linux/wlreal.c /usr/lib/x86_64-linux-gnu/libwayland-client.so.0 -Wl,--no-as-needed -o apps_linux/wlreal.elf
 fi
+if [ -f /usr/lib/x86_64-linux-gnu/libcairo.so.2 ] && [ -f /usr/lib/x86_64-linux-gnu/libglib-2.0.so.0 ]; then
+    gcc -O2 apps_linux/glib_cairo.c /usr/lib/x86_64-linux-gnu/libcairo.so.2 /usr/lib/x86_64-linux-gnu/libglib-2.0.so.0 -Wl,--no-as-needed -o apps_linux/glib_cairo.elf
+fi
 
 x86_64-w64-mingw32-gcc -O2 -ffreestanding -fno-builtin -nostdlib -shared -e DllMain apps_windows/yasminrt.c -lkernel32 -Wl,--out-implib,apps_windows/libyasminrt.a -o apps_windows/yasminrt.dll
 x86_64-w64-mingw32-gcc -O2 -ffreestanding -fno-builtin -nostdlib -e mainCRTStartup -Wl,--subsystem,console apps_windows/dlltest.c -Lapps_windows -lyasminrt -lkernel32 -o apps_windows/dlltest.exe
@@ -139,6 +142,15 @@ if [ -f /usr/lib/x86_64-linux-gnu/libwayland-client.so.0 ]; then
     ln -sf /lib/x86_64-linux-gnu/libwayland-client.so.0 /tmp/yasmin_rootfs/usr/lib/x86_64-linux-gnu/libwayland-client.so.0
     ln -sf /lib/x86_64-linux-gnu/libffi.so.8 /tmp/yasmin_rootfs/usr/lib/x86_64-linux-gnu/libffi.so.8
 fi
+if [ -f apps_linux/glib_cairo.elf ]; then
+    for dep in $(ldd apps_linux/glib_cairo.elf | awk '/=> \//{print $3}'); do
+        base=$(basename "$dep")
+        if [ ! -f "/tmp/yasmin_rootfs/lib/x86_64-linux-gnu/$base" ]; then
+            cp -L "$dep" "/tmp/yasmin_rootfs/lib/x86_64-linux-gnu/$base"
+            ln -sf "/lib/x86_64-linux-gnu/$base" "/tmp/yasmin_rootfs/usr/lib/x86_64-linux-gnu/$base"
+        fi
+    done
+fi
 /sbin/mke2fs -q -t ext2 -b 4096 -L LINUX_ROOTFS -d /tmp/yasmin_rootfs /tmp/yasmin_rootfs.ext2 32M
 dd if=/tmp/yasmin_rootfs.ext2 of=disk_c.img bs=512 seek=204800 conv=notrunc status=none
 rm -rf /tmp/yasmin_rootfs /tmp/yasmin_rootfs.ext2
@@ -186,6 +198,9 @@ mcopy -o -i "$PART_IMG" apps_linux/dyntest.elf  ::/LINUX/DYNTEST.ELF
 mcopy -o -i "$PART_IMG" apps_linux/dynglibc.elf ::/LINUX/DYNGLIBC.ELF
 if [ -f apps_linux/wlreal.elf ]; then
     mcopy -o -i "$PART_IMG" apps_linux/wlreal.elf ::/LINUX/WLREAL.ELF
+fi
+if [ -f apps_linux/glib_cairo.elf ]; then
+    mcopy -o -i "$PART_IMG" apps_linux/glib_cairo.elf ::/LINUX/CAIRO.ELF
 fi
 printf "REM Script de inicializacao automatica Yasmin OS v6.0\necho [AUTOEXEC] Yasmin OS v6.0 inicializado com sucesso!\n" > /tmp/autoexec.bat
 mcopy -o -i "$PART_IMG" /tmp/autoexec.bat       ::/YASMIN/AUTOEXEC.BAT

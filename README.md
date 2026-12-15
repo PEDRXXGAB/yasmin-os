@@ -1,6 +1,11 @@
-# Yasmin OS "Quindim"
+# Yasmin OS "Beijinho"
 
-> **Sistema operacional AMD64 independente escrito do zero em Rust — sem kernel Linux, sem Windows NT e sem Unix — edição "Quindim" executando a `libwayland-client.so.0` OFICIAL + `libffi.so.8` + `libc.so.6` + `ld-linux-x86-64.so.2` direto do RootFS `ext2` com `envp` (`WAYLAND_DISPLAY=wayland-0`, `XDG_RUNTIME_DIR=/run/user/0`), `epoll` real (`epoll_create1`/`epoll_ctl`/`epoll_wait`), `fcntl(F_DUPFD_CLOEXEC)` e `mmap` até 256 MB!**
+> **Sistema operacional AMD64 independente escrito do zero em Rust — sem kernel Linux, sem Windows NT e sem Unix — edição "Beijinho" rodando a pilha gráfica oficial do Linux (`libcairo.so.2` + `libpixman-1.so.0` + `libglib-2.0.so.0` + `libfreetype.so.6` + `libfontconfig.so.1` + `libpng16.so.16` + `libwayland-client.so.0` — ~20 bibliotecas `.so` simultâneas!) sobre o compositor Wayland Aero Vista, com `/dev/shm`, `wl_output`, `wl_data_device_manager`, `madvise`, `prctl`, `readlink(/proc/self/exe)` e `MAX_VFS_FILE_SIZE = 16 MB`!**
+
+## Destaques da Edição "Beijinho" (`Cairo + GLib + Pixman + FreeType` Oficiais em Ring 3!)
+
+- **Pilha Gráfica Linux Real (`CAIRO.ELF`):** Um binário dinâmico real carrega ~20 bibliotecas `.so` oficiais do Ubuntu direto da partição `ext2` (`libcairo.so.2`, `libpixman-1.so.0`, `libglib-2.0.so.0`, `libfreetype.so.6`, `libfontconfig.so.1`, `libpng16.so.16`, `libz.so.1`, `libc.so.6`, `ld-linux-x86-64.so.2`) e renderiza **gráficos vetoriais anti-aliased Cairo** direto em uma janela Wayland do Desktop Aero Vista!
+- **Infraestrutura Completa para GTK3 & Firefox ESR:** `/dev/shm/*` (`shm_open`), `wl_output` (`1280x800@60Hz`), `wl_data_device_manager`, `xdg_wm_base v3`, `madvise`, `prctl`, `readlink`/`readlinkat(/proc/self/exe)`, `statfs`/`fstatfs`, `getrlimit`, `sched_getaffinity`, `clock_getres` e `MAX_VFS_FILE_SIZE = 16 MB`.
 
 ## Destaques da Edição "Quindim" (`libwayland-client.so.0` Oficial em Ring 3!)
 

@@ -45,7 +45,7 @@ pub const EPIPE: i64 = -32;
 pub const ENOTEMPTY: i64 = -39;
 
 pub const MAX_FDS: usize = 32;
-const MAX_VFS_FILE_SIZE: usize = 4 * 1024 * 1024; // 4 MB por arquivo em buffer VFS (suporta libc.so.6!)
+const MAX_VFS_FILE_SIZE: usize = 16 * 1024 * 1024; // 16 MB por arquivo em buffer VFS (suporta libcairo/libgtk-3!)
 const PIPE_CAPACITY: usize = 16 * 1024;
 
 #[derive(Clone, Debug)]
@@ -433,6 +433,17 @@ pub fn stat(cwd: &str, raw_path: &str) -> Result<VfsStat, i64> {
     if comps.len() == 1 && comps[0] == "RAM" {
         return Ok(VfsStat { is_dir: true, is_dev: false, size: 4096, ino: 9995 });
     }
+    if comps.len() == 2 && comps[0] == "DEV" && comps[1] == "SHM" {
+        return Ok(VfsStat { is_dir: true, is_dev: false, size: 4096, ino: 9994 });
+    }
+    if comps.len() == 3 && comps[0] == "DEV" && comps[1] == "SHM" {
+        let fs = RAMFS.lock();
+        let key = format!("SHM_{}", comps[2]);
+        if let Some((_, d)) = fs.iter().find(|(n, _)| n.eq_ignore_ascii_case(&key)) {
+            return Ok(VfsStat { is_dir: false, is_dev: false, size: d.len() as u64, ino: 9993 });
+        }
+        return Err(ENOENT);
+    }
     if comps.len() == 2 && comps[0] == "RAM" {
         let fs = RAMFS.lock();
         if let Some((_, d)) = fs.iter().find(|(n, _)| n.eq_ignore_ascii_case(&comps[1])) {
@@ -534,7 +545,7 @@ pub fn open(cwd: &str, raw_path: &str, flags: u32) -> Result<FileHandle, i64> {
                 return Ok(Arc::new(Mutex::new(OpenFile {
                     kind: OpenFileKind::Directory { entries, pos: 0 },
                 })));
-            } else if let Some(data) = crate::fs::ext2::read_file(trimmed, 4 * 1024 * 1024) {
+            } else if let Some(data) = crate::fs::ext2::read_file(trimmed, MAX_VFS_FILE_SIZE) {
                 return Ok(Arc::new(Mutex::new(OpenFile {
                     kind: OpenFileKind::Regular {
                         dir_cluster: RAMDISK_CLUSTER,
@@ -561,6 +572,11 @@ pub fn open(cwd: &str, raw_path: &str, flags: u32) -> Result<FileHandle, i64> {
             VirtualDev::InputEvent0 => OpenFileKind::InputEvent0,
         };
         return Ok(Arc::new(Mutex::new(OpenFile { kind })));
+    }
+
+    if comps.len() == 3 && comps[0] == "DEV" && comps[1] == "SHM" {
+        // /dev/shm/<nome> (shm_open usado por GTK3 / Firefox / Wayland) -> MemFd!
+        return Ok(create_memfd());
     }
 
     if comps.len() == 2 && comps[0] == "PROC" {

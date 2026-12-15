@@ -716,6 +716,72 @@ pub fn handle_syscall(regs: &SyscallRegs) -> i64 {
             }
         }
 
+        // SYS_madvise(28) | SYS_umask(95) | SYS_prctl(157) | SYS_getresuid(118) | SYS_getresgid(120) | SYS_getpgrp(111) | SYS_getppid(110) | SYS_setsid(112)
+        28 | 157 | 118 | 120 | 112 => 0,
+        95 => 0o022,
+        110 | 111 => 1,
+
+        // SYS_clone3(435) -> -ENOSYS para glibc usar nosso SYS_clone(56) real!
+        435 => -38,
+
+        // SYS_readlink(89) | SYS_readlinkat(267) — GLib/GTK3/Firefox consultam /proc/self/exe!
+        89 | 267 => {
+            let (path_ptr, buf_ptr, bufsiz) = if regs.rax == 89 {
+                (regs.rdi, regs.rsi, (regs.rdx as usize).min(256))
+            } else {
+                (regs.rsi, regs.rdx, (regs.r10 as usize).min(256))
+            };
+            let Some(path) = uaccess::read_cstr(path_ptr, 256) else { return EFAULT; };
+            if path == "/proc/self/exe" {
+                let target = b"/linux/app.elf";
+                let n = target.len().min(bufsiz);
+                if uaccess::write_bytes(buf_ptr, &target[..n]) { n as i64 } else { EFAULT }
+            } else {
+                -22 // -EINVAL (nao e symlink)
+            }
+        }
+
+        // SYS_getrlimit(97)
+        97 => {
+            if regs.rsi != 0 {
+                let mut lim = [0u8; 16];
+                let val: u64 = 64 * 1024 * 1024;
+                lim[0..8].copy_from_slice(&val.to_le_bytes());
+                lim[8..16].copy_from_slice(&val.to_le_bytes());
+                let _ = uaccess::write_bytes(regs.rsi, &lim);
+            }
+            0
+        }
+
+        // SYS_statfs(137) | SYS_fstatfs(138)
+        137 | 138 => {
+            let mut sf = [0u8; 120];
+            sf[0..8].copy_from_slice(&0xEF53u64.to_le_bytes());   // f_type = EXT2_SUPER_MAGIC
+            sf[8..16].copy_from_slice(&4096u64.to_le_bytes());    // f_bsize
+            sf[16..24].copy_from_slice(&8192u64.to_le_bytes());   // f_blocks
+            sf[24..32].copy_from_slice(&4096u64.to_le_bytes());   // f_bfree
+            sf[32..40].copy_from_slice(&4096u64.to_le_bytes());   // f_bavail
+            sf[64..72].copy_from_slice(&255u64.to_le_bytes());    // f_namelen
+            if uaccess::write_bytes(regs.rsi, &sf) { 0 } else { EFAULT }
+        }
+
+        // SYS_sched_getaffinity(204) -> 2 CPUs SMP (mask 0x3)
+        204 => {
+            let mask: u64 = 0x3;
+            let sz = (regs.rsi as usize).min(8);
+            if sz > 0 && uaccess::write_bytes(regs.rdx, &mask.to_le_bytes()[..sz]) { sz as i64 } else { EFAULT }
+        }
+
+        // SYS_clock_getres(229) -> 10ms
+        229 => {
+            if regs.rsi != 0 {
+                let mut ts = [0u8; 16];
+                ts[8..16].copy_from_slice(&10_000_000u64.to_le_bytes());
+                let _ = uaccess::write_bytes(regs.rsi, &ts);
+            }
+            0
+        }
+
         // SYS_rt_sigaction(13) | SYS_rt_sigprocmask(14) | SYS_tgkill(234)
         13 | 14 | 234 => 0,
 

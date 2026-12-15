@@ -26,6 +26,8 @@ enum WlObj {
     Shm,
     XdgWmBase,
     Seat,
+    Output,
+    DataDeviceManager,
     ShmPool {
         memfd: Option<FileHandle>,
         size: usize,
@@ -112,11 +114,13 @@ impl WlClient {
     }
 
     fn emit_registry_globals(&mut self, reg_id: u32) {
-        let globals: [(u32, &str, u32); 4] = [
+        let globals: [(u32, &str, u32); 6] = [
             (1, "wl_compositor", 4),
             (2, "wl_shm", 1),
-            (3, "xdg_wm_base", 2),
+            (3, "xdg_wm_base", 3),
             (4, "wl_seat", 5),
+            (5, "wl_output", 2),
+            (6, "wl_data_device_manager", 3),
         ];
         for (name, iface, ver) in globals {
             let mut p = Vec::new();
@@ -247,6 +251,20 @@ pub fn client_write(client_id: usize, data: &[u8], passed_fds: &mut VecDeque<Fil
                             let mut p = Vec::new();
                             WlClient::push_u32(&mut p, 3); // pointer | keyboard
                             cli.push_event(new_id, 0, &p);
+                        }
+                        (5, _) | (_, "wl_output") => {
+                            cli.set_obj(new_id, WlObj::Output);
+                            // wl_output::mode (opcode 1): flags=3 (current|preferred), 1280x800 @ 60000mHz
+                            let mut pm = Vec::new();
+                            WlClient::push_u32(&mut pm, 3);
+                            WlClient::push_u32(&mut pm, 1280);
+                            WlClient::push_u32(&mut pm, 800);
+                            WlClient::push_u32(&mut pm, 60000);
+                            cli.push_event(new_id, 1, &pm);
+                            cli.push_event(new_id, 2, &[]); // wl_output::done
+                        }
+                        (6, _) | (_, "wl_data_device_manager") => {
+                            cli.set_obj(new_id, WlObj::DataDeviceManager);
                         }
                         _ => {}
                     }

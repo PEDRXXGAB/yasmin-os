@@ -2,21 +2,21 @@ use super::{Desktop, WindowId, WindowRect, gfx};
 
 impl Desktop {
     pub(super) fn caption_rects(r: WindowRect) -> [WindowRect; 3] {
-        let x = r.x + r.w - 105;
+        let x = r.x + r.w - 112;
         let y = r.y + 1;
         [
-            WindowRect { x, y, w: 27, h: 19 },
+            WindowRect { x, y, w: 31, h: 20 },
             WindowRect {
-                x: x + 27,
+                x: x + 31,
                 y,
-                w: 27,
-                h: 19,
+                w: 31,
+                h: 20,
             },
             WindowRect {
-                x: x + 54,
+                x: x + 62,
                 y,
-                w: 43,
-                h: 19,
+                w: 50,
+                h: 20,
             },
         ]
     }
@@ -43,6 +43,7 @@ impl Desktop {
             let edge_only = j >= top && j + 8 < r.h;
             let y = j as i32;
             let gloss = if j < 16 { (16 - j) as u32 * 7 } else { 0 };
+            let top_gloss = if j == 1 && active { 170 } else { 0 };
             let base = if max {
                 (11, 18, 27)
             } else if active {
@@ -102,7 +103,7 @@ impl Desktop {
                     } else {
                         gloss + streak as u32 + if j + 4 >= r.h { 38 } else { 0 }
                     };
-                    let c = gfx::lerp_rgb(base, (253, 255, 255), shine);
+                    let c = gfx::lerp_rgb(base, (253, 255, 255), shine + top_gloss);
                     let opacity = if max {
                         229
                     } else if active {
