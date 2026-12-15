@@ -47,6 +47,9 @@ gcc -O2 -static apps_linux/pacoca_test.c -o apps_linux/pacocat.elf
 gcc -O2 -ffreestanding -fno-builtin -mno-sse -mno-sse2 -fPIC -fvisibility=hidden -shared -nostdlib -Wl,-Bsymbolic -Wl,--build-id=none -Wl,-z,max-page-size=0x1000 apps_linux/yld.c -o apps_linux/yld.so
 gcc -O2 -ffreestanding -fno-builtin -mno-sse -mno-sse2 -fPIC -pie -nostdlib -Wl,--dynamic-linker=/LINUX/YLD.SO -Wl,--build-id=none -Wl,-z,max-page-size=0x1000 apps_linux/dyntest.c -o apps_linux/dyntest.elf
 gcc -O2 apps_linux/dynglibc.c -o apps_linux/dynglibc.elf
+if [ -f /usr/lib/x86_64-linux-gnu/libwayland-client.so.0 ]; then
+    gcc -O2 apps_linux/wlreal.c /usr/lib/x86_64-linux-gnu/libwayland-client.so.0 -Wl,--no-as-needed -o apps_linux/wlreal.elf
+fi
 
 x86_64-w64-mingw32-gcc -O2 -ffreestanding -fno-builtin -nostdlib -shared -e DllMain apps_windows/yasminrt.c -lkernel32 -Wl,--out-implib,apps_windows/libyasminrt.a -o apps_windows/yasminrt.dll
 x86_64-w64-mingw32-gcc -O2 -ffreestanding -fno-builtin -nostdlib -e mainCRTStartup -Wl,--subsystem,console apps_windows/dlltest.c -Lapps_windows -lyasminrt -lkernel32 -o apps_windows/dlltest.exe
@@ -129,6 +132,13 @@ printf "Yasmin OS RootFS EXT2 montado com sucesso (case-sensitive + symlinks + l
 cp -L /lib64/ld-linux-x86-64.so.2 /tmp/yasmin_rootfs/lib64/ld-linux-x86-64.so.2
 cp -L /lib/x86_64-linux-gnu/libc.so.6 /tmp/yasmin_rootfs/lib/x86_64-linux-gnu/libc.so.6
 cp -L /lib/x86_64-linux-gnu/libm.so.6 /tmp/yasmin_rootfs/lib/x86_64-linux-gnu/libm.so.6
+mkdir -p /tmp/yasmin_rootfs/usr/lib/x86_64-linux-gnu
+if [ -f /usr/lib/x86_64-linux-gnu/libwayland-client.so.0 ]; then
+    cp -L /usr/lib/x86_64-linux-gnu/libwayland-client.so.0 /tmp/yasmin_rootfs/lib/x86_64-linux-gnu/libwayland-client.so.0
+    cp -L /usr/lib/x86_64-linux-gnu/libffi.so.8 /tmp/yasmin_rootfs/lib/x86_64-linux-gnu/libffi.so.8
+    ln -sf /lib/x86_64-linux-gnu/libwayland-client.so.0 /tmp/yasmin_rootfs/usr/lib/x86_64-linux-gnu/libwayland-client.so.0
+    ln -sf /lib/x86_64-linux-gnu/libffi.so.8 /tmp/yasmin_rootfs/usr/lib/x86_64-linux-gnu/libffi.so.8
+fi
 /sbin/mke2fs -q -t ext2 -b 4096 -L LINUX_ROOTFS -d /tmp/yasmin_rootfs /tmp/yasmin_rootfs.ext2 32M
 dd if=/tmp/yasmin_rootfs.ext2 of=disk_c.img bs=512 seek=204800 conv=notrunc status=none
 rm -rf /tmp/yasmin_rootfs /tmp/yasmin_rootfs.ext2
@@ -174,6 +184,9 @@ mcopy -o -i "$PART_IMG" apps_linux/pacocat.elf  ::/LINUX/PACOCAT.ELF
 mcopy -o -i "$PART_IMG" apps_linux/yld.so       ::/LINUX/YLD.SO
 mcopy -o -i "$PART_IMG" apps_linux/dyntest.elf  ::/LINUX/DYNTEST.ELF
 mcopy -o -i "$PART_IMG" apps_linux/dynglibc.elf ::/LINUX/DYNGLIBC.ELF
+if [ -f apps_linux/wlreal.elf ]; then
+    mcopy -o -i "$PART_IMG" apps_linux/wlreal.elf ::/LINUX/WLREAL.ELF
+fi
 printf "REM Script de inicializacao automatica Yasmin OS v6.0\necho [AUTOEXEC] Yasmin OS v6.0 inicializado com sucesso!\n" > /tmp/autoexec.bat
 mcopy -o -i "$PART_IMG" /tmp/autoexec.bat       ::/YASMIN/AUTOEXEC.BAT
 rm -f /tmp/autoexec.bat

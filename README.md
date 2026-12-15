@@ -1,6 +1,12 @@
-# Yasmin OS "Pudim"
+# Yasmin OS "Quindim"
 
-> **Sistema operacional AMD64 independente escrito do zero em Rust — sem kernel Linux, sem Windows NT e sem Unix — edição "Pudim" alcançando um marco histórico: execução de binários Linux dinamicamente ligados reais (`gcc` padrão sem `-static`) carregando o `/lib64/ld-linux-x86-64.so.2` OFICIAL e a `/lib/x86_64-linux-gnu/libc.so.6` OFICIAL (2,1 MB) direto da partição RootFS `ext2`, com `MAP_FIXED` + zeroing de `.bss`, `pread64`, `newfstatat(AT_EMPTY_PATH)` e heap de kernel de 32 MB!**
+> **Sistema operacional AMD64 independente escrito do zero em Rust — sem kernel Linux, sem Windows NT e sem Unix — edição "Quindim" executando a `libwayland-client.so.0` OFICIAL + `libffi.so.8` + `libc.so.6` + `ld-linux-x86-64.so.2` direto do RootFS `ext2` com `envp` (`WAYLAND_DISPLAY=wayland-0`, `XDG_RUNTIME_DIR=/run/user/0`), `epoll` real (`epoll_create1`/`epoll_ctl`/`epoll_wait`), `fcntl(F_DUPFD_CLOEXEC)` e `mmap` até 256 MB!**
+
+## Destaques da Edição "Quindim" (`libwayland-client.so.0` Oficial em Ring 3!)
+
+- **`libwayland-client.so.0` + `libffi.so.8` Oficiais no RootFS `ext2`:** O binário dinâmico **`WLREAL.ELF`** chama `wl_display_connect(NULL)`, `wl_display_get_fd()` e `wl_display_roundtrip()` diretamente através da biblioteca oficial `libwayland-client.so.0` do Linux, falando com o nosso compositor Wayland Aero Vista!
+- **`envp` Padrão Linux na Pilha System V AMD64:** Injeta `WAYLAND_DISPLAY=wayland-0`, `XDG_RUNTIME_DIR=/run/user/0`, `HOME=/rootfs` e `LD_LIBRARY_PATH`.
+- **`epoll` Real + `fcntl(F_DUPFD_CLOEXEC)` + `mmap` 256 MB:** Implementação real de `epoll_create1`/`epoll_ctl`/`epoll_wait` (`OpenFileKind::Epoll`), duplicação de FDs `F_DUPFD_CLOEXEC` e `mmap` pronto para bibliotecas gigantes (`libxul.so`).
 
 ## Destaques da Edição "Pudim" (Bibliotecas `.so` Oficiais do Linux em Ring 3!)
 

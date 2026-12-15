@@ -118,6 +118,9 @@ pub enum OpenFileKind {
     EventFd {
         counter: Arc<Mutex<u64>>,
     },
+    Epoll {
+        watches: Vec<(i32, u32, u64)>, // (fd, events, user_data)
+    },
 }
 
 pub struct OpenFile {
@@ -287,6 +290,12 @@ pub fn create_eventfd(init_val: u64) -> FileHandle {
         kind: OpenFileKind::EventFd {
             counter: Arc::new(Mutex::new(init_val)),
         },
+    }))
+}
+
+pub fn create_epoll() -> FileHandle {
+    Arc::new(Mutex::new(OpenFile {
+        kind: OpenFileKind::Epoll { watches: Vec::new() },
     }))
 }
 
@@ -858,6 +867,7 @@ pub fn poll_read(handle: &FileHandle, dst: &mut [u8]) -> ReadPoll {
             dst[..8].copy_from_slice(&v.to_le_bytes());
             ReadPoll::Ready(8)
         }
+        OpenFileKind::Epoll { .. } => ReadPoll::Ready(0),
     }
 }
 
@@ -963,6 +973,7 @@ pub fn poll_write(handle: &FileHandle, src: &[u8]) -> WritePoll {
             *g = g.saturating_add(add);
             WritePoll::Ready(8)
         }
+        OpenFileKind::Epoll { .. } => WritePoll::NotWritable,
     }
 }
 
@@ -1005,12 +1016,18 @@ pub fn lseek(handle: &FileHandle, offset: i64, whence: i32) -> Result<u64, i64> 
 pub fn fstat(handle: &FileHandle) -> VfsStat {
     let file = handle.lock();
     match &file.kind {
-        OpenFileKind::Regular { data, .. } => VfsStat {
-            is_dir: false,
-            is_dev: false,
-            size: data.len() as u64,
-            ino: 100,
-        },
+        OpenFileKind::Regular { dir_cluster, filename, data, .. } => {
+            let mut ino: u64 = 0xcbf29ce484222325 ^ (*dir_cluster as u64);
+            for b in filename.as_bytes() {
+                ino = (ino ^ (*b as u64)).wrapping_mul(0x100000001b3);
+            }
+            VfsStat {
+                is_dir: false,
+                is_dev: false,
+                size: data.len() as u64,
+                ino: ino.max(100),
+            }
+        }
         OpenFileKind::Directory { entries, .. } => VfsStat {
             is_dir: true,
             is_dev: false,

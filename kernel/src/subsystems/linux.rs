@@ -251,6 +251,22 @@ pub fn spawn_elf_with_env(
             arg_ptrs.push(str_cursor);
         }
 
+        // Grava variaveis de ambiente padrao (Wayland + XDG + LD_LIBRARY_PATH!)
+        let default_env = [
+            "WAYLAND_DISPLAY=wayland-0",
+            "XDG_RUNTIME_DIR=/run/user/0",
+            "HOME=/rootfs",
+            "LD_LIBRARY_PATH=/lib/x86_64-linux-gnu:/usr/lib/x86_64-linux-gnu",
+        ];
+        let mut env_ptrs: Vec<u64> = Vec::new();
+        for &env_s in &default_env {
+            let b = env_s.as_bytes();
+            str_cursor -= (b.len() as u64) + 1;
+            core::ptr::copy_nonoverlapping(b.as_ptr(), str_cursor as *mut u8, b.len());
+            ((str_cursor + b.len() as u64) as *mut u8).write(0);
+            env_ptrs.push(str_cursor);
+        }
+
         // 16 bytes de entropia para AT_RANDOM (obrigatorio para glibc/musl stack canary!)
         str_cursor -= 16;
         let rand_ptr = str_cursor;
@@ -260,7 +276,7 @@ pub fn spawn_elf_with_env(
         }
 
         // Layout System V AMD64 ABI em RSP (alinhado em 16 bytes!):
-        // [argc, argv..., 0, envp(NULL), auxv..., AT_NULL, 0]
+        // [argc, argv..., 0, envp..., 0, auxv..., AT_NULL, 0]
         let phdr_addr = if lowest_vaddr != u64::MAX { lowest_vaddr + (phoff as u64) } else { 0 };
         let auxv: [(u64, u64); 12] = [
             (3, phdr_addr),          // AT_PHDR
@@ -276,7 +292,7 @@ pub fn spawn_elf_with_env(
             (25, rand_ptr),          // AT_RANDOM
             (0, 0),                  // AT_NULL
         ];
-        let words = 1 + arg_ptrs.len() + 2 + auxv.len() * 2;
+        let words = 1 + arg_ptrs.len() + 1 + env_ptrs.len() + 1 + auxv.len() * 2;
         let mut rsp = (str_cursor & !0xF) - ((words as u64) * 8);
         rsp &= !0xF;
         let sp = rsp as *mut u64;
@@ -286,7 +302,10 @@ pub fn spawn_elf_with_env(
             sp.add(wi).write(aptr); wi += 1;
         }
         sp.add(wi).write(0); wi += 1; // argv[argc] = NULL
-        sp.add(wi).write(0); wi += 1; // envp[0] = NULL
+        for &eptr in &env_ptrs {
+            sp.add(wi).write(eptr); wi += 1;
+        }
+        sp.add(wi).write(0); wi += 1; // envp[end] = NULL
         for (k, v) in auxv {
             sp.add(wi).write(k); wi += 1;
             sp.add(wi).write(v); wi += 1;
@@ -466,8 +485,8 @@ pub fn handle_syscall(regs: &SyscallRegs) -> i64 {
             write_linux_stat(regs.rsi, &st)
         }
 
-        // SYS_poll(fds, nfds, timeout)
-        7 => {
+        // SYS_poll(7) | SYS_ppoll(271) — usado por libwayland-client.so.0 no wl_display_roundtrip!
+        7 | 271 => {
             let fds_ptr = regs.rdi;
             let nfds = (regs.rsi as usize).min(32);
             let mut ready = 0i64;
@@ -627,12 +646,16 @@ pub fn handle_syscall(regs: &SyscallRegs) -> i64 {
             total as i64
         }
 
-        // SYS_recvmsg(fd, msghdr_ptr, flags)
+        // SYS_recvmsg(fd, msghdr_ptr, flags) — Compativel com libwayland-client.so.0 (zera msg_controllen + MSG_DONTWAIT)
         47 => {
             let Some(h) = sched::get_fd(regs.rdi as usize) else { return EBADF; };
+            let flags = regs.rdx as u32;
             let Some(mh) = uaccess::read_bytes(regs.rsi, 56) else { return EFAULT; };
             let iov_ptr = rd_u64(&mh, 16);
             let iov_len = (rd_u64(&mh, 24) as usize).min(8);
+            // Zera msg_controllen (offset 40) e msg_flags (offset 48) para CMSG_FIRSTHDR retornar NULL
+            let _ = uaccess::write_bytes(regs.rsi + 40, &0u64.to_le_bytes());
+            let _ = uaccess::write_bytes(regs.rsi + 48, &0u32.to_le_bytes());
             let mut total = 0usize;
             for i in 0..iov_len {
                 let Some(iv) = uaccess::read_bytes(iov_ptr + (i as u64) * 16, 16) else { return EFAULT; };
@@ -645,7 +668,11 @@ pub fn handle_syscall(regs: &SyscallRegs) -> i64 {
                     total += n;
                 }
             }
-            total as i64
+            if total == 0 && (flags & 0x40) != 0 {
+                -11 // -EAGAIN quando MSG_DONTWAIT e sem eventos pendentes
+            } else {
+                total as i64
+            }
         }
 
         // SYS_setsockopt(54) / SYS_getsockopt(55)
@@ -727,6 +754,18 @@ pub fn handle_syscall(regs: &SyscallRegs) -> i64 {
             }
         }
 
+        // SYS_fcntl(fd, cmd, arg) — Suporta F_DUPFD(0) / F_DUPFD_CLOEXEC(1030) usados por libwayland-client!
+        72 => {
+            let fd = regs.rdi as usize;
+            let cmd = regs.rsi as u32;
+            let Some(h) = sched::get_fd(fd) else { return EBADF; };
+            if cmd == 0 || cmd == 1030 {
+                sched::alloc_fd(h).map_or(EMFILE, |nfd| nfd as i64)
+            } else {
+                0
+            }
+        }
+
         // SYS_epoll_create1(291) | SYS_epoll_ctl(233) | SYS_epoll_wait(232) | SYS_clock_nanosleep(230)
         230 => {
             // clock_nanosleep(clockid, flags, req_timespec, rem)
@@ -739,9 +778,70 @@ pub fn handle_syscall(regs: &SyscallRegs) -> i64 {
             sched::sleep_current_ms(ms);
             0
         }
-        291 => 30,
-        233 => 0,
-        232 => 0,
+        291 => {
+            let h = vfs::create_epoll();
+            sched::alloc_fd(h).map_or(EMFILE, |fd| fd as i64)
+        }
+        233 => {
+            // epoll_ctl(epfd, op, fd, event_ptr)
+            let Some(eh) = sched::get_fd(regs.rdi as usize) else { return EBADF; };
+            let op = regs.rsi as u32; // 1=ADD, 2=DEL, 3=MOD
+            let target_fd = regs.rdx as i32;
+            let mut g = eh.lock();
+            if let vfs::OpenFileKind::Epoll { ref mut watches } = g.kind {
+                if op == 2 {
+                    watches.retain(|w| w.0 != target_fd);
+                } else if let Some(ev) = uaccess::read_bytes(regs.r10, 12) {
+                    let events = rd_u32(&ev, 0);
+                    let data = rd_u64(&ev, 4);
+                    watches.retain(|w| w.0 != target_fd);
+                    if watches.len() < 32 {
+                        watches.push((target_fd, events, data));
+                    }
+                }
+                0
+            } else {
+                EINVAL
+            }
+        }
+        232 => {
+            // epoll_wait(epfd, events_out, maxevents, timeout_ms)
+            let Some(eh) = sched::get_fd(regs.rdi as usize) else { return EBADF; };
+            let out_ptr = regs.rsi;
+            let maxev = (regs.rdx as usize).min(32);
+            let watches = {
+                let g = eh.lock();
+                if let vfs::OpenFileKind::Epoll { ref watches } = g.kind {
+                    watches.clone()
+                } else {
+                    return EINVAL;
+                }
+            };
+            let mut count = 0usize;
+            for (fd, ev_mask, udata) in watches {
+                if count >= maxev { break; }
+                let ready = if let Some(fh) = sched::get_fd(fd as usize) {
+                    let g = fh.lock();
+                    match &g.kind {
+                        vfs::OpenFileKind::UnixSocket { wl_client: Some(cid), .. } => {
+                            ((ev_mask & 1) != 0 && crate::gui::wayland::client_has_events(*cid)) || (ev_mask & 4) != 0
+                        }
+                        vfs::OpenFileKind::EventFd { counter } => *counter.lock() > 0,
+                        _ => true,
+                    }
+                } else {
+                    false
+                };
+                if ready {
+                    let mut rec = [0u8; 12];
+                    rec[0..4].copy_from_slice(&(ev_mask & 5).to_le_bytes());
+                    rec[4..12].copy_from_slice(&udata.to_le_bytes());
+                    let _ = uaccess::write_bytes(out_ptr + (count as u64) * 12, &rec);
+                    count += 1;
+                }
+            }
+            count as i64
+        }
 
         // SYS_memfd_create(name, flags) -> FD de memoria compartilhada para Wayland wl_shm!
         319 => {
@@ -771,7 +871,7 @@ pub fn handle_syscall(regs: &SyscallRegs) -> i64 {
             let fd = regs.r8 as i64;
             let off = regs.r9 as i64;
             let len = (req_len.max(4096) + 0xFFF) & !0xFFF;
-            if len > 16 * 1024 * 1024 {
+            if len > 256 * 1024 * 1024 {
                 return -12; // ENOMEM
             }
             let Some((cr3, cur_brk)) = sched::with_current_mut(|p| (p.cr3_phys, p.brk_or_heap)) else {
