@@ -588,12 +588,20 @@ impl Desktop {
         self.fill_rect(bx + 170, by + 196, 118, 28, (132, 46, 168));
         self.draw_text_bold(bx + 184, by + 203, "Ligar Alarme", 12, (255, 255, 255), 104);
 
-        // Secao 3: Clima ao Vivo (wttr.in)
-        self.fill_rect(bx + 16, by + 240, bw.saturating_sub(32), 1, (206, 220, 236));
+        // Secao 3: Relogio Mundial + Pomodoro + Clima ao Vivo
+        self.fill_rect(bx + 16, by + 236, bw.saturating_sub(32), 1, (206, 220, 236));
+        let world = format!(
+            "SP {:02}:{:02}  |  NY {:02}:{:02}  |  LON {:02}:{:02}  |  TOK {:02}:{:02}",
+            dt.hour, dt.minute,
+            (dt.hour + 22) % 24, dt.minute,
+            (dt.hour + 3) % 24, dt.minute,
+            (dt.hour + 12) % 24, dt.minute
+        );
+        self.draw_text_bold(bx + 18, by + 242, &world, 10, (54, 78, 112), bw - 36);
         let wtxt = format!("Clima ({}): {}", self.weather_city, self.weather_text);
-        self.draw_text_bold(bx + 18, by + 252, &wtxt, 12, (24, 68, 116), bw - 128);
-        self.fill_rect(bx + bw.saturating_sub(108), by + 248, 92, 24, (44, 128, 184));
-        self.draw_text_bold(bx + bw.saturating_sub(96), by + 253, "Atualizar", 11, (255, 255, 255), 76);
+        self.draw_text_bold(bx + 18, by + 260, &wtxt, 11, (24, 68, 116), bw - 128);
+        self.fill_rect(bx + bw.saturating_sub(108), by + 256, 92, 22, (44, 128, 184));
+        self.draw_text_bold(bx + bw.saturating_sub(96), by + 260, "Pomodoro 25m", 10, (255, 255, 255), 82);
     }
 
     pub(super) fn handle_clock_app_click(&mut self, lx: usize, ly: usize, bw: usize, sh: &Shell) -> ClickAction {
@@ -626,8 +634,11 @@ impl Desktop {
                 audio::play_tone(660, 45);
                 self.redraw_all(sh);
             }
-        } else if ly >= 246 && ly <= 274 && lx >= bw.saturating_sub(112) {
-            self.refresh_weather();
+        } else if ly >= 246 && ly <= 280 && lx >= bw.saturating_sub(112) {
+            self.timer_preset_secs = 25 * 60;
+            self.timer_target_ticks = idt::ticks() + 25 * 60 * 100;
+            self.timer_running = true;
+            audio::play_tone(784, 55);
             self.redraw_all(sh);
         }
         ClickAction::None

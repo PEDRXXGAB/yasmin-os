@@ -58,7 +58,7 @@ impl Desktop {
             WindowId::Console => qoi::blit_rgba(self.back_buf, self.width, self.height, &self.theme.console_mini, ix, iy + 1),
             WindowId::Personalize => qoi::blit_rgba(self.back_buf, self.width, self.height, &self.theme.control_mini, ix, iy + 1),
             WindowId::PhotoViewer => qoi::blit_rgba(self.back_buf, self.width, self.height, &self.theme.file, ix, iy),
-            WindowId::ControlPanel | WindowId::Updater | WindowId::Osk | WindowId::TaskManager | WindowId::DiskManager | WindowId::Firewall | WindowId::ClockApp | WindowId::WeiBench | WindowId::RegEdit | WindowId::HexView | WindowId::DevMgr | WindowId::DefragApp | WindowId::RestoreApp | WindowId::ResMon | WindowId::SchedulerApp | WindowId::Magnifier => qoi::blit_rgba(self.back_buf, self.width, self.height, &self.theme.control_mini, ix, iy + 1),
+            WindowId::ControlPanel | WindowId::Updater | WindowId::Osk | WindowId::TaskManager | WindowId::DiskManager | WindowId::Firewall | WindowId::ClockApp | WindowId::WeiBench | WindowId::RegEdit | WindowId::HexView | WindowId::DevMgr | WindowId::DefragApp | WindowId::RestoreApp | WindowId::ResMon | WindowId::SchedulerApp | WindowId::Magnifier | WindowId::RunDialog | WindowId::UsersApp => qoi::blit_rgba(self.back_buf, self.width, self.height, &self.theme.control_mini, ix, iy + 1),
             WindowId::Store | WindowId::MediaPlayer | WindowId::CalcSheet | WindowId::Assistant | WindowId::MailApp | WindowId::VaultApp | WindowId::CalendarApp | WindowId::NewsApp | WindowId::StickyNote | WindowId::SlidesApp | WindowId::PdfReader => qoi::blit_rgba(self.back_buf, self.width, self.height, &self.theme.logo_mini, ix + 1, iy + 1),
             WindowId::App(slot) => {
                 let (_, is_win) = crate::gui::app_host::slot_title_and_kind(slot);
@@ -106,6 +106,8 @@ impl Desktop {
             WindowId::SchedulerApp => String::from("Agendador de Tarefas"),
             WindowId::PdfReader => String::from("Yasmin Reader (PDF)"),
             WindowId::Magnifier => String::from("Lupa Vista (200%)"),
+            WindowId::RunDialog => String::from("Executar... (Win+R)"),
+            WindowId::UsersApp => String::from("Contas de Usuário do Yasmin OS"),
             WindowId::App(slot) => crate::gui::app_host::slot_title_and_kind(slot).0,
         };
         let tabs=matches!(id,WindowId::Explorer|WindowId::Console);
@@ -194,6 +196,8 @@ impl Desktop {
             WindowId::SchedulerApp => self.draw_scheduler_content(bx, bby, bw, bbh),
             WindowId::PdfReader => self.draw_pdf_content(bx, bby, bw, bbh),
             WindowId::Magnifier => self.draw_magnifier_content(bx, bby, bw, bbh),
+            WindowId::RunDialog => self.draw_run_dialog_content(bx, bby, bw, bbh),
+            WindowId::UsersApp => self.draw_users_content(bx, bby, bw, bbh),
             WindowId::App(slot) => self.draw_app_canvas_content(slot, bx, bby, bw, bbh),
         }
         if self.flip3d.is_none(){self.cache_window(id,r);}

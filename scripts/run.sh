@@ -33,6 +33,10 @@ gcc $CFLAGS_ELF apps_linux/radio.c   -o apps_linux/radio.elf
 gcc $CFLAGS_ELF apps_linux/chess.c   -o apps_linux/chess.elf
 gcc $CFLAGS_ELF apps_linux/damas.c   -o apps_linux/damas.elf
 gcc $CFLAGS_ELF apps_linux/memoria.c -o apps_linux/memoria.elf
+gcc $CFLAGS_ELF apps_linux/draw.c    -o apps_linux/draw.elf
+gcc $CFLAGS_ELF apps_linux/racing.c  -o apps_linux/racing.elf
+gcc $CFLAGS_ELF apps_linux/solitaire.c -o apps_linux/solitaire.elf
+gcc $CFLAGS_ELF apps_linux/photoedit.c -o apps_linux/photoedit.elf
 gcc -O2 -static apps_linux/linuxreal.c -o apps_linux/linuxreal.elf
 gcc -O2 -static apps_linux/busybox.c   -o apps_linux/busybox.elf
 gcc -O2 -static apps_linux/fb0demo.c   -o apps_linux/fb0demo.elf
@@ -137,6 +141,10 @@ mcopy -o -i "$PART_IMG" apps_linux/radio.elf    ::/LINUX/RADIO.ELF
 mcopy -o -i "$PART_IMG" apps_linux/chess.elf    ::/LINUX/CHESS.ELF
 mcopy -o -i "$PART_IMG" apps_linux/damas.elf    ::/LINUX/DAMAS.ELF
 mcopy -o -i "$PART_IMG" apps_linux/memoria.elf  ::/LINUX/MEMORIA.ELF
+mcopy -o -i "$PART_IMG" apps_linux/draw.elf     ::/LINUX/DRAW.ELF
+mcopy -o -i "$PART_IMG" apps_linux/racing.elf   ::/LINUX/RACING.ELF
+mcopy -o -i "$PART_IMG" apps_linux/solitaire.elf ::/LINUX/SOLITAIRE.ELF
+mcopy -o -i "$PART_IMG" apps_linux/photoedit.elf ::/LINUX/PHOTOEDIT.ELF
 mcopy -o -i "$PART_IMG" apps_linux/fb0demo.elf  ::/LINUX/FB0DEMO.ELF
 mcopy -o -i "$PART_IMG" apps_linux/fbdoom.elf   ::/LINUX/FBDOOM.ELF
 printf "REM Script de inicializacao automatica Yasmin OS v6.0\necho [AUTOEXEC] Yasmin OS v6.0 inicializado com sucesso!\n" > /tmp/autoexec.bat

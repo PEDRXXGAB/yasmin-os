@@ -445,6 +445,12 @@ impl Desktop {
             ("Xadrez Aero vs IA", "CHESS.ELF"),
             ("Damas Aero vs IA", "DAMAS.ELF"),
             ("Jogo da Memoria Vista", "MEMORIA.ELF"),
+            ("Executar... (Win+R)", "@RUN"),
+            ("Contas de Usuario", "@USERS"),
+            ("Yasmin Draw (Fluxogramas)", "DRAW.ELF"),
+            ("Yasmin Turbo GP (Corrida)", "RACING.ELF"),
+            ("Paciencia Vista (Solitaire)", "SOLITAIRE.ELF"),
+            ("Editor de Fotos Pro", "PHOTOEDIT.ELF"),
             ("Linux /dev/fb0 Demo (glibc)", "FB0DEMO.ELF"),
             ("Yasmin Synth Studio AC97", "SYNTH.ELF"),
             ("Yasmin Arkanoid Aero", "BREAKOUT.ELF"),
@@ -544,6 +550,8 @@ impl Desktop {
             "@SCHED" => { self.open_or_focus(WindowId::SchedulerApp, sh); ClickAction::None }
             "@PDF" => { self.open_or_focus(WindowId::PdfReader, sh); ClickAction::None }
             "@LUPA" => { self.open_or_focus(WindowId::Magnifier, sh); ClickAction::None }
+            "@RUN" => { self.open_or_focus(WindowId::RunDialog, sh); ClickAction::None }
+            "@USERS" => { self.open_or_focus(WindowId::UsersApp, sh); ClickAction::None }
             "@CAPTURE" => { self.capture_screenshot_bmp(sh); ClickAction::None }
             "@WORDPAD" => { self.open_or_focus(WindowId::WordPad, sh); ClickAction::None }
             "@CALC" => { self.open_or_focus(WindowId::CalcSheet, sh); ClickAction::None }

@@ -1,6 +1,14 @@
-# Yasmin OS "Cocada"
+# Yasmin OS "Doce de Leite"
 
-> **Sistema operacional AMD64 independente escrito do zero em Rust — sem kernel Linux, sem Windows NT e sem Unix — edição "Cocada" com 20 novas evoluções: Yasmin Chrome Pro (AdBlock, Barra de Progresso, Modo Leitura, Tela Cheia e YouTube Ao Vivo), Yasmin News (RSS Ao Vivo), Sticky Notes, Central de Backup & Restauração, Monitor de Recursos (4 gráficos), Yasmin Slides 2007, Agendador de Tarefas (`AUTOEXEC.BAT`), Yasmin Reader (PDF), Lupa Vista 200%, Protetor de Tela Bolhas Aero, Pesquisa Global `find`, Gerenciador de Downloads `yget`, Yasmin Radio Lo-Fi AC'97 (`RADIO.ELF`), Xadrez Aero (`CHESS.ELF`), Damas Aero (`DAMAS.ELF`) e Jogo da Memória Vista (`MEMORIA.ELF`).**
+> **Sistema operacional AMD64 independente escrito do zero em Rust — sem kernel Linux, sem Windows NT e sem Unix — edição "Doce de Leite" com Caixa "Executar..." (`Win+R`), Atalhos Globais (`Win+R`, `Win+E`, `Win+D`), Contas de Usuário + Modo Não Perturbe, Relógio Mundial (SP/NY/LON/TOK) + Pomodoro 25m, Controle de Versão Local `ygit` (`ygit init`/`commit`/`log`) e 4 novos apps gráficos Ring 3 (`DRAW.ELF`, `RACING.ELF`, `SOLITAIRE.ELF`, `PHOTOEDIT.ELF`).**
+
+## Destaques da Edição "Doce de Leite"
+
+- **Caixa "Executar..." (`Win+R`) & Atalhos Globais (`Win+E`, `Win+D`):** Abra rapidamente qualquer app nativo ou `.ELF` digitando no diálogo clássico Vista (`cmd`, `regedit`, `chrome`, `racing`, `draw`, `solitaire`, `photoedit`), abra o Explorador com `Win+E` ou minimize/restaure tudo com `Win+D`.
+- **Contas de Usuário & Modo "Não Perturbe":** Alterne entre perfis (`Pedro`, `Convidado`, `YasminDev`) com criação automática em `C:\USERS\` e silencie alertas sonoros com o modo Foco/Não Perturbe.
+- **Relógio Mundial + Timer Pomodoro 25m:** Fusos ao vivo (**SP / NY / LON / TOK**) integrados ao Relógio Aero + botão **Pomodoro 25m**.
+- **Controle de Versão Local `ygit`:** Commits locais em `C:\YASMIN\YGIT.LOG` direto do Terminal (`ygit init`, `ygit commit <msg>`, `ygit log`).
+- **4 Novos Apps Ring 3:** **`DRAW.ELF`** (Yasmin Draw — fluxogramas/diagramas), **`RACING.ELF`** (Yasmin Turbo GP — corrida arcade com áudio AC'97), **`SOLITAIRE.ELF`** (Paciência Vista) e **`PHOTOEDIT.ELF`** (Editor de Fotos Pro com filtros em tempo real)!
 
 ## Destaques da Edição "Cocada" (20 Novidades)
 

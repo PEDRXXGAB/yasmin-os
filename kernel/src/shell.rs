@@ -1081,6 +1081,43 @@ impl Shell {
                 })();
                 if let Err(e) = result { self.push_line(e); }
             }
+            "YGIT" => {
+                let parts: Vec<&str> = arg.split_whitespace().collect();
+                let sub = parts.first().copied().unwrap_or("status").to_ascii_lowercase();
+                let ydir = fat32::find_entry(fat32::root_cluster(), "YASMIN")
+                    .filter(|e| e.is_dir)
+                    .map(|e| e.first_cluster)
+                    .unwrap_or_else(fat32::root_cluster);
+                match sub.as_str() {
+                    "init" => {
+                        let _ = fat32::save_file_exact(ydir, "YGIT.LOG", b"[ygit] Repositorio inicializado em C:\\YASMIN\\\n");
+                        self.push_line("[ygit] Repositorio local inicializado (C:\\YASMIN\\YGIT.LOG)!");
+                    }
+                    "commit" => {
+                        let msg = if parts.len() > 1 { parts[1..].join(" ") } else { String::from("snapshot") };
+                        let mut cur = fat32::find_entry(ydir, "YGIT.LOG")
+                            .and_then(|e| fat32::read_file(&e, 16 * 1024).ok())
+                            .and_then(|b| String::from_utf8(b).ok())
+                            .unwrap_or_default();
+                        let tick = idt::ticks();
+                        cur.push_str(&format!("commit {:06x}  {}\n", tick & 0xFF_FFFF, msg));
+                        let _ = fat32::save_file_exact(ydir, "YGIT.LOG", cur.as_bytes());
+                        self.push_line(&format!("[ygit] [main {:06x}] {}", tick & 0xFF_FFFF, msg));
+                    }
+                    "log" => {
+                        if let Some(f) = fat32::find_entry(ydir, "YGIT.LOG") {
+                            if let Ok(b) = fat32::read_file(&f, 16 * 1024) {
+                                if let Ok(txt) = core::str::from_utf8(&b) {
+                                    for l in txt.lines().take(12) { self.push_line(l); }
+                                }
+                            }
+                        } else {
+                            self.push_line("[ygit] Nenhum commit ainda. Use: ygit init | ygit commit <msg>");
+                        }
+                    }
+                    _ => self.push_line("Uso: ygit init | ygit commit <msg> | ygit log | ygit status"),
+                }
+            }
             "FIND" => {
                 let needle = arg.trim().to_ascii_uppercase();
                 if needle.is_empty() {

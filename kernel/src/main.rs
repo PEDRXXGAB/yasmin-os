@@ -260,6 +260,18 @@ pub unsafe extern "C" fn kmain() -> ! {
                     desktop.lock_session(&sh);
                     continue;
                 }
+                KeyEvent::WinR => {
+                    desktop.open_or_focus(WindowId::RunDialog, &sh);
+                    continue;
+                }
+                KeyEvent::WinE => {
+                    desktop.open_or_focus(WindowId::Explorer, &sh);
+                    continue;
+                }
+                KeyEvent::WinD => {
+                    desktop.toggle_show_desktop(&sh);
+                    continue;
+                }
                 KeyEvent::CtrlShiftEsc => {
                     desktop.open_or_focus(WindowId::TaskManager, &sh);
                     continue;
@@ -328,7 +340,17 @@ pub unsafe extern "C" fn kmain() -> ! {
                 }
                 continue;
             }
-            if desktop.handle_lock_key(ev, &sh) || desktop.handle_oobe_key(ev, &sh) || desktop.handle_calc_key(ev, &sh) || desktop.handle_wordpad_key(ev, &sh) {
+            if let Some(act) = desktop.handle_run_dialog_key(ev, &sh) {
+                if let ClickAction::RunApp { name, bytes, is_windows } = act {
+                    let _ = if is_windows {
+                        subsystems::windows::spawn_pe(&name, &bytes, false)
+                    } else {
+                        subsystems::linux::spawn_elf(&name, &bytes, false)
+                    };
+                }
+                continue;
+            }
+            if desktop.handle_lock_key(ev, &sh) || desktop.handle_oobe_key(ev, &sh) || desktop.handle_calc_key(ev, &sh) || desktop.handle_wordpad_key(ev, &sh) || desktop.handle_sticky_key(ev, &sh) {
                 continue;
             }
             if desktop.handle_code_editor_key(ev, &mut sh).is_some() {

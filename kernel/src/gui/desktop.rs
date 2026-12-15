@@ -24,6 +24,7 @@ mod v7;
 mod v8;
 mod v9;
 mod cocada;
+mod doce;
 
 use alloc::format;
 use alloc::string::{String, ToString};
@@ -77,7 +78,7 @@ const NOTEPAD_TABS: [(&str, usize, usize); 5] = [
     ("Ajuda", 248, 54),
 ];
 
-pub const TOTAL_WINDOW_SLOTS: usize = 35 + MAX_APP_WINDOWS;
+pub const TOTAL_WINDOW_SLOTS: usize = 37 + MAX_APP_WINDOWS;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum WindowId {
@@ -116,6 +117,8 @@ pub enum WindowId {
     SchedulerApp,
     PdfReader,
     Magnifier,
+    RunDialog,
+    UsersApp,
     App(usize),
 }
 
@@ -157,7 +160,9 @@ impl WindowId {
             Self::SchedulerApp => 32,
             Self::PdfReader => 33,
             Self::Magnifier => 34,
-            Self::App(slot) => 35 + slot.min(MAX_APP_WINDOWS - 1),
+            Self::RunDialog => 35,
+            Self::UsersApp => 36,
+            Self::App(slot) => 37 + slot.min(MAX_APP_WINDOWS - 1),
         }
     }
 
@@ -198,6 +203,8 @@ impl WindowId {
             Self::SchedulerApp => String::from("Agendador"),
             Self::PdfReader => String::from("Yasmin PDF"),
             Self::Magnifier => String::from("Lupa 200%"),
+            Self::RunDialog => String::from("Executar..."),
+            Self::UsersApp => String::from("Contas de Usuario"),
             Self::App(slot) => app_host::slot_title_and_kind(slot).0,
         }
     }
@@ -559,6 +566,9 @@ pub struct Desktop {
     pub slide_idx: usize,
     pub slide_theme: usize,
     pub pdf_page: usize,
+    pub run_input: String,
+    pub run_last: String,
+    pub dnd_mode: bool,
     pub power_mode: u8, // 0=Economia, 1=Moderado, 2=Alto Desempenho
     network: network::Panel,
     sidebar: sidebar::Sidebar,
@@ -715,6 +725,8 @@ impl Desktop {
         rects[32] = WindowRect { x: 184, y: 76, w: 510usize.min(work_w.saturating_sub(110)), h: 296 };
         rects[33] = WindowRect { x: 164, y: 60, w: 530usize.min(work_w.saturating_sub(110)), h: 344 };
         rects[34] = WindowRect { x: 640usize.min(work_w.saturating_sub(360)), y: 40, w: 340, h: 220 };
+        rects[35] = WindowRect { x: 120, y: bar_y.saturating_sub(220), w: 420, h: 192 };
+        rects[36] = WindowRect { x: 180, y: 74, w: 480usize.min(work_w.saturating_sub(110)), h: 312 };
 
         let menu_w = 402usize.min(w.saturating_sub(12));
         let menu_h = 540usize.min(bar_y.saturating_sub(32));
@@ -824,6 +836,9 @@ impl Desktop {
             slide_idx: 0,
             slide_theme: 0,
             pdf_page: 0,
+            run_input: String::new(),
+            run_last: String::new(),
+            dnd_mode: false,
             power_mode: 1,
             network:network::Panel::default(),
             sidebar:sidebar::Sidebar::default(),
@@ -2280,6 +2295,16 @@ impl Desktop {
             if id == WindowId::PdfReader {
                 let (bx, bby, bw) = (r.x + border, r.y + top_h, r.w.saturating_sub(border * 2));
                 if mx >= bx && my >= bby { return self.handle_pdf_click(mx - bx, my - bby, bw, sh); }
+                return ClickAction::None;
+            }
+            if id == WindowId::RunDialog {
+                let (bx, bby, bw) = (r.x + border, r.y + top_h, r.w.saturating_sub(border * 2));
+                if mx >= bx && my >= bby { return self.handle_run_dialog_click(mx - bx, my - bby, bw, sh); }
+                return ClickAction::None;
+            }
+            if id == WindowId::UsersApp {
+                let (bx, bby, bw) = (r.x + border, r.y + top_h, r.w.saturating_sub(border * 2));
+                if mx >= bx && my >= bby { return self.handle_users_click(mx - bx, my - bby, bw, sh); }
                 return ClickAction::None;
             }
 

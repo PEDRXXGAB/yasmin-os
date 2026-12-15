@@ -16,6 +16,12 @@ pub enum KeyEvent {
     WinTab,
     /// Win+L pressionado (bloqueia a sessao -> Tela de Login)
     WinL,
+    /// Win+R pressionado (abre caixa Executar...)
+    WinR,
+    /// Win+E pressionado (abre Explorador de Arquivos)
+    WinE,
+    /// Win+D pressionado (mostra / restaura Area de Trabalho)
+    WinD,
     /// Tecla Win solta apos Win+Tab (confirma a janela no Flip 3D)
     WinReleased,
     /// Tecla Windows (abre/fecha o Menu Iniciar)
@@ -167,6 +173,9 @@ pub fn handle_scancode(sc: u8) {
         0x1C => { kb.dead = None; Some(KeyEvent::Enter) }
         0x0F if kb.win => { kb.win_used = true; Some(KeyEvent::WinTab) }
         0x26 if kb.win => { kb.win_used = true; Some(KeyEvent::WinL) }
+        0x13 if kb.win => { kb.win_used = true; Some(KeyEvent::WinR) }
+        0x12 if kb.win => { kb.win_used = true; Some(KeyEvent::WinE) }
+        0x20 if kb.win => { kb.win_used = true; Some(KeyEvent::WinD) }
         0x2f if kb.win => { kb.win_used = true; Some(KeyEvent::History) }
         0x1f if kb.win && kb.shift => { kb.win_used = true; Some(KeyEvent::Snip) }
         0x14 if kb.ctrl => Some(KeyEvent::NewTab),
