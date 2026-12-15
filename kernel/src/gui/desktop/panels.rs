@@ -451,6 +451,7 @@ impl Desktop {
             ("Yasmin Turbo GP (Corrida)", "RACING.ELF"),
             ("Paciencia Vista (Solitaire)", "SOLITAIRE.ELF"),
             ("Editor de Fotos Pro", "PHOTOEDIT.ELF"),
+            ("Wayland Native Client (wayland-0)", "WLCLIENT.ELF"),
             ("Linux /dev/fb0 Demo (glibc)", "FB0DEMO.ELF"),
             ("Yasmin Synth Studio AC97", "SYNTH.ELF"),
             ("Yasmin Arkanoid Aero", "BREAKOUT.ELF"),

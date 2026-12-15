@@ -101,6 +101,20 @@ pub enum OpenFileKind {
     },
     PipeRead(Arc<Mutex<PipeState>>),
     PipeWrite(Arc<Mutex<PipeState>>),
+    MemFd {
+        data: Vec<u8>,
+        size: usize,
+        pos: usize,
+        mapped_vaddr: u64,
+    },
+    PosixTcpSocket {
+        sock_id: Option<i32>,
+    },
+    UnixSocket {
+        wl_client: Option<usize>,
+        pending_fds: VecDeque<FileHandle>,
+        peer_path: String,
+    },
 }
 
 pub struct OpenFile {
@@ -160,6 +174,16 @@ impl Drop for OpenFile {
             OpenFileKind::PipeWrite(pipe) => {
                 let mut g = pipe.lock();
                 g.writers = g.writers.saturating_sub(1);
+            }
+            OpenFileKind::PosixTcpSocket { sock_id } => {
+                if let Some(sid) = sock_id.take() {
+                    crate::net::socket::close(sid);
+                }
+            }
+            OpenFileKind::UnixSocket { wl_client, .. } => {
+                if let Some(cid) = wl_client.take() {
+                    crate::gui::wayland::disconnect_client(cid);
+                }
             }
             _ => {}
         }
@@ -225,6 +249,33 @@ pub fn create_memory_input(bytes: &[u8]) -> FileHandle {
     }));
     Arc::new(Mutex::new(OpenFile {
         kind: OpenFileKind::PipeRead(state),
+    }))
+}
+
+pub fn create_memfd() -> FileHandle {
+    Arc::new(Mutex::new(OpenFile {
+        kind: OpenFileKind::MemFd {
+            data: Vec::new(),
+            size: 0,
+            pos: 0,
+            mapped_vaddr: 0,
+        },
+    }))
+}
+
+pub fn create_tcp_socket() -> FileHandle {
+    Arc::new(Mutex::new(OpenFile {
+        kind: OpenFileKind::PosixTcpSocket { sock_id: None },
+    }))
+}
+
+pub fn create_unix_socket() -> FileHandle {
+    Arc::new(Mutex::new(OpenFile {
+        kind: OpenFileKind::UnixSocket {
+            wl_client: None,
+            pending_fds: VecDeque::new(),
+            peer_path: String::new(),
+        },
     }))
 }
 
@@ -718,6 +769,30 @@ pub fn poll_read(handle: &FileHandle, dst: &mut [u8]) -> ReadPoll {
             }
         }
         OpenFileKind::PipeWrite(_) => ReadPoll::ConsoleOutErr,
+        OpenFileKind::MemFd { data, pos, .. } => {
+            if *pos >= data.len() || dst.is_empty() {
+                return ReadPoll::Ready(0);
+            }
+            let avail = (data.len() - *pos).min(dst.len());
+            dst[..avail].copy_from_slice(&data[*pos..*pos + avail]);
+            *pos += avail;
+            ReadPoll::Ready(avail)
+        }
+        OpenFileKind::PosixTcpSocket { sock_id } => {
+            let Some(sid) = *sock_id else { return ReadPoll::Ready(0); };
+            match crate::net::socket::recv(sid, dst) {
+                Ok(n) => ReadPoll::Ready(n),
+                Err(_) => ReadPoll::Ready(0),
+            }
+        }
+        OpenFileKind::UnixSocket { wl_client, .. } => {
+            if let Some(cid) = *wl_client {
+                let n = crate::gui::wayland::client_read(cid, dst);
+                ReadPoll::Ready(n)
+            } else {
+                ReadPoll::Ready(0)
+            }
+        }
     }
 }
 
@@ -792,6 +867,30 @@ pub fn poll_write(handle: &FileHandle, src: &[u8]) -> WritePoll {
             WritePoll::Ready(n)
         }
         OpenFileKind::PipeRead(_) => WritePoll::NotWritable,
+        OpenFileKind::MemFd { data, size, pos, .. } => {
+            let end = (*pos).saturating_add(src.len()).min(4 * 1024 * 1024);
+            if end > data.len() { data.resize(end, 0); }
+            let n = end.saturating_sub(*pos);
+            if n > 0 { data[*pos..*pos + n].copy_from_slice(&src[..n]); }
+            *pos += n;
+            if *pos > *size { *size = *pos; }
+            WritePoll::Ready(n)
+        }
+        OpenFileKind::PosixTcpSocket { sock_id } => {
+            let Some(sid) = *sock_id else { return WritePoll::BrokenPipe; };
+            match crate::net::socket::send(sid, src) {
+                Ok(n) => WritePoll::Ready(n),
+                Err(_) => WritePoll::BrokenPipe,
+            }
+        }
+        OpenFileKind::UnixSocket { wl_client, pending_fds, .. } => {
+            if let Some(cid) = *wl_client {
+                let n = crate::gui::wayland::client_write(cid, src, pending_fds);
+                WritePoll::Ready(n)
+            } else {
+                WritePoll::BrokenPipe
+            }
+        }
     }
 }
 
@@ -845,6 +944,12 @@ pub fn fstat(handle: &FileHandle) -> VfsStat {
             is_dev: false,
             size: (entries.len() * 32) as u64,
             ino: 2,
+        },
+        OpenFileKind::MemFd { size, .. } => VfsStat {
+            is_dir: false,
+            is_dev: false,
+            size: *size as u64,
+            ino: 8001,
         },
         _ => VfsStat {
             is_dir: false,

@@ -335,6 +335,44 @@ pub fn write_fb0_bytes(slot: usize, byte_offset: usize, data: &[u8]) {
     mark_sync_needed();
 }
 
+pub fn set_title(slot: usize, title: &str) {
+    if slot >= MAX_APP_WINDOWS || title.is_empty() { return; }
+    let mut wm = APP_WM.lock();
+    let s = &mut wm.slots[slot];
+    if s.active {
+        s.title = title.to_string();
+        s.dirty = true;
+        mark_sync_needed();
+    }
+}
+
+pub fn blit_xrgb(slot: usize, bw: usize, bh: usize, stride: usize, src: &[u8]) {
+    if slot >= MAX_APP_WINDOWS || bw == 0 || bh == 0 || stride < bw * 4 { return; }
+    let mut wm = APP_WM.lock();
+    let s = &mut wm.slots[slot];
+    if !s.active { return; }
+    let cw = bw.clamp(220, 1264);
+    let ch = bh.clamp(160, 740);
+    if s.width != cw || s.height != ch {
+        s.width = cw;
+        s.height = ch;
+        s.pixels = vec![pack_rgb24(240, 245, 250); cw * ch];
+    }
+    let copy_w = bw.min(s.width);
+    let copy_h = bh.min(s.height);
+    for y in 0..copy_h {
+        let srow = y * stride;
+        if srow + copy_w * 4 > src.len() { break; }
+        let drow = y * s.width;
+        for x in 0..copy_w {
+            let o = srow + x * 4;
+            s.pixels[drow + x] = pack_rgb24(src[o + 2], src[o + 1], src[o]);
+        }
+    }
+    s.dirty = true;
+    mark_sync_needed();
+}
+
 pub fn slot_size(slot: usize) -> (usize, usize) {
     if slot >= MAX_APP_WINDOWS { return (0, 0); }
     let wm = APP_WM.lock();

@@ -1,6 +1,12 @@
-# Yasmin OS "Doce de Leite"
+# Yasmin OS "Maria-Mole"
 
-> **Sistema operacional AMD64 independente escrito do zero em Rust — sem kernel Linux, sem Windows NT e sem Unix — edição "Doce de Leite" com Caixa "Executar..." (`Win+R`), Atalhos Globais (`Win+R`, `Win+E`, `Win+D`), Contas de Usuário + Modo Não Perturbe, Relógio Mundial (SP/NY/LON/TOK) + Pomodoro 25m, Controle de Versão Local `ygit` (`ygit init`/`commit`/`log`) e 4 novos apps gráficos Ring 3 (`DRAW.ELF`, `RACING.ELF`, `SOLITAIRE.ELF`, `PHOTOEDIT.ELF`).**
+> **Sistema operacional AMD64 independente escrito do zero em Rust — sem kernel Linux, sem Windows NT e sem Unix — edição "Maria-Mole" iniciando a Etapa 3 rumo ao Firefox ESR nativo: Mini-Compositor Wayland (`/run/user/0/wayland-0`) integrado ao Desktop Aero Vista, Loader Dinâmico ELF64 (`PT_INTERP` + `AT_BASE` + `AT_ENTRY` + `YLD.SO`), Sockets POSIX (`AF_INET` + `AF_UNIX` + `sendmsg`/`SCM_RIGHTS`) e `memfd_create`/`wl_shm`.**
+
+## Destaques da Edição "Maria-Mole" (Fundação Wayland & ELF Dinâmico)
+
+- **Mini-Compositor Wayland Real (`kernel/src/gui/wayland.rs`):** Escuta no socket UNIX `/run/user/0/wayland-0` falando o wire-protocol binário oficial (`wl_display`, `wl_registry`, `wl_compositor`, `wl_shm`, `wl_shm_pool`, `wl_buffer`, `xdg_wm_base`, `xdg_surface`, `xdg_toplevel`, `wl_seat`) e blitando buffers `XRGB8888`/`ARGB8888` direto em janelas Aero Vista!
+- **Loader Dinâmico ELF64 (`PT_INTERP`):** Carrega interpretadores dinâmicos ELF em `0x4000_0000`, preenche `AT_BASE (7)` e `AT_ENTRY (9)` no vetor auxiliar `auxv` e transfere execução — validado em Ring 3 com `DYNTEST.ELF` + `/LINUX/YLD.SO`!
+- **Sockets POSIX & IPC (`AF_UNIX` + `AF_INET` + `SCM_RIGHTS` + `memfd_create`):** Syscalls `poll`, `socket`, `connect`, `sendto`, `recvfrom`, `sendmsg` (com passagem de FDs `SCM_RIGHTS`), `recvmsg`, `ftruncate`, `futex`, `epoll_*` e `memfd_create` — validado com **`WLCLIENT.ELF`** (`glibc -static` falando Wayland real!) e **`POSIXNET.ELF`**!
 
 ## Destaques da Edição "Doce de Leite"
 

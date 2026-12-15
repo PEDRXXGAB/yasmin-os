@@ -41,6 +41,10 @@ gcc -O2 -static apps_linux/linuxreal.c -o apps_linux/linuxreal.elf
 gcc -O2 -static apps_linux/busybox.c   -o apps_linux/busybox.elf
 gcc -O2 -static apps_linux/fb0demo.c   -o apps_linux/fb0demo.elf
 gcc -O2 -static apps_linux/fbdoom.c    -o apps_linux/fbdoom.elf
+gcc -O2 -static apps_linux/wlclient.c  -o apps_linux/wlclient.elf
+gcc -O2 -static apps_linux/posixnet.c  -o apps_linux/posixnet.elf
+gcc -O2 -ffreestanding -fno-builtin -mno-sse -mno-sse2 -fPIC -fvisibility=hidden -shared -nostdlib -Wl,-Bsymbolic -Wl,--build-id=none -Wl,-z,max-page-size=0x1000 apps_linux/yld.c -o apps_linux/yld.so
+gcc -O2 -ffreestanding -fno-builtin -mno-sse -mno-sse2 -fPIC -pie -nostdlib -Wl,--dynamic-linker=/LINUX/YLD.SO -Wl,--build-id=none -Wl,-z,max-page-size=0x1000 apps_linux/dyntest.c -o apps_linux/dyntest.elf
 
 x86_64-w64-mingw32-gcc -O2 -ffreestanding -fno-builtin -nostdlib -shared -e DllMain apps_windows/yasminrt.c -lkernel32 -Wl,--out-implib,apps_windows/libyasminrt.a -o apps_windows/yasminrt.dll
 x86_64-w64-mingw32-gcc -O2 -ffreestanding -fno-builtin -nostdlib -e mainCRTStartup -Wl,--subsystem,console apps_windows/dlltest.c -Lapps_windows -lyasminrt -lkernel32 -o apps_windows/dlltest.exe
@@ -147,6 +151,10 @@ mcopy -o -i "$PART_IMG" apps_linux/solitaire.elf ::/LINUX/SOLITAIRE.ELF
 mcopy -o -i "$PART_IMG" apps_linux/photoedit.elf ::/LINUX/PHOTOEDIT.ELF
 mcopy -o -i "$PART_IMG" apps_linux/fb0demo.elf  ::/LINUX/FB0DEMO.ELF
 mcopy -o -i "$PART_IMG" apps_linux/fbdoom.elf   ::/LINUX/FBDOOM.ELF
+mcopy -o -i "$PART_IMG" apps_linux/wlclient.elf ::/LINUX/WLCLIENT.ELF
+mcopy -o -i "$PART_IMG" apps_linux/posixnet.elf ::/LINUX/POSIXNET.ELF
+mcopy -o -i "$PART_IMG" apps_linux/yld.so       ::/LINUX/YLD.SO
+mcopy -o -i "$PART_IMG" apps_linux/dyntest.elf  ::/LINUX/DYNTEST.ELF
 printf "REM Script de inicializacao automatica Yasmin OS v6.0\necho [AUTOEXEC] Yasmin OS v6.0 inicializado com sucesso!\n" > /tmp/autoexec.bat
 mcopy -o -i "$PART_IMG" /tmp/autoexec.bat       ::/YASMIN/AUTOEXEC.BAT
 rm -f /tmp/autoexec.bat

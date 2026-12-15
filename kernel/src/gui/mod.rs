@@ -5,3 +5,4 @@ pub mod font;
 pub mod gfx;
 pub mod qoi;
 pub mod theme;
+pub mod wayland;

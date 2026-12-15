@@ -90,7 +90,7 @@ pub fn spawn_elf_with_env(
 
     let e_type = rd_u16(elf, 16);
     let base_bias: u64 = if e_type == 3 { 0x0040_0000 } else { 0 };
-    let entry_rip = rd_u64(elf, 24) + base_bias;
+    let main_entry_rip = rd_u64(elf, 24) + base_bias;
     let phoff = rd_u64(elf, 32) as usize;
     let phentsize = rd_u16(elf, 54) as usize;
     let phnum = rd_u16(elf, 56) as usize;
@@ -101,6 +101,7 @@ pub fn spawn_elf_with_env(
     let mut lowest_vaddr = u64::MAX;
     let mut loaded_segments = 0usize;
     let mut copy_jobs: Vec<(usize, u64, usize)> = Vec::new();
+    let mut interp_path: Option<String> = None;
 
     for i in 0..phnum {
         let off = phoff + i * phentsize;
@@ -108,7 +109,19 @@ pub fn spawn_elf_with_env(
             vmm::destroy_user_cr3(cr3_phys);
             return Err("CABECALHO DE PROGRAMA ELF TRUNCADO");
         }
-        if rd_u32(elf, off) != 1 {
+        let p_type = rd_u32(elf, off);
+        if p_type == 3 {
+            // PT_INTERP: caminho do carregador dinamico ELF (ex: /lib64/ld-linux-x86-64.so.2 ou /linux/yld.so)
+            let p_offset = rd_u64(elf, off + 8) as usize;
+            let p_filesz = rd_u64(elf, off + 32) as usize;
+            if p_offset + p_filesz <= elf.len() && p_filesz > 0 {
+                let raw = &elf[p_offset..p_offset + p_filesz];
+                let end = raw.iter().position(|&b| b == 0).unwrap_or(raw.len());
+                interp_path = Some(String::from_utf8_lossy(&raw[..end]).into_owned());
+            }
+            continue;
+        }
+        if p_type != 1 {
             continue;
         }
 
@@ -150,6 +163,61 @@ pub fn spawn_elf_with_env(
         return Err("ELF SEM SEGMENTOS CARREGAVEIS (PT_LOAD)");
     }
 
+    // Carregamento do interpretador dinamico (PT_INTERP) quando presente!
+    let mut entry_rip = main_entry_rip;
+    let mut interp_base: u64 = 0;
+    let mut interp_bytes: Vec<u8> = Vec::new();
+    let mut interp_copy_jobs: Vec<(usize, u64, usize)> = Vec::new();
+
+    if let Some(ref ipath) = interp_path {
+        let candidates = [ipath.as_str(), "/LINUX/YLD.SO", "/LIB64/LD-LINUX.SO"];
+        let mut loaded_interp = None;
+        for cand in candidates {
+            if let Ok(h) = vfs::open("/", cand, vfs::O_RDONLY) {
+                let mut buf = alloc::vec![0u8; 512 * 1024];
+                if let ReadPoll::Ready(n) = vfs::poll_read(&h, &mut buf) {
+                    if n >= 64 && &buf[0..4] == b"\x7FELF" {
+                        buf.truncate(n);
+                        loaded_interp = Some((cand, buf));
+                        break;
+                    }
+                }
+            }
+        }
+        if let Some((used_path, ibuf)) = loaded_interp {
+            const INTERP_LOAD_BASE: u64 = 0x0000_0000_4000_0000;
+            let i_type = rd_u16(&ibuf, 16);
+            let i_bias = if i_type == 3 { INTERP_LOAD_BASE } else { 0 };
+            let i_entry = rd_u64(&ibuf, 24) + i_bias;
+            let i_phoff = rd_u64(&ibuf, 32) as usize;
+            let i_phent = rd_u16(&ibuf, 54) as usize;
+            let i_phnum = rd_u16(&ibuf, 56) as usize;
+            for j in 0..i_phnum {
+                let ioff = i_phoff + j * i_phent;
+                if ioff + 56 > ibuf.len() || rd_u32(&ibuf, ioff) != 1 { continue; }
+                let po = rd_u64(&ibuf, ioff + 8) as usize;
+                let pv = rd_u64(&ibuf, ioff + 16) + i_bias;
+                let pf = rd_u64(&ibuf, ioff + 32) as usize;
+                let pm = rd_u64(&ibuf, ioff + 40) as usize;
+                if po + pf <= ibuf.len() && pv >= 0x1000 && pv + (pm as u64) < USER_ADDR_LIMIT {
+                    if let Some(added) = vmm::map_user_range_in_cr3(cr3_phys, pv, pm) {
+                        pages_mapped += added;
+                        if pf > 0 { interp_copy_jobs.push((po, pv, pf)); }
+                    }
+                }
+            }
+            interp_bytes = ibuf;
+            interp_base = INTERP_LOAD_BASE;
+            entry_rip = i_entry;
+            serial_println!(
+                "[ELF Dynamic Loader] PT_INTERP '{}' carregado via '{}' em {:#x} (entry={:#x}, main_entry={:#x})",
+                ipath, used_path, interp_base, entry_rip, main_entry_rip
+            );
+        } else {
+            serial_println!("[ELF Dynamic Loader] Aviso: PT_INTERP '{}' nao encontrado; executando entry direto.", ipath);
+        }
+    }
+
     let Some(stack_pages) = vmm::map_user_range_in_cr3(cr3_phys, USER_STACK_BASE, USER_STACK_SIZE) else {
         vmm::destroy_user_cr3(cr3_phys);
         return Err("FALHA AO ALOCAR PILHA DE USUARIO");
@@ -168,6 +236,9 @@ pub fn spawn_elf_with_env(
         vmm::switch_cr3(cr3_phys);
         for &(src_off, dst_vaddr, len) in &copy_jobs {
             core::ptr::copy_nonoverlapping(elf.as_ptr().add(src_off), dst_vaddr as *mut u8, len);
+        }
+        for &(src_off, dst_vaddr, len) in &interp_copy_jobs {
+            core::ptr::copy_nonoverlapping(interp_bytes.as_ptr().add(src_off), dst_vaddr as *mut u8, len);
         }
 
         // Grava strings argv[i] no topo da pilha de usuario
@@ -191,11 +262,13 @@ pub fn spawn_elf_with_env(
         // Layout System V AMD64 ABI em RSP (alinhado em 16 bytes!):
         // [argc, argv..., 0, envp(NULL), auxv..., AT_NULL, 0]
         let phdr_addr = if lowest_vaddr != u64::MAX { lowest_vaddr + (phoff as u64) } else { 0 };
-        let auxv: [(u64, u64); 10] = [
+        let auxv: [(u64, u64); 12] = [
             (3, phdr_addr),          // AT_PHDR
             (4, phentsize as u64),   // AT_PHENT
             (5, phnum as u64),       // AT_PHNUM
             (6, 4096),               // AT_PAGESZ
+            (7, interp_base),        // AT_BASE (base do ld-linux / interpretador dinamico)
+            (9, main_entry_rip),     // AT_ENTRY (entry point real do executavel principal)
             (11, 0),                 // AT_UID
             (12, 0),                 // AT_EUID
             (13, 0),                 // AT_GID
@@ -393,6 +466,229 @@ pub fn handle_syscall(regs: &SyscallRegs) -> i64 {
             write_linux_stat(regs.rsi, &st)
         }
 
+        // SYS_poll(fds, nfds, timeout)
+        7 => {
+            let fds_ptr = regs.rdi;
+            let nfds = (regs.rsi as usize).min(32);
+            let mut ready = 0i64;
+            for i in 0..nfds {
+                let entry_ptr = fds_ptr + (i as u64) * 8;
+                let Some(b) = uaccess::read_bytes(entry_ptr, 8) else { return EFAULT; };
+                let fd = i32::from_le_bytes([b[0], b[1], b[2], b[3]]);
+                let events = i16::from_le_bytes([b[4], b[5]]);
+                let mut revents: i16 = 0;
+                if fd >= 0 {
+                    if let Some(h) = sched::get_fd(fd as usize) {
+                        let g = h.lock();
+                        match &g.kind {
+                            vfs::OpenFileKind::UnixSocket { wl_client: Some(cid), .. } => {
+                                if (events & 1) != 0 && crate::gui::wayland::client_has_events(*cid) {
+                                    revents |= 1; // POLLIN
+                                }
+                                if (events & 4) != 0 { revents |= 4; } // POLLOUT
+                            }
+                            vfs::OpenFileKind::PosixTcpSocket { sock_id: Some(_) } => {
+                                revents |= events & 5;
+                            }
+                            _ => { revents |= events & 5; }
+                        }
+                    }
+                }
+                if revents != 0 { ready += 1; }
+                let _ = uaccess::write_bytes(entry_ptr + 6, &revents.to_le_bytes());
+            }
+            ready
+        }
+
+        // SYS_socket(domain, type, protocol) -> AF_UNIX(1) ou AF_INET(2)
+        41 => {
+            let domain = regs.rdi as i32;
+            let handle = match domain {
+                1 => vfs::create_unix_socket(), // AF_UNIX (Wayland/X11 IPC)
+                2 => vfs::create_tcp_socket(),  // AF_INET (TCP/IP POSIX)
+                _ => return -97,                // -EAFNOSUPPORT
+            };
+            match sched::alloc_fd(handle) {
+                Some(fd) => fd as i64,
+                None => EMFILE,
+            }
+        }
+
+        // SYS_connect(fd, addr, addrlen)
+        42 => {
+            let Some(h) = sched::get_fd(regs.rdi as usize) else { return EBADF; };
+            let addr_len = (regs.rdx as usize).clamp(2, 128);
+            let Some(addr) = uaccess::read_bytes(regs.rsi, addr_len) else { return EFAULT; };
+            let family = u16::from_le_bytes([addr[0], addr[1]]);
+            if family == 1 && addr.len() > 2 {
+                // AF_UNIX: sockaddr_un { sun_family(2), sun_path(108) }
+                let raw = &addr[2..];
+                let end = raw.iter().position(|&c| c == 0).unwrap_or(raw.len());
+                let path = String::from_utf8_lossy(&raw[..end]).into_owned();
+                if crate::gui::wayland::is_wayland_socket_path(&path) {
+                    let pid = sched::current_pid();
+                    let cid = crate::gui::wayland::connect_client(pid);
+                    let mut g = h.lock();
+                    if let vfs::OpenFileKind::UnixSocket { ref mut wl_client, ref mut peer_path, .. } = g.kind {
+                        *wl_client = Some(cid);
+                        *peer_path = path;
+                        return 0;
+                    }
+                }
+                return -111; // -ECONNREFUSED
+            } else if family == 2 && addr.len() >= 8 {
+                // AF_INET: sockaddr_in { sin_family(2), sin_port_be(2), sin_addr(4) }
+                let port = u16::from_be_bytes([addr[2], addr[3]]);
+                let ip = [addr[4], addr[5], addr[6], addr[7]];
+                match net::socket::connect(ip, port, false, None) {
+                    Ok(sid) => {
+                        let mut g = h.lock();
+                        if let vfs::OpenFileKind::PosixTcpSocket { ref mut sock_id } = g.kind {
+                            *sock_id = Some(sid);
+                            return 0;
+                        }
+                        net::socket::close(sid);
+                        EBADF
+                    }
+                    Err(_) => -111,
+                }
+            } else {
+                EINVAL
+            }
+        }
+
+        // SYS_sendto(fd, buf, len, flags, dest_addr, addrlen)
+        44 => {
+            let Some(h) = sched::get_fd(regs.rdi as usize) else { return EBADF; };
+            let len = (regs.rdx as usize).min(32768);
+            let Some(bytes) = uaccess::read_bytes(regs.rsi, len) else { return EFAULT; };
+            match vfs::poll_write(&h, &bytes) {
+                WritePoll::Ready(n) => n as i64,
+                _ => -32,
+            }
+        }
+
+        // SYS_recvfrom(fd, buf, len, flags, src_addr, addrlen)
+        45 => {
+            let Some(h) = sched::get_fd(regs.rdi as usize) else { return EBADF; };
+            let len = (regs.rdx as usize).min(32768);
+            if !vmm::user_range_ok(regs.rsi, len, true) { return EFAULT; }
+            let mut buf = alloc::vec![0u8; len];
+            match vfs::poll_read(&h, &mut buf) {
+                ReadPoll::Ready(n) => {
+                    if n > 0 && !uaccess::write_bytes(regs.rsi, &buf[..n]) { return EFAULT; }
+                    n as i64
+                }
+                _ => -11,
+            }
+        }
+
+        // SYS_sendmsg(fd, msghdr_ptr, flags) — Suporte real a SCM_RIGHTS (passagem de memfd para Wayland!)
+        46 => {
+            let Some(h) = sched::get_fd(regs.rdi as usize) else { return EBADF; };
+            let Some(mh) = uaccess::read_bytes(regs.rsi, 56) else { return EFAULT; };
+            let iov_ptr = rd_u64(&mh, 16);
+            let iov_len = (rd_u64(&mh, 24) as usize).min(8);
+            let ctrl_ptr = rd_u64(&mh, 32);
+            let ctrl_len = (rd_u64(&mh, 40) as usize).min(256);
+
+            // Extrai FDs enviados via SCM_RIGHTS (SOL_SOCKET=1, SCM_RIGHTS=1)
+            if ctrl_ptr != 0 && ctrl_len >= 20 {
+                if let Some(cbuf) = uaccess::read_bytes(ctrl_ptr, ctrl_len) {
+                    let c_len = rd_u64(&cbuf, 0) as usize;
+                    let c_lvl = rd_u32(&cbuf, 8);
+                    let c_typ = rd_u32(&cbuf, 12);
+                    if c_lvl == 1 && c_typ == 1 && c_len >= 20 && c_len <= cbuf.len() {
+                        let n_fds = (c_len - 16) / 4;
+                        let mut g = h.lock();
+                        if let vfs::OpenFileKind::UnixSocket { ref mut pending_fds, .. } = g.kind {
+                            for k in 0..n_fds {
+                                let pfd = rd_u32(&cbuf, 16 + k * 4) as usize;
+                                if let Some(fh) = sched::get_fd(pfd) {
+                                    pending_fds.push_back(fh);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            let mut total = 0usize;
+            for i in 0..iov_len {
+                let Some(iv) = uaccess::read_bytes(iov_ptr + (i as u64) * 16, 16) else { return EFAULT; };
+                let base = rd_u64(&iv, 0);
+                let len = (rd_u64(&iv, 8) as usize).min(16384);
+                if len == 0 { continue; }
+                let Some(bytes) = uaccess::read_bytes(base, len) else { return EFAULT; };
+                if let WritePoll::Ready(n) = vfs::poll_write(&h, &bytes) {
+                    total += n;
+                }
+            }
+            total as i64
+        }
+
+        // SYS_recvmsg(fd, msghdr_ptr, flags)
+        47 => {
+            let Some(h) = sched::get_fd(regs.rdi as usize) else { return EBADF; };
+            let Some(mh) = uaccess::read_bytes(regs.rsi, 56) else { return EFAULT; };
+            let iov_ptr = rd_u64(&mh, 16);
+            let iov_len = (rd_u64(&mh, 24) as usize).min(8);
+            let mut total = 0usize;
+            for i in 0..iov_len {
+                let Some(iv) = uaccess::read_bytes(iov_ptr + (i as u64) * 16, 16) else { return EFAULT; };
+                let base = rd_u64(&iv, 0);
+                let len = (rd_u64(&iv, 8) as usize).min(16384);
+                if len == 0 { continue; }
+                let mut buf = alloc::vec![0u8; len];
+                if let ReadPoll::Ready(n) = vfs::poll_read(&h, &mut buf) {
+                    if n > 0 && !uaccess::write_bytes(base, &buf[..n]) { return EFAULT; }
+                    total += n;
+                }
+            }
+            total as i64
+        }
+
+        // SYS_setsockopt(54) / SYS_getsockopt(55)
+        54 | 55 => 0,
+
+        // SYS_ftruncate(fd, length) — Usado por memfd_create / wl_shm!
+        77 => {
+            let Some(h) = sched::get_fd(regs.rdi as usize) else { return EBADF; };
+            let new_len = (regs.rsi as usize).min(8 * 1024 * 1024);
+            let mut g = h.lock();
+            if let vfs::OpenFileKind::MemFd { ref mut size, .. } = g.kind {
+                *size = new_len;
+                0
+            } else {
+                0
+            }
+        }
+
+        // SYS_epoll_create1(291) | SYS_epoll_ctl(233) | SYS_epoll_wait(232) | SYS_clock_nanosleep(230)
+        230 => {
+            // clock_nanosleep(clockid, flags, req_timespec, rem)
+            let mut ms = 20u64;
+            if let Some(ts) = uaccess::read_bytes(regs.rdx, 16) {
+                let sec = rd_u64(&ts, 0);
+                let nsec = rd_u64(&ts, 8);
+                ms = sec.saturating_mul(1000).saturating_add(nsec / 1_000_000).clamp(1, 5000);
+            }
+            sched::sleep_current_ms(ms);
+            0
+        }
+        291 => 30,
+        233 => 0,
+        232 => 0,
+
+        // SYS_memfd_create(name, flags) -> FD de memoria compartilhada para Wayland wl_shm!
+        319 => {
+            let h = vfs::create_memfd();
+            match sched::alloc_fd(h) {
+                Some(fd) => fd as i64,
+                None => EMFILE,
+            }
+        }
+
         // SYS_lseek(fd, offset, whence)
         8 => {
             let Some(handle) = sched::get_fd(regs.rdi as usize) else {
@@ -431,14 +727,26 @@ pub fn handle_syscall(regs: &SyscallRegs) -> i64 {
                     }
                     p.pages_mapped += added;
                 });
-                // Se for mmap de arquivo real (nao MAP_ANONYMOUS=0x20 e fd >= 0), carrega os bytes do VFS!
+                // Se for mmap de arquivo real (nao MAP_ANONYMOUS=0x20 e fd >= 0), carrega os bytes do VFS ou registra MemFd!
                 if (flags & 0x20) == 0 && fd >= 0 {
                     if let Some(h) = sched::get_fd(fd as usize) {
-                        let _ = vfs::lseek(&h, off.max(0), vfs::SEEK_SET);
-                        let mut fbuf = alloc::vec![0u8; req_len.min(512 * 1024)];
-                        if let ReadPoll::Ready(n) = vfs::poll_read(&h, &mut fbuf) {
-                            if n > 0 {
-                                let _ = uaccess::write_bytes(base, &fbuf[..n]);
+                        let is_memfd = {
+                            let mut g = h.lock();
+                            if let vfs::OpenFileKind::MemFd { ref mut mapped_vaddr, ref mut size, .. } = g.kind {
+                                *mapped_vaddr = base;
+                                if req_len > *size { *size = req_len; }
+                                true
+                            } else {
+                                false
+                            }
+                        };
+                        if !is_memfd {
+                            let _ = vfs::lseek(&h, off.max(0), vfs::SEEK_SET);
+                            let mut fbuf = alloc::vec![0u8; req_len.min(512 * 1024)];
+                            if let ReadPoll::Ready(n) = vfs::poll_read(&h, &mut fbuf) {
+                                if n > 0 {
+                                    let _ = uaccess::write_bytes(base, &fbuf[..n]);
+                                }
                             }
                         }
                     }
