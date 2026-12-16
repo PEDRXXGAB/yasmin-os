@@ -1079,26 +1079,8 @@ pub fn handle_syscall(regs: &mut SyscallRegs) -> i64 {
             }
         }
 
-        // SYS_madvise(addr, len, advice) — MADV_DONTNEED(4) zera paginas anonimas para SpiderMonkey/jemalloc!
-        28 => {
-            let addr = regs.rdi;
-            let len = regs.rsi as usize;
-            let advice = regs.rdx as i32;
-            if advice == 4 && addr >= 0x1000 && len > 0 && len <= 16 * 1024 * 1024 && vmm::user_range_ok(addr, len, true) {
-                let zeros = [0u8; 4096];
-                let mut off = 0usize;
-                while off < len {
-                    let chunk = (len - off).min(4096);
-                    if !uaccess::write_bytes(addr + off as u64, &zeros[..chunk]) {
-                        break;
-                    }
-                    off += chunk;
-                }
-            }
-            0
-        }
-        // SYS_prctl(157) | SYS_setsid(112) | SYS_umask(95) | SYS_getppid(110) | SYS_getpgrp(111)
-        157 | 112 => 0,
+        // SYS_madvise(28) | SYS_prctl(157) | SYS_setsid(112)
+        28 | 157 | 112 => 0,
         95 => 0o022,
         110 | 111 => 1,
 
@@ -2417,15 +2399,8 @@ pub fn handle_syscall(regs: &mut SyscallRegs) -> i64 {
         73 => {
             if sched::get_fd(regs.rdi as usize).is_some() { 0 } else { EBADF }
         }
-        // SYS_symlink(88) | SYS_symlinkat(266) — Firefox lock symlink (~/.mozilla/lock)
-        88 | 266 => {
-            let link_ptr = if regs.rax == 88 { regs.rsi } else { regs.rdx };
-            if let Some(linkpath) = uaccess::read_cstr(link_ptr, 256) {
-                let cwd = sched::current_cwd();
-                let _ = vfs::open(&cwd, &linkpath, 0x41);
-            }
-            0
-        }
+        // SYS_symlink(88) | SYS_symlinkat(266) -> -ENOSYS silencioso (Firefox usa fcntl lock)
+        88 | 266 => -38,
         // SYS_chmod(90) | SYS_fchmod(91) | SYS_chown(92) | SYS_fchown(93) | SYS_lchown(94) | SYS_fchownat(260) | SYS_fchmodat(268)
         90 | 91 | 92 | 93 | 94 | 260 | 268 => 0,
         // SYS_getrusage(98)
@@ -2466,16 +2441,8 @@ pub fn handle_syscall(regs: &mut SyscallRegs) -> i64 {
             }
             0
         }
-        // SYS_inotify_init(253) | SYS_inotify_init1(294) | SYS_inotify_add_watch(254) | SYS_inotify_rm_watch(255)
-        253 | 294 => {
-            let h = vfs::create_eventfd(0);
-            match sched::alloc_fd(h) {
-                Some(fd) => fd as i64,
-                None => EMFILE,
-            }
-        }
-        254 => 1,
-        255 => 0,
+        // SYS_inotify_init(253) | 254 | 255 | 294 -> -ENOSYS silencioso (evita loop em EventFd)
+        253 | 254 | 255 | 294 => -38,
         // SYS_statx(332)(dirfd, pathname, flags, mask, statxbuf)
         332 => {
             let dirfd = regs.rdi as i32;
