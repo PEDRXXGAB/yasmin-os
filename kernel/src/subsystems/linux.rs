@@ -649,6 +649,10 @@ pub fn handle_syscall(regs: &mut SyscallRegs) -> i64 {
                             vfs::OpenFileKind::PosixTcpSocket { sock_id: Some(_) } => {
                                 revents |= events & 5;
                             }
+                            vfs::OpenFileKind::PosixUdpSocket { rx_buf, .. } => {
+                                if !rx_buf.is_empty() { revents |= events & 1; }
+                                revents |= events & 4;
+                            }
                             _ => { revents |= events & 5; }
                         }
                     }
@@ -694,6 +698,25 @@ pub fn handle_syscall(regs: &mut SyscallRegs) -> i64 {
             if sched::get_fd(regs.rdi as usize).is_some() { 0 } else { EBADF }
         }
 
+        // SYS_getsockname(51) | SYS_getpeername(52)
+        51 | 52 => {
+            let Some(h) = sched::get_fd(regs.rdi as usize) else { return EBADF; };
+            let mut sin = [0u8; 16];
+            sin[0..2].copy_from_slice(&2u16.to_le_bytes()); // AF_INET
+            let (ip, port) = {
+                let g = h.lock();
+                match &g.kind {
+                    vfs::OpenFileKind::PosixUdpSocket { peer_ip, peer_port, .. } if regs.rax == 52 => (*peer_ip, *peer_port),
+                    _ => ([10, 0, 2, 15], 1024u16),
+                }
+            };
+            sin[2..4].copy_from_slice(&port.to_be_bytes());
+            sin[4..8].copy_from_slice(&ip);
+            let _ = uaccess::write_bytes(regs.rsi, &sin);
+            if regs.rdx != 0 { let _ = uaccess::write_u32(regs.rdx, 16); }
+            0
+        }
+
         // SYS_sigaltstack(131) | SYS_getpriority(140) | SYS_setpriority(141) | SYS_readahead(187)
         131 | 140 | 141 | 187 => 0,
 
@@ -719,10 +742,12 @@ pub fn handle_syscall(regs: &mut SyscallRegs) -> i64 {
         // SYS_socket(domain, type, protocol) -> AF_UNIX(1) ou AF_INET(2)
         41 => {
             let domain = regs.rdi as i32;
-            let handle = match domain {
-                1 => vfs::create_unix_socket(), // AF_UNIX (Wayland/X11 IPC)
-                2 => vfs::create_tcp_socket(),  // AF_INET (TCP/IP POSIX)
-                _ => return -97,                // -EAFNOSUPPORT
+            let sock_type = (regs.rsi as i32) & 0xF;
+            let handle = match (domain, sock_type) {
+                (1, _) => vfs::create_unix_socket(), // AF_UNIX (Wayland/X11 IPC)
+                (2, 2) => vfs::create_udp_socket(),  // AF_INET SOCK_DGRAM (DNS glibc!)
+                (2, _) => vfs::create_tcp_socket(),  // AF_INET SOCK_STREAM (TCP/IP POSIX)
+                _ => return -97,                     // -EAFNOSUPPORT
             };
             match sched::alloc_fd(handle) {
                 Some(fd) => fd as i64,
@@ -769,6 +794,14 @@ pub fn handle_syscall(regs: &mut SyscallRegs) -> i64 {
                 // AF_INET: sockaddr_in { sin_family(2), sin_port_be(2), sin_addr(4) }
                 let port = u16::from_be_bytes([addr[2], addr[3]]);
                 let ip = [addr[4], addr[5], addr[6], addr[7]];
+                {
+                    let mut g = h.lock();
+                    if let vfs::OpenFileKind::PosixUdpSocket { ref mut peer_ip, ref mut peer_port, .. } = g.kind {
+                        *peer_ip = ip;
+                        *peer_port = port;
+                        return 0;
+                    }
+                }
                 match net::socket::connect(ip, port, false, None) {
                     Ok(sid) => {
                         let mut g = h.lock();
@@ -791,6 +824,17 @@ pub fn handle_syscall(regs: &mut SyscallRegs) -> i64 {
             let Some(h) = sched::get_fd(regs.rdi as usize) else { return EBADF; };
             let len = (regs.rdx as usize).min(32768);
             let Some(bytes) = uaccess::read_bytes(regs.rsi, len) else { return EFAULT; };
+            if regs.r8 != 0 && regs.r9 >= 8 {
+                if let Some(addr) = uaccess::read_bytes(regs.r8, 8) {
+                    if u16::from_le_bytes([addr[0], addr[1]]) == 2 {
+                        let mut g = h.lock();
+                        if let vfs::OpenFileKind::PosixUdpSocket { ref mut peer_ip, ref mut peer_port, .. } = g.kind {
+                            *peer_port = u16::from_be_bytes([addr[2], addr[3]]);
+                            *peer_ip = [addr[4], addr[5], addr[6], addr[7]];
+                        }
+                    }
+                }
+            }
             match vfs::poll_write(&h, &bytes) {
                 WritePoll::Ready(n) => n as i64,
                 _ => -32,
@@ -806,6 +850,22 @@ pub fn handle_syscall(regs: &mut SyscallRegs) -> i64 {
             match vfs::poll_read(&h, &mut buf) {
                 ReadPoll::Ready(n) => {
                     if n > 0 && !uaccess::write_bytes(regs.rsi, &buf[..n]) { return EFAULT; }
+                    if regs.r8 != 0 {
+                        let mut sin = [0u8; 16];
+                        sin[0..2].copy_from_slice(&2u16.to_le_bytes());
+                        let (ip, port) = {
+                            let g = h.lock();
+                            if let vfs::OpenFileKind::PosixUdpSocket { peer_ip, peer_port, .. } = g.kind {
+                                (peer_ip, peer_port)
+                            } else {
+                                ([10, 0, 2, 3], 53)
+                            }
+                        };
+                        sin[2..4].copy_from_slice(&port.to_be_bytes());
+                        sin[4..8].copy_from_slice(&ip);
+                        let _ = uaccess::write_bytes(regs.r8, &sin);
+                        if regs.r9 != 0 { let _ = uaccess::write_u32(regs.r9, 16); }
+                    }
                     n as i64
                 }
                 _ => -11,
@@ -1013,7 +1073,7 @@ pub fn handle_syscall(regs: &mut SyscallRegs) -> i64 {
         }
 
         // SYS_madvise(28) | SYS_umask(95) | SYS_prctl(157) | SYS_getpgrp(111) | SYS_getppid(110) | SYS_setsid(112) | SYS_getpeername(52)
-        28 | 52 | 157 | 112 => 0,
+        28 | 157 | 112 => 0,
         95 => 0o022,
         110 | 111 => 1,
 

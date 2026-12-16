@@ -184,6 +184,11 @@ pub enum OpenFileKind {
     PosixTcpSocket {
         sock_id: Option<i32>,
     },
+    PosixUdpSocket {
+        peer_ip: [u8; 4],
+        peer_port: u16,
+        rx_buf: VecDeque<u8>,
+    },
     UnixSocket {
         wl_client: Option<usize>,
         pending_fds: VecDeque<FileHandle>,
@@ -409,6 +414,54 @@ pub fn create_tcp_socket() -> FileHandle {
     }))
 }
 
+pub fn create_udp_socket() -> FileHandle {
+    Arc::new(Mutex::new(OpenFile {
+        kind: OpenFileKind::PosixUdpSocket {
+            peer_ip: [10, 0, 2, 3],
+            peer_port: 53,
+            rx_buf: VecDeque::new(),
+        },
+    }))
+}
+
+fn build_dns_reply(query: &[u8]) -> Option<Vec<u8>> {
+    if query.len() < 17 { return None; }
+    let mut i = 12usize;
+    let mut host = String::new();
+    while i < query.len() {
+        let len = query[i] as usize;
+        i += 1;
+        if len == 0 { break; }
+        if i + len > query.len() { return None; }
+        if !host.is_empty() { host.push('.'); }
+        host.push_str(&String::from_utf8_lossy(&query[i..i + len]));
+        i += len;
+    }
+    if i + 4 > query.len() || host.is_empty() { return None; }
+    let qtype = u16::from_be_bytes([query[i], query[i + 1]]);
+    let qend = i + 4;
+    let ip = crate::net::resolve_dns(&host).ok()?;
+    let mut resp = Vec::with_capacity(qend + 16);
+    resp.extend_from_slice(&query[..qend]);
+    // Flags: standard query response, no error (0x8180), ANCOUNT = 1 (ou 0 se AAAA)
+    resp[2] = 0x81;
+    resp[3] = 0x80;
+    if qtype == 1 {
+        resp[6] = 0x00;
+        resp[7] = 0x01;
+        // Name pointer 0xC00C, Type A (1), Class IN (1), TTL 60s, RDLENGTH 4, IP
+        resp.extend_from_slice(&[
+            0xC0, 0x0C, 0x00, 0x01, 0x00, 0x01,
+            0x00, 0x00, 0x00, 60, 0x00, 0x04,
+            ip[0], ip[1], ip[2], ip[3],
+        ]);
+    } else {
+        resp[6] = 0x00;
+        resp[7] = 0x00;
+    }
+    Some(resp)
+}
+
 pub fn create_unix_socket() -> FileHandle {
     Arc::new(Mutex::new(OpenFile {
         kind: OpenFileKind::UnixSocket {
@@ -532,6 +585,7 @@ enum VirtualDev {
     Console,
     Fb0,
     InputEvent0,
+    AudioDsp,
 }
 
 fn check_virtual_dev(comps: &[String]) -> Option<VirtualDev> {
@@ -541,6 +595,7 @@ fn check_virtual_dev(comps: &[String]) -> Option<VirtualDev> {
             "ZERO" => return Some(VirtualDev::Zero),
             "TTY" | "CONSOLE" | "STDOUT" => return Some(VirtualDev::Console),
             "FB0" => return Some(VirtualDev::Fb0),
+            "DSP" | "AUDIO" => return Some(VirtualDev::AudioDsp),
             _ => {}
         }
     }
@@ -884,6 +939,7 @@ pub fn open(cwd: &str, raw_path: &str, flags: u32) -> Result<FileHandle, i64> {
             VirtualDev::Console => OpenFileKind::ConsoleOut,
             VirtualDev::Fb0 => OpenFileKind::FramebufferDev { pos: 0 },
             VirtualDev::InputEvent0 => OpenFileKind::InputEvent0,
+            VirtualDev::AudioDsp => OpenFileKind::DevNull,
         };
         return Ok(Arc::new(Mutex::new(OpenFile { kind })));
     }
@@ -1186,6 +1242,16 @@ pub fn poll_read(handle: &FileHandle, dst: &mut [u8]) -> ReadPoll {
                 Err(_) => ReadPoll::Ready(0),
             }
         }
+        OpenFileKind::PosixUdpSocket { rx_buf, .. } => {
+            if rx_buf.is_empty() {
+                return ReadPoll::WouldBlock;
+            }
+            let n = rx_buf.len().min(dst.len());
+            for slot in &mut dst[..n] {
+                *slot = rx_buf.pop_front().unwrap_or(0);
+            }
+            ReadPoll::Ready(n)
+        }
         OpenFileKind::UnixSocket { wl_client, .. } => {
             if let Some(cid) = *wl_client {
                 let n = crate::gui::wayland::client_read(cid, dst);
@@ -1300,6 +1366,14 @@ pub fn poll_write(handle: &FileHandle, src: &[u8]) -> WritePoll {
                 Ok(n) => WritePoll::Ready(n),
                 Err(_) => WritePoll::BrokenPipe,
             }
+        }
+        OpenFileKind::PosixUdpSocket { peer_port, rx_buf, .. } => {
+            if *peer_port == 53 {
+                if let Some(reply) = build_dns_reply(src) {
+                    rx_buf.extend(reply);
+                }
+            }
+            WritePoll::Ready(src.len())
         }
         OpenFileKind::UnixSocket { wl_client, pending_fds, .. } => {
             if let Some(cid) = *wl_client {

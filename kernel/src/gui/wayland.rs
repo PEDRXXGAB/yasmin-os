@@ -77,6 +77,7 @@ struct WlClient {
     kbd_focus: Option<u32>,
     seat_version: u32,
     cursor: Option<u32>,
+    damage_rows: Option<(usize, usize)>,
 }
 
 impl WlClient {
@@ -95,6 +96,7 @@ impl WlClient {
             kbd_focus: None,
             seat_version: 1,
             cursor: None,
+            damage_rows: None,
         }
     }
 
@@ -454,6 +456,19 @@ pub fn client_write(client_id: usize, data: &[u8], passed_fds: &mut VecDeque<Fil
                         title,
                     });
                 }
+                // wl_surface::damage(x, y, w, h) | wl_surface::damage_buffer(x, y, w, h)
+                (WlObj::Surface { .. }, 2 | 9) => {
+                    let dy = rd_u32(&payload, 4) as i32;
+                    let dh = rd_u32(&payload, 12) as i32;
+                    if dy >= 0 && dh > 0 {
+                        let y0 = dy as usize;
+                        let y1 = y0.saturating_add(dh as usize);
+                        cli.damage_rows = Some(match cli.damage_rows {
+                            Some((a, b)) => (a.min(y0), b.max(y1)),
+                            None => (y0, y1),
+                        });
+                    }
+                }
                 (WlObj::Surface{..},3)=>cli.callbacks.push((obj_id,rd_u32(&payload,0))),
                 (WlObj::Surface {win_slot,attached_buf,title},6)=>{
                     let child=cli.objects.iter().find_map(|(_,obj)|match obj{
@@ -492,6 +507,7 @@ pub fn client_write(client_id: usize, data: &[u8], passed_fds: &mut VecDeque<Fil
     // Blita o buffer wl_shm fora do lock do WAYLAND (lendo direto do mmap do cliente ou Vec do MemFd!)
     for (ws, offset, width, height, stride, handle,child) in commits {
         let total = offset.saturating_add(stride.saturating_mul(height));
+        let dmg = WAYLAND.lock().clients.iter_mut().find(|c| c.id == client_id).and_then(|c| c.damage_rows.take());
         let mapped_info = {
             let g = handle.lock();
             if let OpenFileKind::MemFd { ref data, mapped_vaddr, mapped_cr3, size, .. } = g.kind {
@@ -510,10 +526,10 @@ pub fn client_write(client_id: usize, data: &[u8], passed_fds: &mut VecDeque<Fil
         if let (Some(vaddr), _) = mapped_info {
             let need = stride.saturating_mul(height).min(4 * 1264 * 740);
             if let Some(bytes) = uaccess::read_bytes(vaddr + offset as u64, need) {
-                if let Some((_,x,y))=child{app_host::blit_child(ws,x,y,width,height,stride,&bytes);}else{app_host::blit_xrgb(ws,width,height,stride,&bytes);}
+                if let Some((_,x,y))=child{app_host::blit_child(ws,x,y,width,height,stride,&bytes);}else if let Some((y0,y1))=dmg{app_host::blit_xrgb_rows(ws,width,height,stride,&bytes,y0,y1);}else{app_host::blit_xrgb(ws,width,height,stride,&bytes);}
             }
         } else if let (_, Some(bytes)) = mapped_info {
-            if let Some((_,x,y))=child{app_host::blit_child(ws,x,y,width,height,stride,&bytes);}else{app_host::blit_xrgb(ws,width,height,stride,&bytes);}
+            if let Some((_,x,y))=child{app_host::blit_child(ws,x,y,width,height,stride,&bytes);}else if let Some((y0,y1))=dmg{app_host::blit_xrgb_rows(ws,width,height,stride,&bytes,y0,y1);}else{app_host::blit_xrgb(ws,width,height,stride,&bytes);}
         }
     }
 

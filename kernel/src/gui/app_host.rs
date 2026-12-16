@@ -348,20 +348,28 @@ pub fn set_title(slot: usize, title: &str) {
 }
 
 pub fn blit_xrgb(slot: usize, bw: usize, bh: usize, stride: usize, src: &[u8]) {
+    blit_xrgb_rows(slot, bw, bh, stride, src, 0, bh);
+}
+
+pub fn blit_xrgb_rows(slot: usize, bw: usize, bh: usize, stride: usize, src: &[u8], y0: usize, y1: usize) {
     if slot >= MAX_APP_WINDOWS || bw == 0 || bh == 0 || stride < bw * 4 { return; }
     let mut wm = APP_WM.lock();
     let s = &mut wm.slots[slot];
     if !s.active { return; }
     let cw = bw.clamp(220, 1264);
     let ch = bh.clamp(160, 740);
+    let mut resized = false;
     if s.width != cw || s.height != ch {
         s.width = cw;
         s.height = ch;
         s.pixels = vec![pack_rgb24(240, 245, 250); cw * ch];
+        resized = true;
     }
     let copy_w = bw.min(s.width);
     let copy_h = bh.min(s.height);
-    for y in 0..copy_h {
+    let start_y = if resized { 0 } else { y0.min(copy_h) };
+    let end_y = if resized { copy_h } else { y1.min(copy_h) };
+    for y in start_y..end_y {
         let srow = y * stride;
         if srow + copy_w * 4 > src.len() { break; }
         let drow = y * s.width;
