@@ -6,6 +6,11 @@ pub fn pack_rgb24(r: u8, g: u8, b: u8) -> u32 {
 }
 
 #[inline]
+fn div255(t: u32) -> u32 {
+    (t + 1 + (t >> 8)) >> 8
+}
+
+#[inline]
 pub fn blend_u32(dst: u32, r: u8, g: u8, b: u8, alpha: u8) -> u32 {
     if alpha == 0 {
         return dst;
@@ -18,9 +23,9 @@ pub fn blend_u32(dst: u32, r: u8, g: u8, b: u8, alpha: u8) -> u32 {
     let dr = (dst >> 16) & 0xFF;
     let dg = (dst >> 8) & 0xFF;
     let db = dst & 0xFF;
-    let nr = (r as u32 * a + dr * inv) / 255;
-    let ng = (g as u32 * a + dg * inv) / 255;
-    let nb = (b as u32 * a + db * inv) / 255;
+    let nr = div255(r as u32 * a + dr * inv);
+    let ng = div255(g as u32 * a + dg * inv);
+    let nb = div255(b as u32 * a + db * inv);
     (nr << 16) | (ng << 8) | nb
 }
 
@@ -29,9 +34,9 @@ pub fn blend_rgb(bg: (u8, u8, u8), fg: (u8, u8, u8), alpha: u8) -> (u8, u8, u8) 
     let a = alpha as u32;
     let inv = 255 - a;
     (
-        ((fg.0 as u32 * a + bg.0 as u32 * inv) / 255) as u8,
-        ((fg.1 as u32 * a + bg.1 as u32 * inv) / 255) as u8,
-        ((fg.2 as u32 * a + bg.2 as u32 * inv) / 255) as u8,
+        div255(fg.0 as u32 * a + bg.0 as u32 * inv) as u8,
+        div255(fg.1 as u32 * a + bg.1 as u32 * inv) as u8,
+        div255(fg.2 as u32 * a + bg.2 as u32 * inv) as u8,
     )
 }
 
@@ -40,9 +45,9 @@ pub fn lerp_rgb(a: (u8, u8, u8), b: (u8, u8, u8), t255: u32) -> (u8, u8, u8) {
     let t = t255.min(255);
     let inv = 255 - t;
     (
-        ((a.0 as u32 * inv + b.0 as u32 * t) / 255) as u8,
-        ((a.1 as u32 * inv + b.1 as u32 * t) / 255) as u8,
-        ((a.2 as u32 * inv + b.2 as u32 * t) / 255) as u8,
+        div255(a.0 as u32 * inv + b.0 as u32 * t) as u8,
+        div255(a.1 as u32 * inv + b.1 as u32 * t) as u8,
+        div255(a.2 as u32 * inv + b.2 as u32 * t) as u8,
     )
 }
 

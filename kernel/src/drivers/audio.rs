@@ -291,6 +291,23 @@ pub fn play_tone(freq_hz: u32, duration_ms: u32) {
     }
 }
 
+/// Reproduz um bloco PCM stereo 16-bit LE diretamente no AC'97 DMA (usado por `/dev/dsp` e `/dev/audio`).
+pub fn play_pcm_bytes(bytes: &[u8]) {
+    if bytes.len() < 4 { return; }
+    let mut guard = AUDIO.lock();
+    let Some(ref mut st) = *guard else { return; };
+    if st.muted || st.volume == 0 { return; }
+    if let AudioBackend::Ac97 { nabm_io, bdl_phys, bdl_virt, pcm_phys, pcm_virt, .. } = st.backend {
+        let max_bytes = (16 * PAGE_SIZE as usize).min(65_534 * 2);
+        let n = (bytes.len().min(max_bytes)) & !3;
+        if n == 0 { return; }
+        unsafe {
+            core::ptr::copy_nonoverlapping(bytes.as_ptr(), pcm_virt as *mut u8, n);
+        }
+        ac97_play_dma(nabm_io, bdl_phys, bdl_virt, pcm_phys, n / 2);
+    }
+}
+
 fn ac97_play_dma(nabm_io: u16, bdl_phys: u64, bdl_virt: u64, pcm_phys: u64, total_samples_u16: usize) {
     let count = (total_samples_u16.min(65_534) & !1) as u32;
     unsafe {

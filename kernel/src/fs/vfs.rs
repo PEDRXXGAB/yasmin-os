@@ -207,6 +207,7 @@ pub enum OpenFileKind {
         size: usize,
         pos: usize,
     },
+    AudioDsp,
 }
 
 pub struct OpenFile {
@@ -939,7 +940,7 @@ pub fn open(cwd: &str, raw_path: &str, flags: u32) -> Result<FileHandle, i64> {
             VirtualDev::Console => OpenFileKind::ConsoleOut,
             VirtualDev::Fb0 => OpenFileKind::FramebufferDev { pos: 0 },
             VirtualDev::InputEvent0 => OpenFileKind::InputEvent0,
-            VirtualDev::AudioDsp => OpenFileKind::DevNull,
+            VirtualDev::AudioDsp => OpenFileKind::AudioDsp,
         };
         return Ok(Arc::new(Mutex::new(OpenFile { kind })));
     }
@@ -1269,7 +1270,7 @@ pub fn poll_read(handle: &FileHandle, dst: &mut [u8]) -> ReadPoll {
             dst[..8].copy_from_slice(&v.to_le_bytes());
             ReadPoll::Ready(8)
         }
-        OpenFileKind::Epoll { .. } => ReadPoll::Ready(0),
+        OpenFileKind::Epoll { .. } | OpenFileKind::AudioDsp => ReadPoll::Ready(0),
         OpenFileKind::Ext2File { ino, size, pos, .. } => {
             if *pos >= *size || dst.is_empty() {
                 return ReadPoll::Ready(0);
@@ -1390,6 +1391,10 @@ pub fn poll_write(handle: &FileHandle, src: &[u8]) -> WritePoll {
             let mut g = counter.lock();
             *g = g.saturating_add(add);
             WritePoll::Ready(8)
+        }
+        OpenFileKind::AudioDsp => {
+            crate::drivers::audio::play_pcm_bytes(src);
+            WritePoll::Ready(src.len())
         }
         OpenFileKind::Epoll { .. } | OpenFileKind::Ext2File { .. } => WritePoll::NotWritable,
     }

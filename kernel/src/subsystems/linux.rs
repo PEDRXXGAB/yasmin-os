@@ -1773,7 +1773,7 @@ pub fn handle_syscall(regs: &mut SyscallRegs) -> i64 {
             let secs = i64::from_le_bytes(bytes[0..8].try_into().unwrap()).max(0) as u64;
             let nsecs = i64::from_le_bytes(bytes[8..16].try_into().unwrap()).max(0) as u64;
             let ms = secs.saturating_mul(1000).saturating_add(nsecs / 1_000_000);
-            sched::sleep_current_ms(ms.max(10));
+            sched::sleep_current_ms(ms.clamp(1, 5000));
             0
         }
 

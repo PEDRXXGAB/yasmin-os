@@ -432,7 +432,12 @@ impl Desktop {
     pub(super) fn launch_internet(&mut self, sh: &Shell) -> ClickAction {
         if crate::fs::ext2::is_mounted() && crate::fs::ext2::stat_path("/opt/firefox/firefox-bin").is_some() {
             match crate::subsystems::linux::spawn_firefox(false) {
-                Ok(_) => self.show_toast("Mozilla Firefox", "Iniciando Firefox ESR via Wayland..."),
+                Ok(_) => {
+                    let free_mb = crate::memory::pmm::current_stats()
+                        .map_or(0, |m| m.free_bytes / (1024 * 1024));
+                    let msg = alloc::format!("Carregando Firefox ESR (RAM livre: {} MB)...", free_mb);
+                    self.show_toast("Mozilla Firefox", &msg);
+                }
                 Err(e) => self.show_toast("Mozilla Firefox", e),
             }
             self.redraw_all(sh);
