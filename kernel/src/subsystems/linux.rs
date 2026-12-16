@@ -67,6 +67,9 @@ fn write_linux_stat(user_ptr: u64, st: &VfsStat) -> i64 {
 }
 
 pub fn spawn_firefox(from_shell:bool)->Result<u64,&'static str>{
+    if sched::has_running_name("firefox") {
+        return Err("Mozilla Firefox ja esta abrindo/em execucao!");
+    }
     let exe="/opt/firefox/firefox-bin";
     let elf=crate::fs::ext2::read_file(exe,16*1024*1024).ok_or("Firefox ESR ausente no disco EXT2")?;
     vfs::init_firefox_profile();
@@ -631,8 +634,8 @@ pub fn handle_syscall(regs: &mut SyscallRegs) -> i64 {
             if sched::get_fd(regs.rdi as usize).is_some() { 0 } else { EBADF }
         }
 
-        // SYS_sigaltstack(131) | SYS_getpriority(140) | SYS_setpriority(141)
-        131 | 140 | 141 => 0,
+        // SYS_sigaltstack(131) | SYS_getpriority(140) | SYS_setpriority(141) | SYS_readahead(187)
+        131 | 140 | 141 | 187 => 0,
 
         // SYS_accept(fd, addr, addrlen) | SYS_accept4(fd, addr, addrlen, flags)
         43 | 288 => {
@@ -1337,12 +1340,18 @@ pub fn handle_syscall(regs: &mut SyscallRegs) -> i64 {
                             let _ = vfs::lseek(&h, off.max(0), vfs::SEEK_SET);
                             let mut copied = 0usize;
                             let mut chunk = alloc::vec![0u8; 65536];
+                            let mut yield_acc = 0usize;
                             while copied < req_len {
                                 let want = (req_len - copied).min(chunk.len());
                                 match vfs::poll_read(&h, &mut chunk[..want]) {
                                     ReadPoll::Ready(n) if n > 0 => {
                                         let _ = uaccess::write_bytes(base + copied as u64, &chunk[..n]);
                                         copied += n;
+                                        yield_acc += n;
+                                        if yield_acc >= 512 * 1024 {
+                                            yield_acc = 0;
+                                            sched::yield_current();
+                                        }
                                     }
                                     _ => break,
                                 }
@@ -1926,9 +1935,6 @@ pub fn handle_syscall(regs: &mut SyscallRegs) -> i64 {
                 Ok(handle) => sched::alloc_fd(handle).map_or(EMFILE, |fd| fd as i64),
                 Err(errno) => errno,
             };
-            if path.starts_with("/lib") || path.starts_with("/etc") {
-                serial_println!("[ld-linux] openat('{}') -> {}", path, res);
-            }
             res
         }
 

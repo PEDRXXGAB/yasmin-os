@@ -40,6 +40,7 @@ struct AudioState {
     volume: u8,
     muted: bool,
     mic_muted: bool,
+    system_playing: bool,
 }
 
 static AUDIO: Mutex<Option<AudioState>> = Mutex::new(None);
@@ -79,7 +80,7 @@ pub fn init() -> Option<&'static str> {
             AUDIO_PROBE.lock().0="BAR pronto, alocacao DMA falhou";
             let nam = (bar0 & 0xFFFC) as u16;
             let nabm = (bar1 & 0xFFFC) as u16;
-            if let (Some((bdl_p, bdl_v)), Some((pcm_p, pcm_v))) = (alloc_dma_pages(1), alloc_dma_pages(16)) {
+            if let (Some((bdl_p, bdl_v)), Some((pcm_p, pcm_v))) = (alloc_dma_pages(1), alloc_dma_pages(32)) {
                 unsafe {
                     let mut glob_cnt: Port<u32> = Port::new(nabm + 0x2C);
                     glob_cnt.write(0x02); // Cold Reset
@@ -105,6 +106,7 @@ pub fn init() -> Option<&'static str> {
                     volume: 80,
                     muted: false,
                     mic_muted: false,
+                    system_playing: false,
                 });
                 *AUDIO_PROBE.lock()=("DMA inicializado","nao sondado");
                 return Some("Intel AC'97 Audio (DMA)");
@@ -157,6 +159,7 @@ pub fn init() -> Option<&'static str> {
                     volume: 80,
                     muted: false,
                     mic_muted: false,
+                    system_playing: false,
                 });
                 AUDIO_PROBE.lock().1=if statests==0 {"controlador ativo, sem codec"} else {"controlador e codec detectados"};
                 return Some("Intel HD Audio (HDA)");
@@ -172,6 +175,7 @@ pub fn init() -> Option<&'static str> {
         volume: 80,
         muted: false,
         mic_muted: false,
+                    system_playing: false,
     });
     Some("PC Speaker (PIT)")
 }
@@ -257,7 +261,9 @@ fn pc_speaker_beep(freq_hz: u32, duration_ms: u32) {
 
 pub fn play_tone(freq_hz: u32, duration_ms: u32) {
     let mut guard = AUDIO.lock();
-    let Some(ref st) = *guard else { return; };
+    let Some(ref mut st) = *guard else { return; };
+    if st.muted || st.volume == 0 { return; }
+    st.system_playing = false;
     match st.backend {
         AudioBackend::Ac97 { nabm_io, bdl_phys, bdl_virt, pcm_phys, pcm_virt, .. } => {
             let max_frames = (16 * PAGE_SIZE as usize) / 4; // 16384 frames stereo 16-bit (~340ms @ 48kHz)
@@ -286,7 +292,7 @@ pub fn play_tone(freq_hz: u32, duration_ms: u32) {
 }
 
 fn ac97_play_dma(nabm_io: u16, bdl_phys: u64, bdl_virt: u64, pcm_phys: u64, total_samples_u16: usize) {
-    let count = total_samples_u16.min(32768) as u32;
+    let count = (total_samples_u16.min(65_534) & !1) as u32;
     unsafe {
         let bdl = bdl_virt as *mut u32;
         bdl.add(0).write_volatile(pcm_phys as u32);
@@ -304,11 +310,112 @@ fn ac97_play_dma(nabm_io: u16, bdl_phys: u64, bdl_virt: u64, pcm_phys: u64, tota
     }
 }
 
-pub fn play_startup_chime() {
-    // Acorde suave estilo Windows Vista (C5 -> E5 -> G5 -> B5)
-    for &(f, ms) in &[(523u32, 40u32), (659, 40), (784, 45), (988, 60)] {
-        play_tone(f, ms);
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum SystemSound { Start, Notice, Confirm, Warning, Alarm, Exit }
+
+impl SystemSound {
+    pub fn file(self) -> &'static str {
+        match self {
+            Self::Start => "START.WAV",
+            Self::Notice => "NOTICE.WAV",
+            Self::Confirm => "CONFIRM.WAV",
+            Self::Warning => "WARNING.WAV",
+            Self::Alarm => "ALARM.WAV",
+            Self::Exit => "EXIT.WAV",
+        }
     }
+
+    fn samples(self) -> &'static [u8] {
+        match self {
+            Self::Start => include_bytes!("../../assets/sounds/start.wav"),
+            Self::Notice => include_bytes!("../../assets/sounds/notice.wav"),
+            Self::Confirm => include_bytes!("../../assets/sounds/confirm.wav"),
+            Self::Warning => include_bytes!("../../assets/sounds/warning.wav"),
+            Self::Alarm => include_bytes!("../../assets/sounds/alarm.wav"),
+            Self::Exit => include_bytes!("../../assets/sounds/exit.wav"),
+        }
+    }
+
+    fn frequency(self) -> u32 {
+        match self {
+            Self::Start => 698, Self::Notice => 987, Self::Confirm => 784,
+            Self::Warning => 330, Self::Alarm => 880, Self::Exit => 392,
+        }
+    }
+}
+
+pub fn stop_system_sound() {
+    let mut guard = AUDIO.lock();
+    let Some(st) = guard.as_mut() else { return; };
+    if st.system_playing {
+        if let AudioBackend::Ac97 { nabm_io, .. } = st.backend {
+            unsafe { Port::<u8>::new(nabm_io + 0x1B).write(0); }
+        }
+        st.system_playing = false;
+    }
+}
+
+pub fn play_system_sound(sound: SystemSound, custom: Option<&[u8]>) -> u64 {
+    let mut guard = AUDIO.lock();
+    let Some(st) = guard.as_mut() else { return 0; };
+    if st.muted || st.volume == 0 { return 0; }
+    let AudioBackend::Ac97 { nabm_io, bdl_phys, bdl_virt, pcm_phys, pcm_virt, .. } = st.backend else {
+        pc_speaker_beep(sound.frequency(), 35);
+        return 0;
+    };
+    unsafe {
+        let active = Port::<u8>::new(nabm_io + 0x1B).read() & 1 != 0
+            && Port::<u16>::new(nabm_io + 0x16).read() & 1 == 0;
+        if active && sound != SystemSound::Exit { return 0; }
+    }
+    let (pcm, info) = custom.and_then(pcm16)
+        .or_else(|| pcm16(sound.samples())).expect("built-in system sound");
+    let source_frames = pcm.len() / (2 * info.channels as usize);
+    let frames = ((source_frames as u64 * 48_000 / u64::from(info.sample_rate)) as usize)
+        .clamp(1, 32_767);
+    unsafe { Port::<u8>::new(nabm_io + 0x1B).write(0); }
+    let out = unsafe { core::slice::from_raw_parts_mut(pcm_virt as *mut i16, frames * 2) };
+    let fade = frames.min(960);
+    for (i, stereo) in out.chunks_exact_mut(2).enumerate() {
+        let pos = i as u64 * u64::from(info.sample_rate);
+        let index = ((pos / 48_000) as usize).min(source_frames - 1);
+        let next = (index + 1).min(source_frames - 1);
+        let rem = (pos % 48_000) as i32;
+        for (channel, sample) in stereo.iter_mut().enumerate() {
+            let ch = channel.min(info.channels as usize - 1);
+            let read = |frame: usize| {
+                let a = (frame * info.channels as usize + ch) * 2;
+                i32::from(i16::from_le_bytes([pcm[a], pcm[a + 1]]))
+            };
+            let start = read(index);
+            let interpolated = start + ((read(next) - start) as i64 * i64::from(rem) / 48_000) as i32;
+            let env = (frames - 1 - i).min(fade);
+            *sample = (interpolated * env as i32 / fade as i32) as i16;
+        }
+    }
+    ac97_play_dma(nabm_io, bdl_phys, bdl_virt, pcm_phys, frames * 2);
+    st.system_playing = true;
+    (frames as u64).div_ceil(480)
+}
+
+fn pcm16(bytes: &[u8]) -> Option<(&[u8], WavInfo)> {
+    let info = parse_wav(bytes)?;
+    if info.bits_per_sample != 16 || !matches!(info.channels, 1 | 2)
+        || !(8000..=96_000).contains(&info.sample_rate)
+        || info.data_len < usize::from(info.channels) * 2 {
+        return None;
+    }
+    // Allow integer PCM only. WAV format and chunk bounds are validated separately.
+    let mut off = 12;
+    while off + 8 <= bytes.len() {
+        let size = u32::from_le_bytes(bytes[off + 4..off + 8].try_into().ok()?) as usize;
+        if &bytes[off..off + 4] == b"fmt " {
+            if size < 16 || bytes.get(off + 8..off + 10)? != [1, 0] { return None; }
+            return Some((&bytes[info.data_offset..info.data_offset + info.data_len], info));
+        }
+        off = off.checked_add(8 + size + (size & 1))?;
+    }
+    None
 }
 
 pub fn parse_wav(bytes: &[u8]) -> Option<WavInfo> {
@@ -326,7 +433,7 @@ pub fn parse_wav(bytes: &[u8]) -> Option<WavInfo> {
         let id = &bytes[off..off + 4];
         let sz = u32::from_le_bytes([bytes[off + 4], bytes[off + 5], bytes[off + 6], bytes[off + 7]]) as usize;
         off += 8;
-        if id == b"fmt " && off + 16 <= bytes.len() {
+        if id == b"fmt " && sz >= 16 && off + 16 <= bytes.len() {
             channels = u16::from_le_bytes([bytes[off + 2], bytes[off + 3]]).max(1);
             sample_rate = u32::from_le_bytes([bytes[off + 4], bytes[off + 5], bytes[off + 6], bytes[off + 7]]).max(8000);
             bits_per_sample = u16::from_le_bytes([bytes[off + 14], bytes[off + 15]]).max(8);
@@ -346,7 +453,9 @@ pub fn parse_wav(bytes: &[u8]) -> Option<WavInfo> {
 pub fn play_wav(bytes: &[u8]) -> Result<WavInfo, &'static str> {
     let info = parse_wav(bytes).ok_or("Arquivo WAV invalido")?;
     let mut guard = AUDIO.lock();
-    let Some(ref st) = *guard else { return Ok(info); };
+    let Some(ref mut st) = *guard else { return Ok(info); };
+    if st.muted || st.volume == 0 { return Ok(info); }
+    st.system_playing = false;
     if let AudioBackend::Ac97 { nabm_io, bdl_phys, bdl_virt, pcm_phys, pcm_virt, .. } = st.backend {
         let raw = &bytes[info.data_offset..info.data_offset + info.data_len];
         let max_bytes = 16 * PAGE_SIZE as usize;
