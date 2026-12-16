@@ -27,7 +27,7 @@ const ITEMS: [(&str, &str); 12] = [
     ("Detalhes do computador", "details"),
     ("Explorar arquivos", "files"),
     ("Painel de Controle", "@CONTROLPANEL"),
-    ("Navegar na Internet", "BROWSER.ELF"),
+    ("Navegar na Internet", "@INTERNET"),
     ("Índice de experiência", "@WEI"),
     ("Personalizar o Yasmin OS", "@PERSONALIZE"),
     ("Yasmin Update", "@UPDATER"),
@@ -300,7 +300,7 @@ impl Desktop {
                 self.cpu_brand.clone(),
                 ram,
                 format!("{} • {} × {}", video, self.width, self.height),
-                "Nome do computador — YASMIN-PC".into(),
+                format!("Nome do computador — {}", crate::host_name()),
             ]
         };
         for (i, line) in lines.iter().enumerate() {
@@ -479,6 +479,7 @@ impl Desktop {
         }
         if my >= l.footer && mx < l.x + 332 {
             self.welcome.startup = !self.welcome.startup;
+            self.set_welcome_startup();
             self.save_theme_to_disk();
         } else if l.more().contains(mx, my) {
             self.welcome.details = !self.welcome.details;

@@ -15,9 +15,11 @@ mod files;
 mod overlay;
 mod panels;
 mod session;
+mod setup;
 mod shell_ui;
 mod start;
 mod v3;
+mod performance;
 mod v4;
 mod v6;
 mod v7;
@@ -61,13 +63,14 @@ const CURSOR_SHAPE: [&[u8; CURSOR_W]; CURSOR_H] = [
 
 const SIN15: [i32; 16] = [0, 10, 21, 31, 41, 50, 59, 67, 74, 81, 87, 91, 95, 98, 99, 100];
 
-pub(super) const DESKTOP_ICONS: [&str; 6] = [
+pub(super) const DESKTOP_ICONS: [&str; 7] = [
     "Computador",
     "Boas-Vindas",
     "Yasmin Explorer",
     "Calc Windows",
     "Console",
     "Lixeira",
+    "Mozilla Firefox",
 ];
 
 const NOTEPAD_TABS: [(&str, usize, usize); 5] = [
@@ -485,13 +488,13 @@ pub struct Desktop {
     pub all_programs_open: bool,
     pub installed_apps: Vec<InstalledApp>,
     pub user_name: String,
-    pub user_pass: String,
+    password_hash: String,
+    local_user: String,
     pub login_input: String,
     pub login_error: bool,
-    pub oobe_step: usize,
-    pub oobe_focus_pass: bool,
-    pub oobe_abnt2: bool,
-    pub oobe_status: String,
+    setup: setup::Wizard,
+    session_config: setup::Preferences,
+    startup_pending: bool,
     explorer_tabs:Vec<ExplorerState>,
     terminal_tabs:Vec<Shell>,
     explorer_tab:usize,
@@ -517,19 +520,14 @@ pub struct Desktop {
     pub toast: Option<(String, String, u64)>,
     pub screensaver_active: bool,
     pub last_activity_sec: u64,
-    pub icon_positions: [(usize, usize); 6],
+    pub icon_positions: [(usize, usize); 7],
     pub agenda_note: String,
     snipping: bool,
     snip_anchor: Option<(usize,usize)>,
     snip_end: (usize,usize),
-    cpu_sample: Vec<(u64,u64,u64)>,
-    cpu_sample_tick: u64,
-    cpu_sort: bool,
-    task_display: Vec<(u64,String)>,
+    performance: performance::Monitor,
     store_selection: usize,
     store_page: usize,
-    pub taskmgr_tab: usize,
-    pub cpu_history: [u8; 32],
     pub media_playing: bool,
     pub media_video_mode: bool,
     pub media_track: String,
@@ -666,9 +664,9 @@ impl Desktop {
         let osk_w = 492usize.min(work_w.saturating_sub(120));
         let osk_h = 264usize.min(bar_y.saturating_sub(72));
         rects[9] = WindowRect { x: 240usize.min(work_w.saturating_sub(osk_w)), y: bar_y.saturating_sub(osk_h + 24), w: osk_w, h: osk_h };
-        let tm_w = 548usize.min(work_w.saturating_sub(120));
-        let tm_h = 344usize.min(bar_y.saturating_sub(64));
-        rects[10] = WindowRect { x: 184usize.min(work_w.saturating_sub(tm_w)), y: 68, w: tm_w, h: tm_h };
+        let tm_w = 650usize.min(work_w.saturating_sub(16));
+        let tm_h = 544usize.min(bar_y.saturating_sub(16));
+        rects[10] = WindowRect { x: (work_w - tm_w)/2, y: (bar_y - tm_h)/2, w: tm_w, h: tm_h };
         let mp_w = 506usize.min(work_w.saturating_sub(120));
         let mp_h = 336usize.min(bar_y.saturating_sub(68));
         rects[11] = WindowRect { x: 212usize.min(work_w.saturating_sub(mp_w)), y: 78, w: mp_w, h: mp_h };
@@ -720,7 +718,9 @@ impl Desktop {
         rects[27] = WindowRect { x: 140, y: 54, w: 540usize.min(work_w.saturating_sub(110)), h: 332 };
         rects[28] = WindowRect { x: 760usize.min(work_w.saturating_sub(280)), y: 72, w: 268, h: 256 };
         rects[29] = WindowRect { x: 170, y: 68, w: 520usize.min(work_w.saturating_sub(110)), h: 286 };
-        rects[30] = WindowRect { x: 150, y: 58, w: 560usize.min(work_w.saturating_sub(110)), h: 356 };
+        let rm_w = 790usize.min(work_w.saturating_sub(16));
+        let rm_h = 544usize.min(bar_y.saturating_sub(16));
+        rects[30] = WindowRect { x: (work_w - rm_w)/2, y: (bar_y - rm_h)/2, w: rm_w, h: rm_h };
         rects[31] = WindowRect { x: 140, y: 52, w: 580usize.min(work_w.saturating_sub(110)), h: 360 };
         rects[32] = WindowRect { x: 184, y: 76, w: 510usize.min(work_w.saturating_sub(110)), h: 296 };
         rects[33] = WindowRect { x: 164, y: 60, w: 530usize.min(work_w.saturating_sub(110)), h: 344 };
@@ -762,13 +762,13 @@ impl Desktop {
             all_programs_open: false,
             installed_apps: Vec::new(),
             user_name: String::from("Pedro"),
-            user_pass: String::new(),
+            password_hash: String::new(),
+            local_user: String::from("Pedro"),
             login_input: String::new(),
             login_error: false,
-            oobe_step: 0,
-            oobe_focus_pass: false,
-            oobe_abnt2: true,
-            oobe_status: String::new(),
+            setup: setup::Wizard::new(),
+            session_config: setup::Preferences::default(),
+            startup_pending: true,
             explorer_tabs:Vec::new(),terminal_tabs:Vec::new(), explorer_tab:0,terminal_tab:0,
             copy_job:None,picker:None,custom_wallpaper:None,wordpad_path:"C:/YASMIN/DOCUMENTO.MD".into(),
             file_clipboard: None,
@@ -791,11 +791,9 @@ impl Desktop {
             icon_positions: aero::DEFAULT_ICONS,
             agenda_note: String::from("Lembrete: Yasmin OS v2.1 pronto!"),
             snipping:false, snip_anchor:None, snip_end:(0,0),
-            cpu_sample:Vec::new(), cpu_sample_tick:0, cpu_sort:false, task_display:Vec::new(),
+            performance: performance::Monitor::new(),
             store_selection:0,
             store_page: 0,
-            taskmgr_tab: 0,
-            cpu_history: [6, 12, 18, 9, 14, 22, 16, 11, 8, 15, 20, 12, 7, 10, 14, 19, 13, 9, 11, 16, 24, 18, 12, 8, 10, 15, 11, 9, 13, 17, 12, 8],
             media_playing: false,
             media_video_mode: false,
             media_track: String::from("C:\\YASMIN\\VISTA.WAV"),
@@ -1253,10 +1251,6 @@ impl Desktop {
         if self.screen_mode != ScreenMode::Desktop {
             return;
         }
-        // Atualiza historico de CPU para o Gerenciador de Tarefas
-        let cur_cpu = crate::arch::cpu_meter::sample_percent();
-        self.cpu_history.copy_within(1.., 0);
-        self.cpu_history[31] = cur_cpu;
         self.draw_taskbar_tray_inner(uptime_secs, used_kb);
         let tray_w = Self::TRAY_W;
         self.present_rect(self.width.saturating_sub(tray_w), self.bar_y, tray_w, self.bar_h);
@@ -1514,7 +1508,9 @@ impl Desktop {
         if self.flip3d.is_some(){self.rotate_flip(delta<0,sh);return;}
         if self.picker_scroll(delta,sh){return;}
         if self.screen_mode != ScreenMode::Desktop || delta == 0 { return; }
-        if self.top_visible_window() == Some(WindowId::Explorer) {
+        if self.top_visible_window() == Some(WindowId::TaskManager) {
+            self.monitor_scroll(delta, sh);
+        } else if self.top_visible_window() == Some(WindowId::Explorer) {
             self.explorer_scroll(delta,sh);
         } else if let Some(WindowId::App(slot)) = self.top_visible_window() {
             let code = if delta < 0 { 0x11u8 } else { 0x12u8 };
@@ -2166,9 +2162,9 @@ impl Desktop {
                 self.handle_osk_click(mx, my, bx, bby, bw, sh);
                 return ClickAction::None;
             }
-            if id == WindowId::TaskManager {
-                let (bx, bby) = (r.x + border, r.y + top_h);
-                self.handle_taskmgr_click(mx, my, bx, bby, sh);
+            if matches!(id, WindowId::TaskManager | WindowId::ResMon) {
+                self.monitor_click(id, mx, my, r.x + border, r.y + top_h,
+                    r.w.saturating_sub(border * 2), r.h.saturating_sub(top_h + border), sh);
                 return ClickAction::None;
             }
             if id == WindowId::MediaPlayer {
@@ -2396,6 +2392,7 @@ impl Desktop {
                         self.explorer.open_recycle_bin();
                         self.open_or_focus(WindowId::Explorer, sh);
                     }
+                    6 => return self.launch_internet(sh),
                     _ => {}
                 }
                 return ClickAction::None;

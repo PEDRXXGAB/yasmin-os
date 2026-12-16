@@ -1,16 +1,14 @@
-//! Yasmin OS "Cocada" — 8 Apps Nativos + Protetor de Tela Bolhas Aero:
-//! News RSS, Sticky Notes, System Restore, Resource Monitor, Yasmin Slides,
+//! Yasmin OS "Cocada" — 7 Apps Nativos + Protetor de Tela Bolhas Aero:
+//! News RSS, Sticky Notes, System Restore, Yasmin Slides,
 //! Task Scheduler, PDF Reader & Lupa de Acessibilidade 2x!
 
 use alloc::format;
 use alloc::string::String;
-use alloc::vec::Vec;
 
 use super::{ClickAction, Desktop, WindowId};
-use crate::arch::{cpu_meter, idt};
+use crate::arch::idt;
 use crate::drivers::{audio, keyboard::KeyEvent};
 use crate::fs::fat32;
-use crate::memory::pmm;
 use crate::net;
 use crate::shell::Shell;
 
@@ -210,43 +208,6 @@ impl Desktop {
             }
         }
         ClickAction::None
-    }
-
-    // ---- #13 MONITOR DE RECURSOS (4 GRAFICOS AO VIVO: CPU, RAM, DISCO, REDE) ----
-    pub(super) fn draw_resmon_content(&mut self, bx: usize, by: usize, bw: usize, bh: usize) {
-        self.fill_vgrad(bx + 1, by + 1, bw.saturating_sub(2), 38, (26, 54, 88), (16, 34, 58));
-        self.draw_text_bold(bx + 14, by + 11, "Monitor de Recursos do Yasmin OS (Tempo Real)", 13, (255, 255, 255), bw - 28);
-        self.fill_rect(bx + 1, by + 39, bw.saturating_sub(2), bh.saturating_sub(40), (16, 22, 32));
-
-        let cpu = cpu_meter::current_percent();
-        let ram_mb = pmm::current_stats().map_or(16, |m| (m.allocated_by_kernel_bytes / (1024 * 1024)).max(1));
-        let (rx, tx) = net::status().map_or((0, 0), |s| (s.rx_packets as usize, s.tx_packets as usize));
-
-        let cards: [(&str, String, (u8, u8, u8), usize); 4] = [
-            ("CPU (SMP)", format!("{}% em uso", cpu), (72, 224, 146), cpu as usize),
-            ("Memoria RAM", format!("{} MB alocados", ram_mb), (78, 178, 255), ((ram_mb * 100) / 512).min(100) as usize),
-            ("Disco FAT32", format!("{} MB montado", fat32::volume_size_mb()), (204, 118, 255), 38),
-            ("Rede e1000e", format!("RX:{} TX:{}", rx, tx), (255, 184, 68), ((rx + tx) * 4).min(100) as usize),
-        ];
-
-        let cw = (bw.saturating_sub(38)) / 2;
-        let ch = (bh.saturating_sub(68)) / 2;
-        for (i, (title, sub, col, pct)) in cards.iter().enumerate() {
-            let cx = bx + 12 + (i % 2) * (cw + 12);
-            let cy = by + 48 + (i / 2) * (ch + 10);
-            self.fill_rect(cx, cy, cw, ch, (24, 34, 48));
-            self.draw_text_bold(cx + 10, cy + 8, title, 12, *col, cw - 20);
-            self.draw_text_aa(cx + 10, cy + 25, sub, 11, (218, 232, 248), cw - 20);
-            // Mini grafico de 16 barras
-            let bar_area_h = ch.saturating_sub(54).max(20);
-            for b in 0..16usize {
-                let h_val = (((*pct + (b * 7) % 24).min(100)) * bar_area_h) / 100;
-                let bh0 = h_val.max(4);
-                let bx0 = cx + 10 + b * ((cw - 24) / 16).max(6);
-                let by0 = cy + ch - 8 - bh0;
-                self.fill_rect(bx0, by0, 6, bh0, *col);
-            }
-        }
     }
 
     // ---- #14 YASMIN SLIDES (POWERPOINT 2007 VISTA) ----

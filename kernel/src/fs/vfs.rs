@@ -61,6 +61,7 @@ pub struct PipeState {
     pub readers: usize,
     pub writers: usize,
     pub nonblocking: [bool; 2],
+    pub rights: VecDeque<(usize, Vec<FileHandle>)>,
 }
 
 const RAMDISK_CLUSTER: u32 = 0xFFFF_FFFE;
@@ -79,6 +80,58 @@ fn ramfs_save(name: &str, data: &[u8]) {
     } else if fs.len() < 64 {
         fs.push((String::from(name), data.to_vec()));
     }
+}
+
+// Keep startup animations short on the software compositor.
+pub fn init_firefox_profile() {
+    let path = "/home/yasmin/firefox/user.js";
+    let mut files = RAMFS.lock();
+    if files.iter().any(|(name, _)| name == path) { return; }
+    let prefs = br#"user_pref("ui.prefersReducedMotion", 1);
+user_pref("browser.shell.checkDefaultBrowser", false);
+user_pref("browser.startup.homepage_override.mstone", "ignore");
+user_pref("trailhead.firstrun.didSeeAboutWelcome", true);
+user_pref("datareporting.policy.dataSubmissionPolicyBypassNotification", true);
+user_pref("toolkit.telemetry.enabled", false);
+user_pref("toolkit.telemetry.unified", false);
+user_pref("layers.acceleration.disabled", true);
+user_pref("gfx.webrender.software", true);
+user_pref("dom.ipc.processCount", 1);
+user_pref("browser.tabs.remote.autostart", false);
+user_pref("security.sandbox.content.level", 0);
+user_pref("media.hardware-video-decoding.enabled", false);
+"#;
+    files.push((String::from(path), prefs.to_vec()));
+}
+
+pub fn rename_overlay(from: &str, to: &str) -> Result<(), i64> {
+    if !is_writable_unix_overlay(from) || !is_writable_unix_overlay(to) { return Err(-18); }
+    if unix_dir(to) { return Err(EISDIR); }
+    let mut files = RAMFS.lock();
+    let index = files.iter().position(|(path, _)| path == from).ok_or(ENOENT)?;
+    if from != to {
+        let (_, data) = files.swap_remove(index);
+        files.retain(|(path, _)| path != to);
+        files.push((String::from(to), data));
+    }
+    Ok(())
+}
+
+pub fn pwrite(file: &FileHandle, offset: usize, bytes: &[u8]) -> Result<usize, i64> {
+    let mut handle = file.lock();
+    let OpenFileKind::Regular { data, writable, dirty, .. } = &mut handle.kind else { return Err(-29); };
+    if !*writable { return Err(EBADF); }
+    if bytes.is_empty() { return Ok(0); }
+    let end = offset.checked_add(bytes.len()).ok_or(-27i64)?;
+    if end > MAX_VFS_FILE_SIZE { return Err(-27); }
+    if end > data.len() {
+        let extra = end - data.len();
+        data.try_reserve(extra).map_err(|_| -12i64)?;
+        data.resize(end, 0);
+    }
+    data[offset..end].copy_from_slice(bytes);
+    *dirty = true;
+    Ok(bytes.len())
 }
 
 pub fn ramfs_list() -> Vec<(String, usize)> {
@@ -106,6 +159,7 @@ pub enum OpenFileKind {
         entries: Vec<DirEntry>,
         pos: usize,
     },
+    SocketPair { rx: Arc<Mutex<PipeState>>, tx: Arc<Mutex<PipeState>> },
     PipeRead(Arc<Mutex<PipeState>>),
     PipeWrite(Arc<Mutex<PipeState>>),
     MemFd {
@@ -114,7 +168,7 @@ pub enum OpenFileKind {
         pos: usize,
         mapped_vaddr: u64,
         mapped_cr3: u64,
-        mapped_len: usize,
+        frames: Arc<Mutex<crate::memory::vmm::SharedFrames>>,
     },
     PosixTcpSocket {
         sock_id: Option<i32>,
@@ -123,6 +177,7 @@ pub enum OpenFileKind {
         wl_client: Option<usize>,
         pending_fds: VecDeque<FileHandle>,
         peer_path: String,
+        bound_path: Option<String>,
     },
     EventFd {
         counter: Arc<Mutex<u64>>,
@@ -188,6 +243,10 @@ impl Drop for OpenFile {
                     *dirty = false;
                 }
             }
+            OpenFileKind::SocketPair { rx, tx } => {
+                rx.lock().readers = 0;
+                tx.lock().writers = 0;
+            }
             OpenFileKind::PipeRead(pipe) => {
                 let mut g = pipe.lock();
                 g.readers = g.readers.saturating_sub(1);
@@ -201,9 +260,12 @@ impl Drop for OpenFile {
                     crate::net::socket::close(sid);
                 }
             }
-            OpenFileKind::UnixSocket { wl_client, .. } => {
+            OpenFileKind::UnixSocket { wl_client, bound_path, .. } => {
                 if let Some(cid) = wl_client.take() {
                     crate::gui::wayland::disconnect_client(cid);
+                }
+                if let Some(bp) = bound_path.take() {
+                    UNIX_LISTENERS.lock().retain(|(p, _)| p != &bp);
                 }
             }
             _ => {}
@@ -243,9 +305,31 @@ pub fn default_stdio_fds() -> [Option<FileHandle>; MAX_FDS] {
     table
 }
 
+pub fn socket_pair() -> (FileHandle, FileHandle) {
+    let stream = || Arc::new(Mutex::new(PipeState {
+        buf: VecDeque::new(), readers: 1, writers: 1, nonblocking: [false; 2], rights: VecDeque::new(),
+    }));
+    let (a, b) = (stream(), stream());
+    let endpoint = |rx,tx| Arc::new(Mutex::new(OpenFile {
+        kind: OpenFileKind::SocketPair { rx, tx }
+    }));
+    (endpoint(a.clone(), b.clone()), endpoint(b, a))
+}
+
+pub fn pair_events(rx: &Mutex<PipeState>, tx: &Mutex<PipeState>, mask: i16) -> i16 {
+    let rx = rx.lock();
+    let tx = tx.lock();
+    let mut ready = 0;
+    if rx.writers == 0 { ready |= 16; }
+    if !rx.buf.is_empty() || rx.writers == 0 { ready |= mask & 1; }
+    if tx.readers != 0 && tx.buf.len() < PIPE_CAPACITY { ready |= mask & 4; }
+    ready
+}
+
 pub fn pipe_flags(handle: &FileHandle, set: Option<bool>) -> i64 {
     let file = handle.lock();
     let (pipe, end) = match &file.kind {
+        OpenFileKind::SocketPair { rx, .. } => (rx, 0),
         OpenFileKind::PipeRead(p) => (p, 0),
         OpenFileKind::PipeWrite(p) => (p, 1),
         _ => return 0,
@@ -262,7 +346,7 @@ pub fn pipe_flags(handle: &FileHandle, set: Option<bool>) -> i64 {
 pub fn create_pipe() -> (FileHandle, FileHandle) {
     let state = Arc::new(Mutex::new(PipeState {
         buf: VecDeque::with_capacity(1024),
-        nonblocking: [false; 2],
+        nonblocking: [false; 2], rights: VecDeque::new(),
         readers: 1,
         writers: 1,
     }));
@@ -281,7 +365,7 @@ pub fn create_memory_input(bytes: &[u8]) -> FileHandle {
     q.extend(bytes.iter().copied());
     let state = Arc::new(Mutex::new(PipeState {
         buf: q,
-        nonblocking: [false; 2],
+        nonblocking: [false; 2], rights: VecDeque::new(),
         readers: 1,
         writers: 0, // EOF imediato apos consumir todos os bytes!
     }));
@@ -298,7 +382,7 @@ pub fn create_memfd() -> FileHandle {
             pos: 0,
             mapped_vaddr: 0,
             mapped_cr3: 0,
-            mapped_len: 0,
+            frames: Arc::new(Mutex::new(Default::default())),
         },
     }))
 }
@@ -315,8 +399,43 @@ pub fn create_unix_socket() -> FileHandle {
             wl_client: None,
             pending_fds: VecDeque::new(),
             peer_path: String::new(),
+            bound_path: None,
         },
     }))
+}
+
+static UNIX_LISTENERS: Mutex<Vec<(String, VecDeque<FileHandle>)>> = Mutex::new(Vec::new());
+
+pub fn unix_bind(path: &str) {
+    let mut g = UNIX_LISTENERS.lock();
+    if let Some((_, q)) = g.iter_mut().find(|(p, _)| p == path) {
+        q.clear();
+    } else if g.len() < 32 {
+        g.push((String::from(path), VecDeque::new()));
+    }
+}
+
+pub fn unix_has_pending(path: &str) -> bool {
+    UNIX_LISTENERS
+        .lock()
+        .iter()
+        .find(|(p, _)| p == path)
+        .is_some_and(|(_, q)| !q.is_empty())
+}
+
+pub fn unix_accept(path: &str) -> Option<FileHandle> {
+    let mut g = UNIX_LISTENERS.lock();
+    g.iter_mut()
+        .find(|(p, _)| p == path)
+        .and_then(|(_, q)| q.pop_front())
+}
+
+pub fn unix_connect(path: &str) -> Option<FileHandle> {
+    let mut g = UNIX_LISTENERS.lock();
+    let (_, q) = g.iter_mut().find(|(p, _)| p == path)?;
+    let (client_h, server_h) = socket_pair();
+    q.push_back(server_h);
+    Some(client_h)
 }
 
 pub fn create_eventfd(init_val: u64) -> FileHandle {
@@ -695,6 +814,36 @@ pub fn open(cwd: &str, raw_path: &str, flags: u32) -> Result<FileHandle, i64> {
             }
         }
     }
+    if trimmed == "/etc/resolv.conf" {
+        let dns = b"nameserver 10.0.2.3\nnameserver 8.8.8.8\n";
+        return Ok(Arc::new(Mutex::new(OpenFile {
+            kind: OpenFileKind::Regular {
+                dir_cluster: 0,
+                filename: String::from("resolv.conf"),
+                data: dns.to_vec(),
+                pos: 0,
+                readable: true,
+                writable: false,
+                append: false,
+                dirty: false,
+            },
+        })));
+    }
+    if trimmed == "/etc/hosts" {
+        let hosts = b"127.0.0.1 localhost yasmin-os\n";
+        return Ok(Arc::new(Mutex::new(OpenFile {
+            kind: OpenFileKind::Regular {
+                dir_cluster: 0,
+                filename: String::from("hosts"),
+                data: hosts.to_vec(),
+                pos: 0,
+                readable: true,
+                writable: false,
+                append: false,
+                dirty: false,
+            },
+        })));
+    }
     let comps = normalize_components(cwd, raw_path);
 
     if let Some(vdev) = check_virtual_dev(&comps) {
@@ -972,7 +1121,7 @@ pub fn poll_read(handle: &FileHandle, dst: &mut [u8]) -> ReadPoll {
             ReadPoll::Ready(avail)
         }
         OpenFileKind::Directory { .. } => ReadPoll::ConsoleOutErr,
-        OpenFileKind::PipeRead(pipe) => {
+        OpenFileKind::PipeRead(pipe) | OpenFileKind::SocketPair { rx: pipe, .. } => {
             if dst.is_empty() {
                 return ReadPoll::Ready(0);
             }
@@ -1088,7 +1237,7 @@ pub fn poll_write(handle: &FileHandle, src: &[u8]) -> WritePoll {
             WritePoll::Ready(write_len)
         }
         OpenFileKind::Directory { .. } => WritePoll::NotWritable,
-        OpenFileKind::PipeWrite(pipe) => {
+        OpenFileKind::PipeWrite(pipe) | OpenFileKind::SocketPair { tx: pipe, .. } => {
             if src.is_empty() {
                 return WritePoll::Ready(0);
             }
@@ -1181,7 +1330,7 @@ pub fn lseek(handle: &FileHandle, offset: i64, whence: i32) -> Result<u64, i64> 
             *pos = next as usize;
             Ok(*pos as u64)
         }
-        OpenFileKind::PipeRead(_) | OpenFileKind::PipeWrite(_) | OpenFileKind::ConsoleIn | OpenFileKind::ConsoleOut => {
+        OpenFileKind::SocketPair { .. } | OpenFileKind::PipeRead(_) | OpenFileKind::PipeWrite(_) | OpenFileKind::ConsoleIn | OpenFileKind::ConsoleOut => {
             Err(ESPIPE)
         }
         _ => Ok(0),

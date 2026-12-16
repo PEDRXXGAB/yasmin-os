@@ -17,7 +17,8 @@ use crate::serial_println;
 use crate::subsystems::windows::WinMessageBox;
 
 /// Slot 0 = Compositor Desktop (Ring 0) | Slots 1..MAX_TASKS = Processos Ring 3 isolados!
-pub const MAX_TASKS: usize = 65;
+// Firefox starts multiple process groups with their own worker pools.
+pub const MAX_TASKS: usize = 193;
 const KSTACK_PAGES: usize = 16; // 64 KB de pilha de kernel por processo Ring 3
 const QUANTUM_TICKS: u8 = 2;    // Fatia preemptiva de 20 ms (100 Hz)
 
@@ -94,6 +95,7 @@ pub struct TaskSlot {
     helper_process: bool,
     pub clear_tid: u64,
     fs_base: u64,
+    gs_base: u64,
     pub tgid: u64,
     fds: Option<DescriptorTable>,
 }
@@ -123,13 +125,14 @@ impl TaskSlot {
             launched_from_shell: false,
             cwd: String::new(),
             cmdline: String::new(),
-            shared_cr3: false, helper_process: false, clear_tid:0, fs_base:0, tgid:0,
+            shared_cr3: false, helper_process: false, clear_tid:0, fs_base:0, gs_base:0, tgid:0,
             fds: None,
         }
     }
 }
 
 pub struct ProcSnapshot {
+    pub tgid: u64,
     pub pid: u64,
     pub name: String,
     pub kind: ProcKind,
@@ -352,7 +355,7 @@ pub fn register_spawned_task(
             launched_from_shell,
             cwd: norm_cwd,
             cmdline: cmdline.to_string(),
-            shared_cr3: false, helper_process: false, clear_tid:0, fs_base:0, tgid:pid,
+            shared_cr3: false, helper_process: false, clear_tid:0, fs_base:0, gs_base:0, tgid:pid,
             fds: Some(Arc::new(Mutex::new(fds))),
         };
 
@@ -430,7 +433,9 @@ fn prepare_switch_locked(sched: &mut Scheduler, next_idx: usize) -> Option<Switc
         } else {
             (*next_ptr).cr3_phys
         };
-        use x86_64::registers::model_specific::FsBase;
+        use x86_64::registers::model_specific::{FsBase, GsBase};
+        (*cur_ptr).gs_base = GsBase::read().as_u64();
+        GsBase::write(x86_64::VirtAddr::new((*next_ptr).gs_base));
         (*cur_ptr).fs_base=FsBase::read().as_u64();
         FsBase::write(x86_64::VirtAddr::new((*next_ptr).fs_base));
         Some(SwitchPlan {
@@ -772,6 +777,7 @@ pub fn list_processes() -> Vec<ProcSnapshot> {
             let t = &sched.tasks[i];
             if t.state != ProcState::Unused {
                 list.push(ProcSnapshot {
+                    tgid: t.tgid,
                     pid: t.pid,
                     name: t.name.clone(),
                     kind: t.kind,
@@ -937,6 +943,7 @@ pub fn spawn_thread_for_current(tid: u64, entry_rip: u64, child_rsp: u64, fs_bas
         t.cmdline=cmdline;
         t.tgid = if vfork { tid } else { tgid };
         t.fs_base=fs_base;
+        t.gs_base=x86_64::registers::model_specific::GsBase::read().as_u64();
         t.clear_tid=clear_tid;
         t.kstack_phys = kstack_phys;
         t.kstack_top = kstack_top;
@@ -972,4 +979,37 @@ pub fn wait_for_exec_or_exit(pid: u64) {
         if !pending { return; }
         yield_current();
     }
+}
+
+pub fn fork_current(pid: u64, regs: &syscall::SyscallRegs, child_tid: u64, clear_tid: u64) -> Result<u64, i64> {
+    unsafe extern "C" { fn yasmin_fork_return(); }
+    interrupts::without_interrupts(|| {
+        let (child, pages) = vmm::fork_address_space().ok_or(-12i64)?;
+        let fs = x86_64::registers::model_specific::FsBase::read().as_u64();
+        if spawn_thread_for_current(pid, regs.rcx, regs.user_rsp, fs, clear_tid, true).is_err() {
+            vmm::destroy_user_cr3(child);
+            return Err(-11);
+        }
+        let mut sched = SCHED.lock();
+        let task = sched.tasks.iter_mut().find(|t| t.pid == pid).unwrap();
+        task.cr3_phys = child;
+        task.shared_cr3 = false;
+        task.pages_mapped = pages;
+        let frame = task.kstack_top - core::mem::size_of::<syscall::SyscallRegs>() as u64;
+        task.saved_krsp = frame - 56;
+        unsafe {
+            core::ptr::copy_nonoverlapping(regs, frame as *mut syscall::SyscallRegs, 1);
+            let sp = task.saved_krsp as *mut u64;
+            core::ptr::write_bytes(sp, 0, 6);
+            sp.add(6).write(yasmin_fork_return as *const () as u64);
+            core::arch::asm!("fxsave64 [{}]", in(reg) task.fx_area.0.as_mut_ptr(), options(nostack));
+            if child_tid != 0 {
+                let parent = vmm::current_cr3();
+                vmm::switch_cr3(child);
+                let _ = crate::memory::uaccess::write_i32(child_tid, pid as i32);
+                vmm::switch_cr3(parent);
+            }
+        }
+        Ok(pid)
+    })
 }

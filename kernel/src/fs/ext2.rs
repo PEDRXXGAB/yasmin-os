@@ -22,9 +22,12 @@ struct Ext2Fs {
 }
 
 static EXT2: Mutex<Option<Ext2Fs>> = Mutex::new(None);
-// Cache de blocos EXT2 (64 x 4KB = 256 KB): acelera 10x leitura de inodes, tabelas indiretas e .so (GTK3/libxul.so)!
+// Cache de blocos EXT2 (512 x 4KB = 2 MB) + cache de inodes (128): acelera leitura de libs grandes (libxul.so / GTK3)!
 static EXT2_BLOCK_CACHE: Mutex<Vec<(u32, Vec<u8>)>> = Mutex::new(Vec::new());
-const MAX_CACHED_BLOCKS: usize = 64;
+static EXT2_BLOCK_CURSOR: Mutex<usize> = Mutex::new(0);
+static EXT2_INODE_CACHE: Mutex<Vec<Ext2Inode>> = Mutex::new(Vec::new());
+const MAX_CACHED_BLOCKS: usize = 512;
+const MAX_CACHED_INODES: usize = 128;
 
 fn rd_u16(b: &[u8], off: usize) -> u16 {
     u16::from_le_bytes([b[off], b[off + 1]])
@@ -53,15 +56,25 @@ impl Ext2Fs {
             return false;
         }
         let mut cache = EXT2_BLOCK_CACHE.lock();
-        if cache.len() >= MAX_CACHED_BLOCKS {
-            cache.remove(0);
+        if cache.len() < MAX_CACHED_BLOCKS {
+            cache.push((block_num, out[..self.block_size].to_vec()));
+        } else {
+            let mut cur = EXT2_BLOCK_CURSOR.lock();
+            let slot = *cur % MAX_CACHED_BLOCKS;
+            *cur = slot + 1;
+            cache[slot] = (block_num, out[..self.block_size].to_vec());
         }
-        cache.push((block_num, out[..self.block_size].to_vec()));
         true
     }
 
     fn read_inode(&self, ino: u32) -> Option<Ext2Inode> {
         if ino == 0 { return None; }
+        {
+            let ic = EXT2_INODE_CACHE.lock();
+            if let Some(found) = ic.iter().find(|i| i.ino == ino) {
+                return Some(found.clone());
+            }
+        }
         let group = (ino - 1) / self.inodes_per_group;
         let index = ((ino - 1) % self.inodes_per_group) as usize;
 
@@ -89,13 +102,19 @@ impl Ext2Fs {
         }
         let mut raw_blocks = [0u8; 60];
         raw_blocks.copy_from_slice(&raw[40..100]);
-        Some(Ext2Inode {
+        let inode = Ext2Inode {
             ino,
             mode,
             size: size_lo,
             i_block,
             raw_blocks,
-        })
+        };
+        let mut ic = EXT2_INODE_CACHE.lock();
+        if ic.len() >= MAX_CACHED_INODES {
+            ic.swap_remove(0);
+        }
+        ic.push(inode.clone());
+        Some(inode)
     }
 
     fn get_block_num(&self, inode: &Ext2Inode, blk_idx: usize) -> u32 {
@@ -130,12 +149,28 @@ impl Ext2Fs {
         let want = dst.len().min(fsize - offset);
         let mut done = 0usize;
         let mut blk = vec![0u8; self.block_size];
+        let sectors_per_block = (self.block_size / 512) as u64;
         while done < want {
             let cur = offset + done;
             let bidx = cur / self.block_size;
             let boff = cur % self.block_size;
-            let take = (want - done).min(self.block_size - boff);
             let bnum = self.get_block_num(inode, bidx);
+            if boff == 0 && bnum != 0 && (want - done) >= self.block_size * 2 {
+                let max_run = ((want - done) / self.block_size).min(16);
+                let mut run = 1usize;
+                while run < max_run && self.get_block_num(inode, bidx + run) == bnum + run as u32 {
+                    run += 1;
+                }
+                if run >= 2 {
+                    let bytes = run * self.block_size;
+                    let lba = self.part_lba + (bnum as u64) * sectors_per_block;
+                    if drivers::read_sectors(lba, (run as u64 * sectors_per_block) as u16, &mut dst[done..done + bytes]).is_ok() {
+                        done += bytes;
+                        continue;
+                    }
+                }
+            }
+            let take = (want - done).min(self.block_size - boff);
             if bnum == 0 {
                 dst[done..done + take].fill(0);
             } else if self.read_block(bnum, &mut blk) {
@@ -257,6 +292,7 @@ impl Ext2Fs {
     }
 }
 
+#[derive(Clone)]
 struct Ext2Inode {
     ino: u32,
     mode: u16,

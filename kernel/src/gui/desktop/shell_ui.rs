@@ -38,7 +38,8 @@ impl Desktop {
                 2 => qoi::blit_rgba(self.back_buf, self.width, self.height, &self.theme.browser, ix, iy),
                 3 => qoi::blit_rgba(self.back_buf, self.width, self.height, &self.theme.winapp, ix, iy),
                 4 => qoi::blit_rgba(self.back_buf, self.width, self.height, &self.theme.console, ix, iy),
-                _ => qoi::blit_rgba(self.back_buf, self.width, self.height, &self.theme.recycle, ix, iy),
+                5 => qoi::blit_rgba(self.back_buf, self.width, self.height, &self.theme.recycle, ix, iy),
+                _ => qoi::blit_rgba(self.back_buf, self.width, self.height, &self.theme.firefox, ix, iy),
             }
             let tw = self.font.measure_width(label, 11);
             let tx = r.x + r.w.saturating_sub(tw) / 2;
@@ -47,8 +48,9 @@ impl Desktop {
         // Atalhos personalizados adicionados pelo usuario na Area de Trabalho
         let customs = self.aero.custom_icons.clone();
         for (ci, (label, _, cx, cy)) in customs.iter().enumerate() {
-            let is_sel = (self.aero.selected_icons & (1u32 << (6 + ci))) != 0;
-            if self.hover_icon == Some(6 + ci) || is_sel {
+            let base_idx = DESKTOP_ICONS.len();
+            let is_sel = (self.aero.selected_icons & (1u32 << (base_idx + ci))) != 0;
+            if self.hover_icon == Some(base_idx + ci) || is_sel {
                 gfx::draw_vista_selection_pill(self.back_buf, self.width, self.height, *cx, *cy, 92, 78, is_sel);
             }
             qoi::blit_rgba(self.back_buf, self.width, self.height, &self.theme.logo_orb, (*cx + 25) as i32, (*cy + 6) as i32);

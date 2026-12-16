@@ -5,6 +5,13 @@ echo "=== [1/4] Compilando Yasmin OS v1.1 (VFS + Pipes + GPT) + Utilitarios Ring
 python3 -B scripts/build_theme.py
 cargo build --release
 
+VM_ISO=yasmin-os.iso
+if [[ "${YASMIN_FIREFOX:-0}" == 1 ]]; then
+    VM_ISO=yasmin-firefox.iso
+fi
+
+# The dedicated disk already contains the desktop utilities.
+if [[ "$VM_ISO" == yasmin-os.iso || ( ! -f disk_firefox.img && ! -f disk_c.img ) ]]; then
 CFLAGS_ELF="-O2 -ffreestanding -fno-builtin -mno-sse -mno-sse2 -static -nostdlib -no-pie -fno-pie -Wl,--build-id=none -Wl,-z,max-page-size=0x1000"
 gcc $CFLAGS_ELF apps_linux/ola.c     -o apps_linux/ola.elf
 gcc $CFLAGS_ELF apps_linux/calc.c    -o apps_linux/calc.elf
@@ -73,7 +80,9 @@ x86_64-w64-mingw32-gcc -O2 -ffreestanding -fno-builtin -nostdlib -e WinMainCRTSt
 x86_64-w64-mingw32-gcc -O2 -ffreestanding -fno-builtin -nostdlib -e WinMainCRTStartup -Wl,--subsystem,windows apps_windows/regdemo.c  -ladvapi32 -luser32 -lkernel32 -o apps_windows/regdemo.exe
 x86_64-w64-mingw32-gcc -O2 -ffreestanding -fno-builtin -nostdlib -e WinMainCRTStartup -Wl,--subsystem,windows apps_windows/winpaint.c -luser32 -lgdi32 -lkernel32 -o apps_windows/winpaint.exe
 
-echo "=== [2/4] Montando imagem bootavel yasmin-os.iso (UEFI + Legacy) ==="
+fi
+
+echo "=== [2/4] Montando imagem bootavel $VM_ISO (UEFI + Legacy) ==="
 rm -rf iso_root
 mkdir -p iso_root/boot/limine iso_root/EFI/BOOT
 
@@ -87,9 +96,9 @@ xorriso -as mkisofs \
     -no-emul-boot -boot-load-size 4 -boot-info-table \
     --efi-boot boot/limine/limine-uefi-cd.bin \
     -efi-boot-part --efi-boot-image --protective-msdos-label \
-    iso_root -o yasmin-os.iso
+    iso_root -o "$VM_ISO"
 
-./limine/limine bios-install yasmin-os.iso
+./limine/limine bios-install "$VM_ISO"
 
 if [[ "${YASMIN_FIREFOX:-0}" == 1 && ( -f disk_firefox.img || -f disk_c.img ) ]]; then
     echo "=== [3/4] Usando o disco dedicado do Firefox ESR ==="
@@ -296,11 +305,11 @@ VM_RAM=512M
 if [[ "${YASMIN_FIREFOX:-0}" == 1 ]]; then
     [[ -f disk_firefox.img ]] || ./scripts/prepare_firefox_disk.sh
     VM_DISK=disk_firefox.img
-    VM_RAM=2G
+    VM_RAM=4G
 fi
 
 if [ "${YASMIN_BUILD_ONLY:-0}" = "1" ]; then
-    echo "=== [OK] Build Yasmin OS v1.1 concluido (yasmin-os.iso + $VM_DISK GPT prontos)! ==="
+    echo "=== [OK] Build Yasmin OS v1.1 concluido ($VM_ISO + $VM_DISK GPT prontos)! ==="
     exit 0
 fi
 
@@ -310,10 +319,10 @@ SATA_ARGS="-drive id=disk_c,file=$VM_DISK,if=none,format=raw -device ide-hd,driv
 NET_ARGS="-netdev user,id=net0,hostfwd=tcp::8080-:80,hostfwd=tcp::2121-:21,hostfwd=tcp::2100-:2100,hostfwd=tcp::2323-:2323,hostfwd=tcp::9000-:9000 -device e1000e,netdev=net0 -device AC97 -device qemu-xhci -device usb-tablet"
 if [ -f "/usr/share/OVMF/OVMF_CODE_4M.fd" ] && [ -f "/usr/share/OVMF/OVMF_VARS_4M.fd" ]; then
     [ -f target/OVMF_VARS_4M.fd ] || cp /usr/share/OVMF/OVMF_VARS_4M.fd target/OVMF_VARS_4M.fd
-    python3 scripts/wifi_bridge.py qemu-system-x86_64 -M q35 -cpu max -smp 4 -m "$VM_RAM" -boot order=d -rtc base=localtime \
+    python3 scripts/wifi_bridge.py qemu-system-x86_64 -M q35 -cpu max -smp 4 -m "$VM_RAM" -boot order=d -rtc base=utc \
         -drive if=pflash,unit=0,format=raw,readonly=on,file=/usr/share/OVMF/OVMF_CODE_4M.fd \
         -drive if=pflash,unit=1,format=raw,file=target/OVMF_VARS_4M.fd \
-        -cdrom yasmin-os.iso $SATA_ARGS $NET_ARGS -serial stdio -no-reboot -no-shutdown
+        -cdrom "$VM_ISO" $SATA_ARGS $NET_ARGS -serial stdio -no-reboot -no-shutdown
 else
-    python3 scripts/wifi_bridge.py qemu-system-x86_64 -M q35 -cpu max -smp 4 -m "$VM_RAM" -boot order=d -rtc base=localtime -cdrom yasmin-os.iso $SATA_ARGS $NET_ARGS -serial stdio -no-reboot -no-shutdown
+    python3 scripts/wifi_bridge.py qemu-system-x86_64 -M q35 -cpu max -smp 4 -m "$VM_RAM" -boot order=d -rtc base=utc -cdrom "$VM_ISO" $SATA_ARGS $NET_ARGS -serial stdio -no-reboot -no-shutdown
 fi

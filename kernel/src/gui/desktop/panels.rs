@@ -437,7 +437,7 @@ impl Desktop {
             ("Yasmin News (RSS Ao Vivo)", "@NEWS"),
             ("Nota Rapida (Sticky Notes)", "@STICKY"),
             ("Backup e Restauracao", "@RESTORE"),
-            ("Monitor de Recursos (4x)", "@RESMON"),
+            ("Monitor de Recursos", "@RESMON"),
             ("Yasmin Slides (PowerPoint)", "@SLIDES"),
             ("Agendador de Tarefas", "@SCHED"),
             ("Yasmin Reader (PDF)", "@PDF"),
@@ -513,6 +513,18 @@ impl Desktop {
         }
     }
 
+    pub(super) fn launch_internet(&mut self, sh: &Shell) -> ClickAction {
+        if crate::fs::ext2::is_mounted() && crate::fs::ext2::stat_path("/opt/firefox/firefox-bin").is_some() {
+            match crate::subsystems::linux::spawn_firefox(false) {
+                Ok(_) => self.show_toast("Mozilla Firefox", "Iniciando Firefox ESR via Wayland..."),
+                Err(e) => self.show_toast("Mozilla Firefox", e),
+            }
+            self.redraw_all(sh);
+            return ClickAction::None;
+        }
+        self.try_launch_system_app("BROWSER.ELF").unwrap_or(ClickAction::None)
+    }
+
     pub(super) fn launch_search_target(&mut self, target: &str, sh: &Shell) -> ClickAction {
         if target.starts_with("C:/") {
             if let Ok((dir, name)) = fat32::file_location(target) {
@@ -532,6 +544,7 @@ impl Desktop {
             return ClickAction::None;
         }
         match target {
+            "@INTERNET" => self.launch_internet(sh),
             "@FIREFOX" => {
                 match crate::subsystems::linux::spawn_firefox(false){
                     Ok(_)=>self.show_toast("Firefox ESR","Iniciando pelo Wayland…"),

@@ -2,6 +2,25 @@
 
 > **Sistema operacional AMD64 independente escrito do zero em Rust — sem kernel Linux, sem Windows NT e sem Unix — edição "Churros" com `SYS_execve (59)` real substituindo a imagem ELF64 no mesmo PID, `SYS_futex (202)` com fila de espera `FUTEX_WAIT`/`FUTEX_WAKE`, `SYS_wait4 (61)` real, cache de blocos EXT2 (64×4 KB) para acelerar leitura de `.so` grandes, overlay RAMFS gravável em `/tmp`, `/home`, `/run` e `/rootfs/.*`, e compositor Wayland evoluído com `xdg_popup`, `xdg_positioner`, `wl_data_device` e `wl_pointer::set_cursor`!**
 
+## Instalação e primeiro início
+
+O assistente abre quando a unidade do sistema ainda não tem uma conta configurada. Para reabri-lo no desktop, pressione **Win+R** e digite `oobe`.
+
+- **Experimentar** abre uma sessão temporária. **Configurar este sistema** grava a conta e as preferências na unidade C:. **Instalar** grava o sistema e o carregador UEFI nas partições selecionadas.
+- A instalação usa duas partições GPT/FAT32 já preparadas no disco detectado, uma para o sistema e uma EFI dedicada. O assistente mostra os volumes antes de gravar e mantém a tabela de partições. O Firefox ESR e outros aplicativos de disco precisam estar presentes nos respectivos volumes para iniciar.
+- O idioma muda o assistente e a preferência de idioma dos programas Linux. O relógio usa o fuso UTC fixo escolhido. Em máquina física, o relógio de hardware deve estar em UTC.
+- Em **Aplicativos**, marque as janelas que devem abrir após entrar na conta. O campo **Outros** aceita até oito executáveis `.ELF` ou `.EXE` de `C:/LINUX` ou `C:/WINDOWS`, separados por vírgulas.
+
+## Firefox ESR no desktop Aero (experimental)
+
+Na raiz do projeto, use `YASMIN_FIREFOX=1 ./scripts/run.sh`. No Yasmin OS, pressione **Win+R** e digite `firefox`, ou pesquise **Mozilla Firefox ESR** no Iniciar. A primeira abertura no QEMU sem aceleração pode levar alguns minutos.
+
+O modo Firefox usa 4 GB de RAM e o disco dedicado `disk_firefox.img`. A primeira preparação copia as partições EFI e FAT32 do disco padrão e inclui o Firefox ESR Linux x86-64 em português na partição EXT2 de 512 MB. Para atualizar essa partição com a VM desligada, execute `./scripts/build_firefox_rootfs.sh` e depois `./scripts/prepare_firefox_disk.sh`. O empacotador precisa das bibliotecas GTK3, Wayland e da base `shared-mime-info` no Ubuntu.
+
+O binário oficial em `/opt/firefox/firefox-bin` roda em Ring 3 pela camada de compatibilidade Linux do kernel do Yasmin OS. O perfil em `/home/yasmin/firefox` fica em memória e é descartado ao reiniciar. A janela inicial já foi exibida no compositor Wayland. Processos de conteúdo e rede ainda podem falhar. Use apenas para testes.
+
+O teste `apps_linux/firefox_ipc_test.c` verifica comunicação bidirecional, compartilhamento de memória após `fork()` e envio de descritores. Também confere escrita por posição, sincronização e renomeação de arquivos do perfil. Compile com `gcc -static -no-pie apps_linux/firefox_ipc_test.c -o target/ffcheck.elf` e execute o ELF dentro do Yasmin OS. O código de saída zero indica sucesso.
+
 ## Destaques da Edição "Churros" (`SYS_execve` Real + Futex + Cache EXT2 + Overlay Gravável + Wayland `xdg_popup`)
 
 - **`SYS_execve (59)` Real no Mesmo PID:** Substitui o espaço de endereçamento (`CR3`), pilha (`argc`/`argv`/`envp`/`auxv`) e `RIP`/`RSP` de retorno via `sysretq` preservando PID e descritores abertos — validado com `CHURROS.ELF` executando `execve("/YASMIN/LINUXRL.ELF")`!

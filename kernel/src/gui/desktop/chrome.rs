@@ -13,6 +13,49 @@ impl Desktop {
         }
     }
 
+    pub(super) fn window_title(&self, id: WindowId, sh: &Shell) -> String {
+        match id {
+            WindowId::Explorer => self.explorer_title(),
+            WindowId::SysMonitor => String::from("Central de Boas-Vindas"),
+            WindowId::Notepad => format!("{} - Bloco de Notas", self.notepad.filename),
+            WindowId::Console => format!("Terminal [{} / {}] - {}",self.terminal_tab+1,self.terminal_tabs.len()+1,sh.cwd_path),
+            WindowId::Personalize => String::from("Personalizar Aparência e Wallpaper"),
+            WindowId::PhotoViewer => format!("{} - Galeria de Fotos", self.photo_name),
+            WindowId::ControlPanel => String::from("Painel de Controle"),
+            WindowId::Updater => String::from("Yasmin Update (GitHub)"),
+            WindowId::Store => String::from("Yasmin Store"),
+            WindowId::Osk => String::from("Teclado Virtual (OSK)"),
+            WindowId::TaskManager => String::from("Gerenciador de Tarefas do Yasmin OS"),
+            WindowId::MediaPlayer => String::from("Yasmin Media Player 11"),
+            WindowId::CalcSheet => String::from("Yasmin Calc - Planilha Eletrônica (.CSV)"),
+            WindowId::DiskManager => String::from("Gerenciador de Discos e Partições GPT"),
+            WindowId::WordPad => String::from("Yasmin WordPad - Editor Rich Text"),
+            WindowId::Assistant => String::from("Yasmin Assistant (AI Local)"),
+            WindowId::Firewall => String::from("Yasmin Firewall & Monitor de Rede"),
+            WindowId::CodeEditor => format!("Yasmin Code IDE - {}", self.code_filename),
+            WindowId::ClockApp => String::from("Relógio, Cronômetro & Alarme Aero"),
+            WindowId::WeiBench => String::from("Índice de Experiência do Yasmin OS (Vista WEI)"),
+            WindowId::RegEdit => String::from("Yasmin RegEdit - Editor do Registro Win32"),
+            WindowId::MailApp => String::from("Yasmin Mail - Caixa de Entrada"),
+            WindowId::VaultApp => String::from("Yasmin Vault - Cofre Criptografado SHA-256"),
+            WindowId::HexView => String::from("HexView - Inspetor ELF64 / PE32+"),
+            WindowId::DevMgr => String::from("Gerenciador de Dispositivos (Vista)"),
+            WindowId::CalendarApp => String::from("Windows Calendar - Agenda Mensal"),
+            WindowId::DefragApp => String::from("Desfragmentador e Saúde de Disco C:\\"),
+            WindowId::NewsApp => String::from("Yasmin News - Manchetes RSS"),
+            WindowId::StickyNote => String::from("Nota Rápida (Sticky Note)"),
+            WindowId::RestoreApp => String::from("Backup e Restauração do Sistema"),
+            WindowId::ResMon => String::from("Monitor de Recursos"),
+            WindowId::SlidesApp => String::from("Yasmin Slides 2007"),
+            WindowId::SchedulerApp => String::from("Agendador de Tarefas"),
+            WindowId::PdfReader => String::from("Yasmin Reader (PDF)"),
+            WindowId::Magnifier => String::from("Lupa Vista (200%)"),
+            WindowId::RunDialog => String::from("Executar... (Win+R)"),
+            WindowId::UsersApp => String::from("Contas de Usuário do Yasmin OS"),
+            WindowId::App(slot) => crate::gui::app_host::slot_title_and_kind(slot).0,
+        }
+    }
+
     pub(super) fn draw_window(&mut self, id: WindowId, sh: &Shell) {
         if self.minimized[id.index()] && self.flip3d.is_none() { return; }
         let mut r = self.rects[id.index()];
@@ -70,46 +113,7 @@ impl Desktop {
             }
         }
 
-        let title_str = match id {
-            WindowId::Explorer => self.explorer_title(),
-            WindowId::SysMonitor => String::from("Central de Boas-Vindas"),
-            WindowId::Notepad => format!("{} - Bloco de Notas", self.notepad.filename),
-            WindowId::Console => format!("Terminal [{} / {}] - {}",self.terminal_tab+1,self.terminal_tabs.len()+1,sh.cwd_path),
-            WindowId::Personalize => String::from("Personalizar Aparência e Wallpaper"),
-            WindowId::PhotoViewer => format!("{} - Galeria de Fotos", self.photo_name),
-            WindowId::ControlPanel => String::from("Painel de Controle"),
-            WindowId::Updater => String::from("Yasmin Update (GitHub)"),
-            WindowId::Store => String::from("Yasmin Store"),
-            WindowId::Osk => String::from("Teclado Virtual (OSK)"),
-            WindowId::TaskManager => String::from("Gerenciador de Tarefas do Yasmin OS"),
-            WindowId::MediaPlayer => String::from("Yasmin Media Player 11"),
-            WindowId::CalcSheet => String::from("Yasmin Calc - Planilha Eletrônica (.CSV)"),
-            WindowId::DiskManager => String::from("Gerenciador de Discos e Partições GPT"),
-            WindowId::WordPad => String::from("Yasmin WordPad - Editor Rich Text"),
-            WindowId::Assistant => String::from("Yasmin Assistant (AI Local)"),
-            WindowId::Firewall => String::from("Yasmin Firewall & Monitor de Rede"),
-            WindowId::CodeEditor => format!("Yasmin Code IDE - {}", self.code_filename),
-            WindowId::ClockApp => String::from("Relógio, Cronômetro & Alarme Aero"),
-            WindowId::WeiBench => String::from("Índice de Experiência do Yasmin OS (Vista WEI)"),
-            WindowId::RegEdit => String::from("Yasmin RegEdit - Editor do Registro Win32"),
-            WindowId::MailApp => String::from("Yasmin Mail - Caixa de Entrada"),
-            WindowId::VaultApp => String::from("Yasmin Vault - Cofre Criptografado SHA-256"),
-            WindowId::HexView => String::from("HexView - Inspetor ELF64 / PE32+"),
-            WindowId::DevMgr => String::from("Gerenciador de Dispositivos (Vista)"),
-            WindowId::CalendarApp => String::from("Windows Calendar - Agenda Mensal"),
-            WindowId::DefragApp => String::from("Desfragmentador e Saúde de Disco C:\\"),
-            WindowId::NewsApp => String::from("Yasmin News - Manchetes RSS"),
-            WindowId::StickyNote => String::from("Nota Rápida (Sticky Note)"),
-            WindowId::RestoreApp => String::from("Backup e Restauração do Sistema"),
-            WindowId::ResMon => String::from("Monitor de Recursos (Tempo Real)"),
-            WindowId::SlidesApp => String::from("Yasmin Slides 2007"),
-            WindowId::SchedulerApp => String::from("Agendador de Tarefas"),
-            WindowId::PdfReader => String::from("Yasmin Reader (PDF)"),
-            WindowId::Magnifier => String::from("Lupa Vista (200%)"),
-            WindowId::RunDialog => String::from("Executar... (Win+R)"),
-            WindowId::UsersApp => String::from("Contas de Usuário do Yasmin OS"),
-            WindowId::App(slot) => crate::gui::app_host::slot_title_and_kind(slot).0,
-        };
+        let title_str = self.window_title(id,sh);
         let tabs=matches!(id,WindowId::Explorer|WindowId::Console);
         self.draw_text_aero_title(r.x + 34, r.y + 7, &title_str, 13, r.w.saturating_sub(if tabs{280}else{148}));
         if tabs{
@@ -171,7 +175,7 @@ impl Desktop {
             WindowId::Updater => self.draw_updater_content(bx, bby, bw, bbh),
             WindowId::Store => self.draw_store_content(bx, bby, bw, bbh),
             WindowId::Osk => self.draw_osk_content(bx, bby, bw, bbh),
-            WindowId::TaskManager => self.draw_taskmgr_content(bx, bby, bw, bbh),
+            WindowId::TaskManager => self.draw_taskmgr_content(bx, bby, bw, bbh, sh),
             WindowId::MediaPlayer => self.draw_media_player_content(bx, bby, bw, bbh),
             WindowId::CalcSheet => self.draw_calc_content(bx, bby, bw, bbh),
             WindowId::DiskManager => self.draw_disk_manager_content(bx, bby, bw, bbh),

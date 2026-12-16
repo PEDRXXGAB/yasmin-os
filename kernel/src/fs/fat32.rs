@@ -190,7 +190,20 @@ impl Fat32Volume {
     }
 
     pub fn write_lfn_file(&self, dir_cluster: u32, lfn_name: &str, data: &[u8]) -> Result<(), &'static str> {
-        let (raw_83, _) = format_83_name(lfn_name, false)?;
+        let (raw_83, display) = format_83_name(lfn_name, false)?;
+        if let Some((loc, entry)) = self.find_slot(dir_cluster, &raw_83)? {
+            if loc.offset < 32 || entry[11] & 0x10 != 0 {
+                return Err("Conflito com nome longo na partição EFI");
+            }
+            let mut buf = vec![0; self.cluster_bytes()];
+            self.read_cluster(loc.cluster, &mut buf)?;
+            let expected = Self::make_lfn_entry(lfn_name, Self::lfn_checksum(&raw_83));
+            if buf[loc.offset-32..loc.offset] != expected {
+                return Err("Conflito com nome longo na partição EFI");
+            }
+            self.write_file_in_dir(dir_cluster, &display, data, false)?;
+            return Ok(());
+        }
         let first_clus = self.alloc_chain_with_data(data)?;
         let cb = self.cluster_bytes();
         let mut buf = vec![0u8; cb];
@@ -241,10 +254,12 @@ impl Fat32Volume {
     }
 
     fn read_cluster(&self, c: u32, buf: &mut [u8]) -> Result<(), &'static str> {
+        if !(2..=self.max_cluster()).contains(&c) { return Err("Cluster FAT32 inválido"); }
         drivers::read_sectors(self.cluster_to_lba(c), self.sectors_per_cluster as u16, buf)
     }
 
     fn write_cluster(&self, c: u32, buf: &[u8]) -> Result<(), &'static str> {
+        if !(2..=self.max_cluster()).contains(&c) { return Err("Cluster FAT32 inválido"); }
         drivers::write_sectors(self.cluster_to_lba(c), self.sectors_per_cluster as u16, buf)
     }
 
@@ -256,7 +271,7 @@ impl Fat32Volume {
         let mut sec = [0u8; 512];
         drivers::read_sectors(fat_sector, 1, &mut sec).ok()?;
         let val = rd_u32(&sec, ent_offset) & 0x0FFF_FFFF;
-        if val >= 0x0FFF_FFF8 || val < 2 { None } else { Some(val) }
+        (val != cluster && (2..=self.max_cluster()).contains(&val) && val < 0x0FFF_FFF0).then_some(val)
     }
 
     fn write_fat_entry(&self, cluster: u32, value: u32) -> Result<(), &'static str> {
@@ -278,13 +293,13 @@ impl Fat32Volume {
 
     fn max_cluster(&self) -> u32 {
         let data_sectors = self.total_sectors.saturating_sub(self.data_start_lba - self.part_lba);
-        ((data_sectors / self.sectors_per_cluster as u64) + 1).min(self.fat_size_32 * 128) as u32
+        ((data_sectors / self.sectors_per_cluster as u64) + 1).min(self.fat_size_32.saturating_mul(128).saturating_sub(1)) as u32
     }
 
     fn alloc_cluster(&self, hint: u32) -> Result<u32, &'static str> {
         let max_clus = self.max_cluster();
         let start_sec = ((hint.max(2) as u64) * 4) / 512;
-        let total_secs = (max_clus as u64 * 4).div_ceil(512);
+        let total_secs = (u64::from(max_clus) + 1).div_ceil(128);
         let mut sec = [0u8; 512];
 
         // Varre a partir do hint e depois da posicao 0 ate o hint (busca circular)
@@ -378,7 +393,7 @@ impl Fat32Volume {
     fn alloc_cluster_no_flush(&self, hint: u32, sec_buf: &mut [u8; 512], cached_sec: &mut u64) -> Result<u32, &'static str> {
         let max_clus = self.max_cluster();
         let start_sec = ((hint.max(2) as u64) * 4) / 512;
-        let total_secs = (max_clus as u64 * 4).div_ceil(512);
+        let total_secs = (u64::from(max_clus) + 1).div_ceil(128);
 
         for pass in 0..2 {
             let (from, to) = if pass == 0 { (start_sec, total_secs) } else { (0, start_sec) };
@@ -442,16 +457,35 @@ impl Fat32Volume {
             }
         }
 
-        // 2. Grava os dados nos clusters
-        let mut cbuf = vec![0u8; cb];
-        for (i, &c) in clusters.iter().enumerate() {
-            cbuf.fill(0);
-            let start = i * cb;
-            if start < data.len() {
-                let end = (start + cb).min(data.len());
-                cbuf[..(end - start)].copy_from_slice(&data[start..end]);
+        // Send contiguous clusters in one request to avoid flushing on every sector.
+        let mut first = 0;
+        let mut tail = Vec::new();
+        while first < clusters.len() {
+            let mut end = first + 1;
+            while end < clusters.len()
+                && end - first < 128
+                && clusters[end] == clusters[end - 1] + 1
+            {
+                end += 1;
             }
-            self.write_cluster(c, &cbuf)?;
+            let offset = first * cb;
+            let len = (end - first) * cb;
+            let source = data.get(offset..(offset + len).min(data.len())).unwrap_or(&[]);
+            let bytes = if source.len() == len {
+                source
+            } else {
+                tail.resize(len, 0);
+                tail.fill(0);
+                tail[..source.len()].copy_from_slice(source);
+                &tail
+            };
+            if let Err(err) = drivers::write_sectors(
+                self.cluster_to_lba(clusters[first]), (len / 512) as u16, bytes,
+            ) {
+                self.free_chain(clusters[0]);
+                return Err(err);
+            }
+            first = end;
         }
         Ok(clusters[0])
     }
@@ -632,10 +666,33 @@ impl Fat32Volume {
 static VOLUME_C: Mutex<Option<Fat32Volume>> = Mutex::new(None);
 
 pub fn init_drive_c() -> Option<(String, u32)> {
-    let vol = Fat32Volume::mount()?;
+    let vol = match super::installer::boot_target() {
+        Some(lba) => partition::scan_disk().iter().find(|p| p.first_lba == lba && p.is_fat32 && !super::installer::is_esp(p))
+            .and_then(mount_partition)?,
+        None => Fat32Volume::mount()?,
+    };
     let info = (vol.label.clone(), vol.root_cluster);
     *VOLUME_C.lock() = Some(vol);
     Some(info)
+}
+
+pub fn mounted_lba() -> Option<u64> {
+    VOLUME_C.lock().as_ref().map(|v| v.part_lba)
+}
+
+/// Check that the volume described by the BPB fits inside the partition.
+pub fn mount_partition(p: &partition::Partition) -> Option<Fat32Volume> {
+    let vol = Fat32Volume::mount_at_lba(p.first_lba)?;
+    let metadata = vol.data_start_lba.checked_sub(p.first_lba)?;
+    let data_sectors = vol.total_sectors.checked_sub(metadata)?;
+    let clusters = data_sectors / u64::from(vol.sectors_per_cluster);
+    let end = p.first_lba.checked_add(vol.total_sectors.checked_sub(1)?)?;
+    if end > p.last_lba || vol.fat_start_lba <= p.first_lba || vol.num_fats == 0
+        || vol.fat_size_32 * 128 < clusters + 2 || u64::from(vol.root_cluster) >= clusters + 2
+    {
+        return None;
+    }
+    Some(vol)
 }
 
 pub fn volume_label() -> Option<String> {
@@ -686,6 +743,10 @@ pub fn remove(parent_cluster: u32, name: &str, is_dir: bool) -> Result<(), &'sta
 
 pub fn write_files_to_partition(part_lba: u64, files: &[(&[&str], &str, &[u8])]) -> Result<(), &'static str> {
     let vol = Fat32Volume::mount_at_lba(part_lba).ok_or("PARTICAO EFI NAO E FAT32")?;
+    write_volume_files(&vol, files)
+}
+
+pub(super) fn write_volume_files(vol: &Fat32Volume, files: &[(&[&str], &str, &[u8])]) -> Result<(), &'static str> {
     for &(dirs, name, data) in files {
         let dir_c = vol.ensure_dir_path(dirs)?;
         if let Some((_, ext)) = name.rsplit_once('.') {

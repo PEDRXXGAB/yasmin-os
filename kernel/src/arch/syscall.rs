@@ -68,6 +68,12 @@ yasmin_syscall_entry:
     call rust_syscall_handler
 
     add rsp, 8
+    jmp yasmin_restore_syscall
+.global yasmin_fork_return
+yasmin_fork_return:
+    xor eax, eax
+    add rsp, 8
+yasmin_restore_syscall:
     pop rdi
     pop rsi
     pop rdx

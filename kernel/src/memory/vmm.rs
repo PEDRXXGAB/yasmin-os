@@ -121,6 +121,7 @@ pub fn destroy_user_cr3(cr3_phys: u64) -> usize {
     }
 
     let _guard = VMM_LOCK.lock();
+    SHARED_VIEWS.lock().retain(|(owner, _)| *owner != cr3_phys);
     RESERVATIONS.lock().retain(|r| r.0 != cr3_phys);
     if current_cr3() == cr3_phys {
         unsafe { switch_cr3(k_cr3); }
@@ -365,27 +366,121 @@ pub fn high_reserved(start: u64, len: u64) -> bool {
     RESERVATIONS.lock().iter().any(|r| r.0 == id && r.1 <= start && start.saturating_add(len) <= r.2)
 }
 
-// MAP_SHARED views of an existing user mapping in the same address space.
-// The original pages remain allocated until destroy_user_cr3.
-pub fn alias_user_pages(src: u64, dst: u64, size: usize, writable: bool) -> Option<()> {
-    if (src | dst) & 4095 != 0 || !user_range_ok(src, size, writable)
+// A file and each address space using it hold a reference to the backing frames.
+// BIT_9 prevents the address-space destructor from freeing those frames twice.
+use alloc::{sync::Arc, vec::Vec};
+
+#[derive(Default)]
+pub struct SharedFrames(Vec<u64>);
+
+impl Drop for SharedFrames {
+    fn drop(&mut self) {
+        if let Some(pmm) = PMM.lock().as_mut() {
+            for frame in self.0.drain(..) { pmm.free_frame(frame); }
+        }
+    }
+}
+
+type SharedMapping = Arc<Mutex<SharedFrames>>;
+static SHARED_VIEWS: Mutex<Vec<(u64, SharedMapping)>> = Mutex::new(Vec::new());
+
+pub fn map_shared_file(backing: &SharedMapping, dst: u64, offset: usize, size: usize,
+                       writable: bool, initial: &[u8]) -> Option<usize> {
+    let end = offset.checked_add(size)?;
+    if (dst | offset as u64 | size as u64) & 4095 != 0 || end > 256 * 1024 * 1024
         || dst < 4096 || dst.checked_add(size as u64)? >= 0x7fff_ffff_f000 {
         return None;
     }
     let _guard = VMM_LOCK.lock();
+    let cr3 = current_cr3();
+    let mut views = SHARED_VIEWS.lock();
+    if !views.iter().any(|(owner, frames)| *owner == cr3 && Arc::ptr_eq(frames, backing)) {
+        views.push((cr3, backing.clone()));
+    }
+    drop(views);
+    let mut frames = backing.lock();
     let hhdm = hhdm_offset();
-    let table = unsafe { &mut *((current_cr3() + hhdm) as *mut PageTable) };
+    let table = unsafe { &mut *((cr3 + hhdm) as *mut PageTable) };
     let mut mapper = unsafe { OffsetPageTable::new(table, VirtAddr::new(hhdm)) };
     let mut guard = PMM.lock();
     let pmm = guard.as_mut()?;
     let parent = PageTableFlags::PRESENT | PageTableFlags::USER_ACCESSIBLE | PageTableFlags::WRITABLE;
     let mut flags = parent | PageTableFlags::BIT_9;
     flags.set(PageTableFlags::WRITABLE, writable);
+    let before = frames.0.len();
+    while frames.0.len() < end / 4096 {
+        let phys = pmm.alloc_frame()?;
+        let ptr = pmm.phys_to_virt(phys) as *mut u8;
+        let pos = frames.0.len() * 4096;
+        unsafe {
+            core::ptr::write_bytes(ptr, 0, 4096);
+            if pos < initial.len() {
+                core::ptr::copy_nonoverlapping(initial.as_ptr().add(pos), ptr, (initial.len()-pos).min(4096));
+            }
+        }
+        frames.0.push(phys);
+    }
     for i in (0..size).step_by(4096) {
-        let from = Page::<Size4KiB>::containing_address(VirtAddr::new(src+i as u64));
         let to = Page::<Size4KiB>::containing_address(VirtAddr::new(dst+i as u64));
-        let frame = mapper.translate_page(from).ok()?;
+        let frame = PhysFrame::containing_address(PhysAddr::new(frames.0[(offset+i)/4096]));
         unsafe { mapper.map_to_with_table_flags(to, frame, flags, parent, pmm).ok()?.flush(); }
     }
-    Some(())
+    Some(frames.0.len()-before)
+}
+
+// Eager snapshot for fork/exec. Never copy the kernel half or large MMIO pages.
+pub fn fork_address_space() -> Option<(u64, usize)> {
+    fn copy_level(pmm: &mut super::pmm::PhysicalMemoryManager, src: u64, dst: u64, level: u8) -> Option<usize> {
+        let from = unsafe { &*(pmm.phys_to_virt(src) as *const PageTable) };
+        let to = unsafe { &mut *(pmm.phys_to_virt(dst) as *mut PageTable) };
+        let mut pages = 0;
+        for i in 0..if level == 4 { 256 } else { 512 } {
+            let mut flags = from[i].flags();
+            if !flags.contains(PageTableFlags::PRESENT | PageTableFlags::USER_ACCESSIBLE) { continue; }
+            if flags.contains(PageTableFlags::HUGE_PAGE) { return None; }
+            if level == 1 && flags.contains(PageTableFlags::BIT_9) {
+                to[i] = from[i].clone();
+                continue;
+            }
+            let old = from[i].addr().as_u64();
+            let new = pmm.alloc_frame()?;
+            let ptr = pmm.phys_to_virt(new) as *mut u8;
+            flags.remove(PageTableFlags::BIT_9);
+            if level == 1 {
+                unsafe { core::ptr::copy_nonoverlapping(pmm.phys_to_virt(old) as *const u8, ptr, 4096); }
+                to[i].set_addr(PhysAddr::new(new), flags);
+                pages += 1;
+            } else {
+                unsafe { core::ptr::write_bytes(ptr, 0, 4096); }
+                to[i].set_addr(PhysAddr::new(new), flags);
+                pages += copy_level(pmm, old, new, level - 1)?;
+            }
+        }
+        Some(pages)
+    }
+    let parent = current_cr3();
+    let child = create_user_cr3()?;
+    let copied = {
+        let _guard = VMM_LOCK.lock();
+        let mut guard = PMM.lock();
+        guard.as_mut().and_then(|p| copy_level(p, parent, child, 4))
+    };
+    let Some(count) = copied else {
+        destroy_user_cr3(child);
+        return None;
+    };
+    let mut views = SHARED_VIEWS.lock();
+    for i in 0..views.len() {
+        if views[i].0 == parent {
+            let backing = views[i].1.clone();
+            views.push((child, backing));
+        }
+    }
+    drop(views);
+    let mut ranges = RESERVATIONS.lock();
+    for i in 0..ranges.len() {
+        let (id, lo, hi) = ranges[i];
+        if id == parent { ranges.push((child, lo, hi)); }
+    }
+    Some((child, count))
 }

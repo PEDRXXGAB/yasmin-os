@@ -239,7 +239,24 @@ with open("kernel/assets/theme/nav_back.qoi", "wb") as f: f.write(encode_qoi(mak
 with open("kernel/assets/theme/nav_fwd.qoi", "wb") as f: f.write(encode_qoi(make_nav_orb("fwd", False)))
 
 # 4. Icones 32-bit RGBA reais do Windows Vista/7
+def make_firefox_icon(size=46):
+    img = Image.new("RGBA", (128, 128), (0, 0, 0, 0))
+    d = ImageDraw.Draw(img)
+    # Globo azul/roxo interno
+    d.ellipse([20, 20, 108, 108], fill=(32, 92, 214, 255), outline=(92, 168, 255, 255), width=4)
+    d.ellipse([30, 28, 86, 84], fill=(64, 148, 248, 180))
+    # Cauda e corpo da raposa em laranja/dourado/vermelho Firefox
+    d.pieslice([10, 10, 118, 118], start=115, end=335, fill=(255, 118, 24, 255))
+    d.pieslice([16, 16, 112, 112], start=150, end=295, fill=(255, 182, 46, 255))
+    d.ellipse([26, 26, 102, 102], fill=(42, 74, 188, 255))
+    # Orelha e focinho da raposa no canto superior direito
+    d.polygon([(72, 16), (104, 22), (96, 56)], fill=(255, 134, 28, 255))
+    d.polygon([(80, 32), (112, 48), (88, 72)], fill=(255, 196, 62, 255))
+    d.ellipse([48, 44, 86, 82], fill=(74, 164, 255, 190))
+    return img.resize((size, size), LANCZOS)
+
 with open("kernel/assets/theme/icon_computer.qoi", "wb") as f: f.write(encode_qoi(make_vista_computer_3d(48)))
+with open("kernel/assets/theme/icon_firefox.qoi", "wb") as f: f.write(encode_qoi(make_firefox_icon(46)))
 for name, sz in [
     ("recycle", 46), ("console", 46), ("notepad", 46), ("drive", 44),
     ("folder", 20), ("file", 20), ("browser", 46), ("control", 46), ("winapp", 46),

@@ -39,6 +39,85 @@ pub fn register_boot_modules(
     );
 }
 
+static TARGET: Mutex<Option<u64>> = Mutex::new(None);
+
+pub fn register_boot_target(bytes: &[u8]) {
+    *TARGET.lock() = core::str::from_utf8(bytes).ok().and_then(|s| s.trim().parse().ok());
+}
+
+pub fn boot_target() -> Option<u64> {
+    *TARGET.lock()
+}
+
+pub fn is_esp(p: &partition::Partition) -> bool {
+    p.type_name == "EFI System"
+}
+
+pub fn can_install() -> bool {
+    let mods = BOOT_MODS.lock();
+    mods.bootx64_efi.is_some() && mods.kernel_elf.is_some()
+}
+
+/// Install to existing FAT32 partitions. The partition table and other volumes are kept.
+pub fn install_selected(system_lba: u64, efi_lba: u64, user: &str, config: &[u8]) -> Result<(), &'static str> {
+    let parts = partition::scan_disk();
+    let valid = |p: &&partition::Partition| p.scheme == partition::Scheme::Gpt && p.is_fat32;
+    let system = parts.iter().filter(valid).find(|p| p.first_lba == system_lba && !is_esp(p))
+        .ok_or("A partição FAT32 do sistema não está disponível.")?;
+    let efi = parts.iter().filter(valid).find(|p| p.first_lba == efi_lba && is_esp(p))
+        .ok_or("A partição EFI FAT32 não está disponível.")?;
+    if system.first_lba <= efi.last_lba && efi.first_lba <= system.last_lba {
+        return Err("As partições selecionadas se sobrepõem.");
+    }
+    let system_vol = fat32::mount_partition(system).ok_or("Volume do sistema inválido.")?;
+    let efi_vol = fat32::mount_partition(efi).ok_or("Volume EFI inválido.")?;
+    let (boot, kernel) = {
+        let mods = BOOT_MODS.lock();
+        (mods.bootx64_efi, mods.kernel_elf)
+    };
+    let (Some(boot), Some(kernel)) = (boot, kernel)
+        else { return Err("A imagem de inicialização não inclui os arquivos UEFI."); };
+    // Preserve another OS's fallback bootloader and avoid touching its directories.
+    if let Some(entry) = efi_vol.find_entry(efi_vol.root_cluster, "EFI")
+        .filter(|e| e.is_dir)
+        .and_then(|e| efi_vol.find_entry(e.first_cluster, "BOOT"))
+        .filter(|e| e.is_dir)
+        .and_then(|e| efi_vol.find_entry(e.first_cluster, "BOOTX64.EFI"))
+    {
+        if entry.size as usize != boot.len() || efi_vol.read_file(&entry, boot.len())? != boot {
+            return Err("A EFI já possui outro carregador. Selecione uma EFI dedicada ao Yasmin OS.");
+        }
+        if efi_vol.find_entry(efi_vol.root_cluster, "YASROOT.CFG").is_none()
+            && efi_vol.find_entry(efi_vol.root_cluster, "boot")
+                .filter(|dir| dir.is_dir)
+                .and_then(|dir| efi_vol.find_entry(dir.first_cluster, "YASMIN.ELF")).is_none()
+        {
+            return Err("A EFI está em uso. Selecione uma EFI dedicada ao Yasmin OS.");
+        }
+    }
+
+    for path in [&["WINDOWS", "SYSTEM32"][..], &["LINUX"][..], &["USERS", user][..]] {
+        system_vol.ensure_dir_path(path)?;
+    }
+    let fstab = format!("/dev/sda{} /boot/efi vfat defaults 0 1\n/dev/sda{} / vfat defaults 0 1\n", efi.index, system.index);
+    fat32::write_volume_files(&system_vol, &[
+        (&["ETC"], "FSTAB", fstab.as_bytes()),
+        (&["ETC"], "OS-REL.CFG", b"NAME=\"Yasmin OS\"\nARCH=x86_64\n"),
+    ])?;
+    let target = format!("{}", system_lba);
+    let cfg = concat!(include_str!("../../../boot/installed.conf"), "    module_path: boot():/YASROOT.CFG\n");
+    fat32::write_volume_files(&efi_vol, &[
+        (&[], "YASROOT.CFG", target.as_bytes()),
+        (&["boot"], "YASMIN.ELF", kernel),
+        (&["boot", "limine"], "limine.conf", cfg.as_bytes()),
+        (&[], "limine.conf", cfg.as_bytes()),
+        (&["EFI", "BOOT"], "BOOTX64.EFI", boot),
+    ])?;
+    fat32::write_volume_files(&system_vol, &[(&["YASMIN"], "OOBE.CFG", config)])?;
+    serial_println!("[INSTALL] Yasmin OS: FAT32 #{} / EFI #{}", system.index, efi.index);
+    Ok(())
+}
+
 pub fn install_system_layout() -> Result<Vec<String>, &'static str> {
     if !fat32::is_mounted() {
         return Err("UNIDADE C:\\ NAO MONTADA");

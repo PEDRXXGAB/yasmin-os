@@ -71,7 +71,7 @@ impl Desktop {
             let (used, tot) = pmm::current_stats()
                 .map(|m| ((m.allocated_by_kernel_bytes / (1024 * 1024)).max(1), m.total_usable_bytes / (1024 * 1024)))
                 .unwrap_or((16, 512));
-            let cpu = crate::arch::cpu_meter::sample_percent();
+            let cpu = crate::arch::cpu_meter::current_percent();
             self.assist_reply = format!("Sistema saudável: RAM {} MB / {} MB em uso | CPU atual: {}%.", used, tot, cpu);
         } else if q.contains("som") || q.contains("music") || q.contains("audio") {
             audio::play_startup_chime();

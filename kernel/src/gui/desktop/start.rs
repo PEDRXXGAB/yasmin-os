@@ -6,7 +6,7 @@ use crate::{
 use alloc::{format, string::String, vec::Vec};
 
 const LEFT: [(&str, &str); 10] = [
-    ("Internet", "BROWSER.ELF"),
+    ("Internet", "@INTERNET"),
     ("Email", "@MAIL"),
     ("Central de Boas-Vindas", "welcome"),
     ("Yasmin Media Player", "@MEDIA"),
@@ -296,7 +296,11 @@ impl Desktop {
             }
         }
         let icon = match i {
-            0 => &self.theme.browser,
+            0 => if crate::fs::ext2::stat_path("/opt/firefox/firefox-bin").is_some() {
+                &self.theme.firefox
+            } else {
+                &self.theme.browser
+            },
             1 | 7 => &self.theme.notepad,
             2 => &self.theme.computer,
             3 => &self.theme.winapp,
@@ -360,7 +364,11 @@ impl Desktop {
                         r.x + 41,
                         ty,
                         if i == 0 {
-                            "Yasmin Explorer"
+                            if crate::fs::ext2::stat_path("/opt/firefox/firefox-bin").is_some() {
+                                "Mozilla Firefox"
+                            } else {
+                                "Yasmin Explorer"
+                            }
                         } else {
                             "Yasmin Mail"
                         },

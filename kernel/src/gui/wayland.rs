@@ -72,6 +72,10 @@ struct WlClient {
     rx_buf: Vec<u8>,
     tx_events: VecDeque<u8>,
     callbacks: Vec<(u32,u32)>,
+    pointer_focus: Option<u32>,
+    kbd_focus: Option<u32>,
+    seat_version: u32,
+    cursor: Option<u32>,
 }
 
 impl WlClient {
@@ -86,6 +90,10 @@ impl WlClient {
             rx_buf: Vec::new(),
             tx_events: VecDeque::new(),
             callbacks: Vec::new(),
+            pointer_focus: None,
+            kbd_focus: None,
+            seat_version: 1,
+            cursor: None,
         }
     }
 
@@ -261,6 +269,7 @@ pub fn client_write(client_id: usize, data: &[u8], passed_fds: &mut VecDeque<Fil
                         (7, "wl_subcompositor") => cli.set_obj(new_id,WlObj::Subcompositor),
                         (3, _) | (_, "xdg_wm_base") => cli.set_obj(new_id, WlObj::XdgWmBase),
                         (4, _) | (_, "wl_seat") => {
+                            cli.seat_version = _ver;
                             cli.set_obj(new_id, WlObj::Seat);
                             let mut p = Vec::new();
                             WlClient::push_u32(&mut p, 3); // pointer | keyboard
@@ -302,7 +311,9 @@ pub fn client_write(client_id: usize, data: &[u8], passed_fds: &mut VecDeque<Fil
                 (WlObj::Subsurface{child,parent,..},1)=>{
                     cli.set_obj(obj_id,WlObj::Subsurface{child,parent,x:rd_u32(&payload,0) as i32,y:rd_u32(&payload,4) as i32});
                 }
-                (WlObj::Subsurface{..}|WlObj::Subcompositor|WlObj::Surface{..},0)=>{
+                (WlObj::Subsurface{..}|WlObj::Subcompositor|WlObj::Surface{..}|WlObj::Buffer{..},0)=>{
+                    if cli.cursor == Some(obj_id) { cli.cursor = None; }
+                    if cli.pointer_focus == Some(obj_id) { cli.pointer_focus = None; }
                     cli.objects.retain(|(id,_)|*id!=obj_id);
                     cli.push_event(1,1,&obj_id.to_le_bytes());
                 }
@@ -360,6 +371,14 @@ pub fn client_write(client_id: usize, data: &[u8], passed_fds: &mut VecDeque<Fil
                 (WlObj::XdgSurface { surface_id }, 1) => {
                     let new_id = rd_u32(&payload, 0);
                     cli.set_obj(new_id, WlObj::XdgToplevel { surface_id });
+                    let mut config = Vec::new();
+                    WlClient::push_u32(&mut config, 1000);
+                    WlClient::push_u32(&mut config, 620);
+                    WlClient::push_u32(&mut config, 4); // one state
+                    WlClient::push_u32(&mut config, 4); // activated
+                    cli.push_event(new_id, 0, &config);
+                    cli.push_event(obj_id, 0, &cli.next_serial.to_le_bytes());
+                    cli.next_serial += 1;
                 }
                 // xdg_surface::get_popup(new_id, parent, positioner) — Menus suspensos GTK3/Firefox!
                 (WlObj::XdgSurface { surface_id }, 2) => {
@@ -391,7 +410,9 @@ pub fn client_write(client_id: usize, data: &[u8], passed_fds: &mut VecDeque<Fil
                     cli.set_obj(obj_id, WlObj::DataSource { mime });
                 }
                 // wl_pointer::set_cursor(serial, surface, hot_x, hot_y)
-                (WlObj::Pointer, 0) => {}
+                (WlObj::Pointer, 0) => {
+                    cli.cursor = Some(rd_u32(&payload, 4));
+                }
                 // xdg_toplevel::set_title(title)
                 (WlObj::XdgToplevel { surface_id }, 2) => {
                     let (title, _) = rd_str(&payload, 0);
@@ -419,7 +440,7 @@ pub fn client_write(client_id: usize, data: &[u8], passed_fds: &mut VecDeque<Fil
                     });
                     if let Some(buf_id)=attached_buf {
                         if let Some(WlObj::Buffer{pool_id,offset,width,height,stride})=cli.get_obj(buf_id){
-                            let slot=if let Some((parent,_,_))=child{
+                            let slot=if cli.cursor == Some(obj_id) { None } else if let Some((parent,_,_))=child{
                                 match cli.get_obj(parent){Some(WlObj::Surface{win_slot,..})=>win_slot,_=>None}
                             }else if win_slot.is_some(){win_slot}else{
                                 let slot=app_host::create_window_for_pid(cli.pid,false,&title,width,height);
@@ -451,8 +472,8 @@ pub fn client_write(client_id: usize, data: &[u8], passed_fds: &mut VecDeque<Fil
         let total = offset.saturating_add(stride.saturating_mul(height));
         let mapped_info = {
             let g = handle.lock();
-            if let OpenFileKind::MemFd { ref data, mapped_vaddr, size, .. } = g.kind {
-                if mapped_vaddr != 0 && total <= size {
+            if let OpenFileKind::MemFd { ref data, mapped_vaddr, mapped_cr3, size, .. } = g.kind {
+                if mapped_cr3 == crate::memory::vmm::current_cr3() && mapped_vaddr != 0 && total <= size {
                     (Some(mapped_vaddr), None)
                 } else if total <= data.len() {
                     (None, Some(data[offset..total].to_vec()))
@@ -486,50 +507,80 @@ pub fn client_read(client_id: usize, dst: &mut [u8]) -> usize {
     // Converte eventos reais de mouse/teclado da janela Aero em eventos Wayland (wl_pointer / wl_keyboard)!
     let ptr_id = cli.objects.iter().find(|(_, o)| matches!(o, WlObj::Pointer)).map(|(id, _)| *id);
     let kbd_id = cli.objects.iter().find(|(_, o)| matches!(o, WlObj::Keyboard)).map(|(id, _)| *id);
-    let surf_slot = cli.objects.iter().find_map(|(_, o)| match o {
-        WlObj::Surface { win_slot: Some(ws), .. } => Some(*ws),
+    let surf_slot = cli.objects.iter().find_map(|(id, o)| match o {
+        WlObj::Surface { win_slot: Some(ws), .. } => Some((*id, *ws)),
         _ => None,
     });
-    if let Some(ws) = surf_slot {
+    if let Some((surface, ws)) = surf_slot {
         while let Some(ev) = app_host::pop_event(ws) {
             let now_ms = (crate::arch::idt::ticks() * 10) as u32;
             match ev {
-                app_host::AppEvent::MouseMove { x, y, .. } => {
-                    if let Some(pid_obj) = ptr_id {
-                        let mut p = Vec::new();
-                        WlClient::push_u32(&mut p, now_ms);
-                        WlClient::push_u32(&mut p, (x as u32) << 8); // wl_fixed_t (24.8)
-                        WlClient::push_u32(&mut p, (y as u32) << 8);
-                        cli.push_event(pid_obj, 2, &p); // wl_pointer::motion
-                    }
-                }
-                app_host::AppEvent::MouseDown { x, y } => {
-                    if let Some(pid_obj) = ptr_id {
-                        let mut pm = Vec::new();
-                        WlClient::push_u32(&mut pm, now_ms);
-                        WlClient::push_u32(&mut pm, (x as u32) << 8);
-                        WlClient::push_u32(&mut pm, (y as u32) << 8);
-                        cli.push_event(pid_obj, 2, &pm);
-                        let serial = cli.next_serial;
-                        cli.next_serial += 1;
-                        let mut pb = Vec::new();
-                        WlClient::push_u32(&mut pb, serial);
-                        WlClient::push_u32(&mut pb, now_ms);
-                        WlClient::push_u32(&mut pb, 0x110); // BTN_LEFT
-                        WlClient::push_u32(&mut pb, 1);     // WL_POINTER_BUTTON_STATE_PRESSED
-                        cli.push_event(pid_obj, 3, &pb);    // wl_pointer::button
+                app_host::AppEvent::MouseMove { x, y, .. } | app_host::AppEvent::MouseDown { x, y } => {
+                    if let Some(pointer) = ptr_id {
+                        let mut pos = Vec::new();
+                        if cli.pointer_focus != Some(surface) {
+                            WlClient::push_u32(&mut pos, cli.next_serial);
+                            cli.next_serial += 1;
+                            WlClient::push_u32(&mut pos, surface);
+                            WlClient::push_u32(&mut pos, (x as u32) << 8);
+                            WlClient::push_u32(&mut pos, (y as u32) << 8);
+                            cli.push_event(pointer, 0, &pos);
+                            cli.pointer_focus = Some(surface);
+                            pos.clear();
+                        }
+                        WlClient::push_u32(&mut pos, now_ms);
+                        WlClient::push_u32(&mut pos, (x as u32) << 8);
+                        WlClient::push_u32(&mut pos, (y as u32) << 8);
+                        cli.push_event(pointer, 2, &pos);
+                        if cli.seat_version >= 5 { cli.push_event(pointer, 5, &[]); }
+                        if matches!(ev, app_host::AppEvent::MouseDown { .. }) {
+                            // The desktop delivers a click as a single event.
+                            for state in [1, 0] {
+                                let mut button = Vec::new();
+                                for value in [cli.next_serial, now_ms, 0x110, state] {
+                                    WlClient::push_u32(&mut button, value);
+                                }
+                                cli.next_serial += 1;
+                                cli.push_event(pointer, 3, &button);
+                                if cli.seat_version >= 5 { cli.push_event(pointer, 5, &[]); }
+                            }
+                        }
                     }
                 }
                 app_host::AppEvent::KeyChar(ch) => {
                     if let Some(kid_obj) = kbd_id {
-                        let serial = cli.next_serial;
-                        cli.next_serial += 1;
-                        let mut pk = Vec::new();
-                        WlClient::push_u32(&mut pk, serial);
-                        WlClient::push_u32(&mut pk, now_ms);
-                        WlClient::push_u32(&mut pk, ch as u32);
-                        WlClient::push_u32(&mut pk, 1); // WL_KEYBOARD_KEY_STATE_PRESSED
-                        cli.push_event(kid_obj, 3, &pk); // wl_keyboard::key
+                        if cli.kbd_focus != Some(surface) {
+                            let mut ent = Vec::new();
+                            WlClient::push_u32(&mut ent, cli.next_serial);
+                            cli.next_serial += 1;
+                            WlClient::push_u32(&mut ent, surface);
+                            WlClient::push_u32(&mut ent, 0); // array vazio de teclas
+                            cli.push_event(kid_obj, 1, &ent); // wl_keyboard::enter
+                            cli.kbd_focus = Some(surface);
+                        }
+                        if let Some((evdev_code, shift)) = ascii_to_evdev(ch as char) {
+                            if shift {
+                                let mut m = Vec::new();
+                                for v in [cli.next_serial, 1u32, 0, 0, 0] { WlClient::push_u32(&mut m, v); }
+                                cli.next_serial += 1;
+                                cli.push_event(kid_obj, 4, &m); // wl_keyboard::modifiers
+                            }
+                            for state in [1u32, 0u32] {
+                                let mut pk = Vec::new();
+                                WlClient::push_u32(&mut pk, cli.next_serial);
+                                cli.next_serial += 1;
+                                WlClient::push_u32(&mut pk, now_ms);
+                                WlClient::push_u32(&mut pk, evdev_code);
+                                WlClient::push_u32(&mut pk, state);
+                                cli.push_event(kid_obj, 3, &pk); // wl_keyboard::key
+                            }
+                            if shift {
+                                let mut m = Vec::new();
+                                for v in [cli.next_serial, 0u32, 0, 0, 0] { WlClient::push_u32(&mut m, v); }
+                                cli.next_serial += 1;
+                                cli.push_event(kid_obj, 4, &m);
+                            }
+                        }
                     }
                 }
                 app_host::AppEvent::Quit => {}
@@ -548,5 +599,61 @@ pub fn client_read(client_id: usize, dst: &mut [u8]) -> usize {
 
 pub fn client_has_events(client_id: usize) -> bool {
     let wl = WAYLAND.lock();
-    wl.clients.iter().find(|c| c.id == client_id).map_or(false, |c| !c.tx_events.is_empty())
+    wl.clients.iter().find(|c| c.id == client_id).is_some_and(|c| {
+        !c.tx_events.is_empty() || c.objects.iter().any(|(_, object)| {
+            matches!(object, WlObj::Surface { win_slot: Some(ws), .. } if app_host::has_event(*ws))
+        })
+    })
+}
+
+fn ascii_to_evdev(ch: char) -> Option<(u32, bool)> {
+    Some(match ch {
+        '1' => (2, false), '!' => (2, true),
+        '2' => (3, false), '@' => (3, true),
+        '3' => (4, false), '#' => (4, true),
+        '4' => (5, false), '$' => (5, true),
+        '5' => (6, false), '%' => (6, true),
+        '6' => (7, false), '^' => (7, true),
+        '7' => (8, false), '&' => (8, true),
+        '8' => (9, false), '*' => (9, true),
+        '9' => (10, false), '(' => (10, true),
+        '0' => (11, false), ')' => (11, true),
+        '-' => (12, false), '_' => (12, true),
+        '=' => (13, false), '+' => (13, true),
+        '\x08' | '\x7f' => (14, false), // BackSpace
+        '\t' => (15, false),
+        'q' => (16, false), 'Q' => (16, true),
+        'w' => (17, false), 'W' => (17, true),
+        'e' => (18, false), 'E' => (18, true),
+        'r' => (19, false), 'R' => (19, true),
+        't' => (20, false), 'T' => (20, true),
+        'y' => (21, false), 'Y' => (21, true),
+        'u' => (22, false), 'U' => (22, true),
+        'i' => (23, false), 'I' => (23, true),
+        'o' => (24, false), 'O' => (24, true),
+        'p' => (25, false), 'P' => (25, true),
+        '\n' | '\r' => (28, false), // Enter
+        'a' => (30, false), 'A' => (30, true),
+        's' => (31, false), 'S' => (31, true),
+        'd' => (32, false), 'D' => (32, true),
+        'f' => (33, false), 'F' => (33, true),
+        'g' => (34, false), 'G' => (34, true),
+        'h' => (35, false), 'H' => (35, true),
+        'j' => (36, false), 'J' => (36, true),
+        'k' => (37, false), 'K' => (37, true),
+        'l' => (38, false), 'L' => (38, true),
+        ';' => (39, false), ':' => (39, true),
+        'z' => (44, false), 'Z' => (44, true),
+        'x' => (45, false), 'X' => (45, true),
+        'c' => (46, false), 'C' => (46, true),
+        'v' => (47, false), 'V' => (47, true),
+        'b' => (48, false), 'B' => (48, true),
+        'n' => (49, false), 'N' => (49, true),
+        'm' => (50, false), 'M' => (50, true),
+        ',' => (51, false), '<' => (51, true),
+        '.' => (52, false), '>' => (52, true),
+        '/' => (53, false), '?' => (53, true),
+        ' ' => (57, false),
+        _ => return None,
+    })
 }

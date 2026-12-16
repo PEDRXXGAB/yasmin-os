@@ -16,7 +16,25 @@ mod serial;
 mod shell;
 mod subsystems;
 
-use alloc::format;
+use alloc::{format, string::String};
+
+static HOST_NAME: spin::Mutex<Option<String>> = spin::Mutex::new(None);
+
+fn set_host_name(name: &str) {
+    *HOST_NAME.lock() = Some(String::from(name));
+}
+
+static ENGLISH: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+
+fn set_language(english: bool) { ENGLISH.store(english, Ordering::Relaxed); }
+
+fn locale() -> &'static str {
+    if ENGLISH.load(Ordering::Relaxed) { "LANG=en_US.UTF-8" } else { "LANG=pt_BR.UTF-8" }
+}
+
+fn host_name() -> String {
+    HOST_NAME.lock().clone().unwrap_or_else(|| String::from("yasmin-os"))
+}
 use core::panic::PanicInfo;
 use limine::request::{FramebufferRequest, HhdmRequest, MemmapRequest, ModulesRequest};
 use limine::{BaseRevision, RequestsEndMarker, RequestsStartMarker};
@@ -127,7 +145,9 @@ pub unsafe extern "C" fn kmain() -> ! {
                 let d = f.data();
                 core::slice::from_raw_parts(d.as_ptr(), d.len())
             };
-            if path.ends_with("BOOTX64.EFI") {
+            if path.ends_with("/YASROOT.CFG") {
+                fs::installer::register_boot_target(slice);
+            } else if path.ends_with("BOOTX64.EFI") {
                 boot_efi = Some(slice);
             } else if path.ends_with("yasmin-kernel") || path.ends_with("YASMIN.ELF") {
                 kern_bin = Some(slice);
@@ -200,6 +220,7 @@ pub unsafe extern "C" fn kmain() -> ! {
             );
         }
     }
+    desktop.open_startup_apps(&sh);
     desktop.redraw_all(&sh);
     serial_println!("[OK] Desktop Multitarefa Yasmin OS v1.0 pronto!");
 

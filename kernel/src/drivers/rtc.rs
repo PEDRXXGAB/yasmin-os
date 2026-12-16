@@ -1,3 +1,4 @@
+use core::sync::atomic::{AtomicI16, Ordering};
 use x86_64::instructions::port::Port;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -8,6 +9,21 @@ pub struct DateTime {
     pub hour: u8,
     pub minute: u8,
     pub second: u8,
+}
+
+static OFFSET_MINUTES: AtomicI16 = AtomicI16::new(0);
+
+pub fn set_offset_minutes(minutes: i16) {
+    OFFSET_MINUTES.store(minutes.clamp(-14 * 60, 14 * 60), Ordering::Relaxed);
+}
+
+fn days_in_month(year: u16, month: u8) -> u8 {
+    match month {
+        2 if year % 4 == 0 && (year % 100 != 0 || year % 400 == 0) => 29,
+        2 => 28,
+        4 | 6 | 9 | 11 => 30,
+        _ => 31,
+    }
 }
 
 fn cmos_read(reg: u8) -> u8 {
@@ -74,14 +90,46 @@ pub fn read_datetime() -> DateTime {
         hour = 0;
     }
 
-    DateTime {
+    let mut date = DateTime {
         year: 2000 + (year as u16),
         month: month.clamp(1, 12),
         day: day.clamp(1, 31),
         hour: hour % 24,
         minute: min % 60,
         second: sec % 60,
+    };
+    date.day = date.day.min(days_in_month(date.year, date.month));
+    let minute = i16::from(date.hour) * 60 + i16::from(date.minute) + OFFSET_MINUTES.load(Ordering::Relaxed);
+    let day_delta = minute.div_euclid(1440);
+    let local = minute.rem_euclid(1440);
+    date.hour = (local / 60) as u8;
+    date.minute = (local % 60) as u8;
+    if day_delta < 0 {
+        if date.day == 1 {
+            if date.month == 1 {
+                date.year -= 1;
+                date.month = 12;
+            } else {
+                date.month -= 1;
+            }
+            date.day = days_in_month(date.year,date.month);
+        } else {
+            date.day -= 1;
+        }
+    } else if day_delta > 0 {
+        if date.day == days_in_month(date.year,date.month) {
+            date.day = 1;
+            if date.month == 12 {
+                date.year += 1;
+                date.month = 1;
+            } else {
+                date.month += 1;
+            }
+        } else {
+            date.day += 1;
+        }
     }
+    date
 }
 
 pub fn month_short(month: u8) -> &'static str {

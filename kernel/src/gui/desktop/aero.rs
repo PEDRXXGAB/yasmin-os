@@ -5,13 +5,14 @@ use crate::drivers::mouse::MouseSnapshot;
 use crate::shell::Shell;
 use alloc::{format, string::String, vec::Vec};
 
-pub(super) const DEFAULT_ICONS: [(usize, usize); 6] = [
+pub(super) const DEFAULT_ICONS: [(usize, usize); 7] = [
     (10, 12),
     (10, 96),
     (10, 180),
     (10, 264),
     (10, 348),
     (10, 432),
+    (108, 12),
 ];
 
 #[derive(Default)]

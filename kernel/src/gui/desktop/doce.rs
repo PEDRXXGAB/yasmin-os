@@ -56,6 +56,9 @@ impl Desktop {
         // Fecha a caixa Executar ao lancar
         self.z_order.retain(|&w| w != WindowId::RunDialog);
         match q.as_str() {
+            "setup" | "oobe" => { self.reopen_setup(sh); ClickAction::None }
+            "taskmgr" | "taskmgr.exe" => { self.open_or_focus(WindowId::TaskManager, sh); ClickAction::None }
+            "resmon" | "resmon.exe" => { self.open_or_focus(WindowId::ResMon, sh); ClickAction::None }
             "cmd" | "prompt" => { self.open_or_focus(WindowId::Console, sh); ClickAction::None }
             "regedit" => { self.load_regedit_entries(); self.open_or_focus(WindowId::RegEdit, sh); ClickAction::None }
             "calc" => { self.open_or_focus(WindowId::CalcSheet, sh); ClickAction::None }
