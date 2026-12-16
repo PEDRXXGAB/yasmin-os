@@ -61,9 +61,9 @@ pub fn try_handle_demand_page_fault(fault_addr: u64) -> bool {
         maps.iter().rev().find(|m| m.cr3 == cr3 && page >= m.start && page < m.end).cloned()
     };
     let Some(m) = found else { return false; };
-    // Mapeia janela de 16 KB (4 paginas) por #PF para reduzir roundtrips de fault em 4x!
+    // Mapeia janela de 64 KB (16 paginas) por #PF para reduzir roundtrips de fault em 4x!
     let win_start = page;
-    let win_len = ((m.end - win_start) as usize).min(16384);
+    let win_len = ((m.end - win_start) as usize).min(65536);
     let Some(added) = vmm::map_user_range_in_cr3(cr3, win_start, win_len) else {
         return false;
     };
@@ -605,70 +605,88 @@ pub fn handle_syscall(regs: &mut SyscallRegs) -> i64 {
             write_linux_stat(regs.rsi, &st)
         }
 
-        // SYS_poll(7) | SYS_ppoll(271) — usado por libwayland-client.so.0 no wl_display_roundtrip!
+        // SYS_poll(7) | SYS_ppoll(271) — usado por libwayland-client.so.0, GLib e Gecko!
         7 | 271 => {
             let fds_ptr = regs.rdi;
             let nfds = (regs.rsi as usize).min(32);
-            let mut ready = 0i64;
-            for i in 0..nfds {
-                let entry_ptr = fds_ptr + (i as u64) * 8;
-                let Some(b) = uaccess::read_bytes(entry_ptr, 8) else { return EFAULT; };
-                let fd = i32::from_le_bytes([b[0], b[1], b[2], b[3]]);
-                let events = i16::from_le_bytes([b[4], b[5]]);
-                let mut revents: i16 = 0;
-                if fd >= 0 {
-                    if let Some(h) = sched::get_fd(fd as usize) {
-                        let g = h.lock();
-                        match &g.kind {
-                            vfs::OpenFileKind::UnixSocket { wl_client: Some(cid), .. } => {
-                                if (events & 1) != 0 && crate::gui::wayland::client_has_events(*cid) {
-                                    revents |= 1; // POLLIN
-                                }
-                                if (events & 4) != 0 { revents |= 4; } // POLLOUT
-                            }
-                            vfs::OpenFileKind::UnixSocket { bound_path: Some(bp), .. } => {
-                                if (events & 1) != 0 && vfs::unix_has_pending(bp) {
-                                    revents |= 1; // POLLIN (accept pronto)
-                                }
-                            }
-                            vfs::OpenFileKind::SocketPair { rx, tx } => revents = vfs::pair_events(rx, tx, events),
-                            vfs::OpenFileKind::PipeRead(pipe) => {
-                                let state = pipe.lock();
-                                if !state.buf.is_empty() { revents |= events & 1; }
-                                if state.writers == 0 { revents |= 16; }
-                            }
-                            vfs::OpenFileKind::PipeWrite(pipe) => {
-                                let state = pipe.lock();
-                                if state.readers == 0 { revents |= 8; }
-                                else if state.buf.len() < vfs::PIPE_CAPACITY { revents |= events & 4; }
-                            }
-                            vfs::OpenFileKind::EventFd{counter}=>{
-                                if *counter.lock()>0{revents|=events&1;}
-                                revents|=events&4;
-                            }
-                            vfs::OpenFileKind::PosixTcpSocket { sock_id } => {
-                                if let Some(sid) = *sock_id {
-                                    if (events & 1) != 0 && crate::net::socket::poll_readable(sid) {
-                                        revents |= 1;
+            let wait_ms: u64 = if regs.rax == 7 {
+                let t = regs.rdx as i32;
+                if t == 0 { 0 } else if t < 0 { 50 } else { (t as u64).min(50) }
+            } else if regs.rdx == 0 {
+                50
+            } else if let Some(ts) = uaccess::read_bytes(regs.rdx, 16) {
+                let s = rd_u64(&ts, 0);
+                let ns = rd_u64(&ts, 8);
+                s.saturating_mul(1000).saturating_add(ns / 1_000_000).min(50)
+            } else {
+                0
+            };
+            let start_ticks = idt::ticks();
+            let wait_ticks = (wait_ms / 10).max(usize::from(wait_ms > 0) as u64);
+            loop {
+                let mut ready = 0i64;
+                for i in 0..nfds {
+                    let entry_ptr = fds_ptr + (i as u64) * 8;
+                    let Some(b) = uaccess::read_bytes(entry_ptr, 8) else { return EFAULT; };
+                    let fd = i32::from_le_bytes([b[0], b[1], b[2], b[3]]);
+                    let events = i16::from_le_bytes([b[4], b[5]]);
+                    let mut revents: i16 = 0;
+                    if fd >= 0 {
+                        if let Some(h) = sched::get_fd(fd as usize) {
+                            let g = h.lock();
+                            match &g.kind {
+                                vfs::OpenFileKind::UnixSocket { wl_client: Some(cid), .. } => {
+                                    if (events & 1) != 0 && crate::gui::wayland::client_has_events(*cid) {
+                                        revents |= 1; // POLLIN
                                     }
-                                    revents |= events & 4;
-                                } else {
-                                    revents |= 16; // POLLHUP
+                                    if (events & 4) != 0 { revents |= 4; } // POLLOUT
                                 }
+                                vfs::OpenFileKind::UnixSocket { bound_path: Some(bp), .. } => {
+                                    if (events & 1) != 0 && vfs::unix_has_pending(bp) {
+                                        revents |= 1; // POLLIN (accept pronto)
+                                    }
+                                }
+                                vfs::OpenFileKind::SocketPair { rx, tx } => revents = vfs::pair_events(rx, tx, events),
+                                vfs::OpenFileKind::PipeRead(pipe) => {
+                                    let state = pipe.lock();
+                                    if !state.buf.is_empty() { revents |= events & 1; }
+                                    if state.writers == 0 { revents |= 16; }
+                                }
+                                vfs::OpenFileKind::PipeWrite(pipe) => {
+                                    let state = pipe.lock();
+                                    if state.readers == 0 { revents |= 8; }
+                                    else if state.buf.len() < vfs::PIPE_CAPACITY { revents |= events & 4; }
+                                }
+                                vfs::OpenFileKind::EventFd{counter}=>{
+                                    if *counter.lock()>0{revents|=events&1;}
+                                    revents|=events&4;
+                                }
+                                vfs::OpenFileKind::PosixTcpSocket { sock_id } => {
+                                    if let Some(sid) = *sock_id {
+                                        if (events & 1) != 0 && crate::net::socket::poll_readable(sid) {
+                                            revents |= 1;
+                                        }
+                                        revents |= events & 4;
+                                    } else {
+                                        revents |= 16; // POLLHUP
+                                    }
+                                }
+                                vfs::OpenFileKind::PosixUdpSocket { rx_buf, .. } => {
+                                    if !rx_buf.is_empty() { revents |= events & 1; }
+                                    revents |= events & 4;
+                                }
+                                _ => { revents |= events & 5; }
                             }
-                            vfs::OpenFileKind::PosixUdpSocket { rx_buf, .. } => {
-                                if !rx_buf.is_empty() { revents |= events & 1; }
-                                revents |= events & 4;
-                            }
-                            _ => { revents |= events & 5; }
                         }
                     }
+                    if revents != 0 { ready += 1; }
+                    let _ = uaccess::write_bytes(entry_ptr + 6, &revents.to_le_bytes());
                 }
-                if revents != 0 { ready += 1; }
-                let _ = uaccess::write_bytes(entry_ptr + 6, &revents.to_le_bytes());
+                if ready > 0 || wait_ms == 0 || idt::ticks().saturating_sub(start_ticks) >= wait_ticks {
+                    return ready;
+                }
+                sched::sleep_current_ms(5);
             }
-            if ready==0 && ((regs.rax==271 && regs.rdx==0)||(regs.rax==7 && regs.rdx!=0)){sched::yield_current();}
-            ready
         }
 
         // SYS_bind(fd, addr, addrlen)
@@ -1266,11 +1284,19 @@ pub fn handle_syscall(regs: &mut SyscallRegs) -> i64 {
         // SYS_epoll_create1(291) | SYS_epoll_ctl(233) | SYS_epoll_wait(232) | SYS_clock_nanosleep(230)
         230 => {
             // clock_nanosleep(clockid, flags, req_timespec, rem)
-            let mut ms = 20u64;
+            let flags = regs.rsi as u32;
+            let mut ms = 10u64;
             if let Some(ts) = uaccess::read_bytes(regs.rdx, 16) {
                 let sec = rd_u64(&ts, 0);
                 let nsec = rd_u64(&ts, 8);
-                ms = sec.saturating_mul(1000).saturating_add(nsec / 1_000_000).clamp(1, 5000);
+                let req_ms = sec.saturating_mul(1000).saturating_add(nsec / 1_000_000);
+                if (flags & 1) != 0 {
+                    // TIMER_ABSTIME: calcula delta em relacao ao uptime atual
+                    let now_ms = idt::ticks().saturating_mul(10);
+                    ms = req_ms.saturating_sub(now_ms).clamp(1, 500);
+                } else {
+                    ms = req_ms.clamp(1, 5000);
+                }
             }
             sched::sleep_current_ms(ms);
             0

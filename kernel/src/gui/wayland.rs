@@ -507,7 +507,7 @@ pub fn client_write(client_id: usize, data: &[u8], passed_fds: &mut VecDeque<Fil
     // Blita o buffer wl_shm fora do lock do WAYLAND (lendo direto do mmap do cliente ou Vec do MemFd!)
     for (ws, offset, width, height, stride, handle,child) in commits {
         let total = offset.saturating_add(stride.saturating_mul(height));
-        let dmg = WAYLAND.lock().clients.iter_mut().find(|c| c.id == client_id).and_then(|c| c.damage_rows.take());
+        let _dmg = WAYLAND.lock().clients.iter_mut().find(|c| c.id == client_id).and_then(|c| c.damage_rows.take());
         let mapped_info = {
             let g = handle.lock();
             if let OpenFileKind::MemFd { ref data, mapped_vaddr, mapped_cr3, size, .. } = g.kind {
@@ -526,10 +526,10 @@ pub fn client_write(client_id: usize, data: &[u8], passed_fds: &mut VecDeque<Fil
         if let (Some(vaddr), _) = mapped_info {
             let need = stride.saturating_mul(height).min(4 * 1264 * 740);
             if let Some(bytes) = uaccess::read_bytes(vaddr + offset as u64, need) {
-                if let Some((_,x,y))=child{app_host::blit_child(ws,x,y,width,height,stride,&bytes);}else if let Some((y0,y1))=dmg{app_host::blit_xrgb_rows(ws,width,height,stride,&bytes,y0,y1);}else{app_host::blit_xrgb(ws,width,height,stride,&bytes);}
+                if let Some((_,x,y))=child{app_host::blit_child(ws,x,y,width,height,stride,&bytes);}else{app_host::blit_xrgb(ws,width,height,stride,&bytes);}
             }
         } else if let (_, Some(bytes)) = mapped_info {
-            if let Some((_,x,y))=child{app_host::blit_child(ws,x,y,width,height,stride,&bytes);}else if let Some((y0,y1))=dmg{app_host::blit_xrgb_rows(ws,width,height,stride,&bytes,y0,y1);}else{app_host::blit_xrgb(ws,width,height,stride,&bytes);}
+            if let Some((_,x,y))=child{app_host::blit_child(ws,x,y,width,height,stride,&bytes);}else{app_host::blit_xrgb(ws,width,height,stride,&bytes);}
         }
     }
 
