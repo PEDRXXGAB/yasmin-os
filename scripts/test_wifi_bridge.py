@@ -37,5 +37,45 @@ SSID 3 : Visitante
         self.assertEqual(wifi.windows("Existem 0 redes visíveis.", ""), [])
 
 
+class BluetoothBridgeTests(unittest.TestCase):
+    identifier = "AABBCCDDEEFF"
+    example = {"AABBCCDDEEFF": {"name": "Fone\n Bluetooth", "paired": True, "connected": True}}
+
+    @patch("wifi_bridge.bluetooth_devices")
+    def test_snapshot_keeps_id_and_sanitizes_name(self, devices):
+        devices.return_value = ("windows", self.example)
+        bridge = wifi.Bluetooth(None)
+        self.assertIn(b"D AABBCCDDEEFF 11 Fone Bluetooth\n", bridge.snapshot())
+        self.assertEqual(bridge.inventory(), b"YBT W\n1 Fone Bluetooth\n.\n")
+
+    @patch("wifi_bridge.Bluetooth.action")
+    @patch("wifi_bridge.bluetooth_devices")
+    def test_unknown_targets_cannot_request_host_actions(self, devices, action):
+        devices.return_value = ("windows", self.example)
+        bridge = wifi.Bluetooth(None)
+        bridge.snapshot()
+        self.assertIn(b"R UNKNOWN\n", bridge.execute("pair", "112233445566"))
+        action.assert_not_called()
+
+    @patch("wifi_bridge.windows_bluetooth")
+    @patch("wifi_bridge.bluetooth_devices")
+    def test_output_is_reported_only_after_opening_endpoint(self, devices, windows):
+        from unittest.mock import Mock
+        devices.return_value = ("windows", self.example)
+        windows.return_value = {"endpoints": ["render"]}
+        audio = Mock(selected="", failed=False)
+        bridge = wifi.Bluetooth(audio)
+        bridge.snapshot()
+        audio.select.return_value = False
+        self.assertIn(b"R NOOUTPUT\n", bridge.execute("output", self.identifier))
+        def select(identity, endpoint):
+            audio.selected = identity
+            return endpoint == "render"
+        audio.select.side_effect = select
+        response = bridge.execute("output", self.identifier)
+        self.assertIn(b"R OUTPUT\n", response)
+        self.assertIn(b"A AABBCCDDEEFF\n", response)
+
+
 if __name__ == "__main__":
     unittest.main()

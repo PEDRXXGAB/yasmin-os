@@ -74,8 +74,14 @@ impl Desktop {
             let cpu = crate::arch::cpu_meter::current_percent();
             self.assist_reply = format!("Sistema saudável: RAM {} MB / {} MB em uso | CPU atual: {}%.", used, tot, cpu);
         } else if q.contains("som") || q.contains("music") || q.contains("audio") {
-            audio::play_startup_chime();
-            self.assist_reply = format!("Tocando acorde de áudio no dispositivo: {}", audio::device_name());
+            if self.dnd_mode {
+                self.assist_reply = String::from("O modo silencioso está ligado.");
+            } else if audio::is_muted() || audio::volume() == 0 {
+                self.assist_reply = String::from("A saída de áudio está sem volume.");
+            } else {
+                self.system_sound(audio::SystemSound::Start);
+                self.assist_reply = format!("Som de teste no dispositivo {}", audio::device_name());
+            }
         } else if q.contains("bloquear") || q.contains("lock") {
             self.assist_reply = String::from("Bloqueando sessão...");
             self.lock_session(sh);

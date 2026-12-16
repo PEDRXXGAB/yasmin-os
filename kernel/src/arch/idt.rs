@@ -155,6 +155,14 @@ extern "x86-interrupt" fn gpf_handler(sf: InterruptStackFrame, code: u64) {
 
 extern "x86-interrupt" fn page_fault_handler(sf: InterruptStackFrame, error_code: PageFaultErrorCode) {
     use x86_64::registers::control::Cr2;
+    let fault_addr = Cr2::read().map_or(0, |a| a.as_u64());
+    if !error_code.contains(PageFaultErrorCode::PROTECTION_VIOLATION)
+        && fault_addr >= 0x1000
+        && fault_addr < 0x0000_7FFF_FFFF_F000
+        && crate::subsystems::linux::try_handle_demand_page_fault(fault_addr)
+    {
+        return;
+    }
     let from_user = (sf.code_segment.0 & 3) == 3;
     let rip = sf.instruction_pointer.as_u64();
     serial_println!(

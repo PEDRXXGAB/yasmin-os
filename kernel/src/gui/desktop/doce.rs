@@ -5,7 +5,7 @@ use alloc::format;
 use alloc::string::String;
 
 use super::{ClickAction, Desktop, WindowId};
-use crate::drivers::{audio, keyboard::KeyEvent};
+use crate::drivers::keyboard::KeyEvent;
 use crate::fs::fat32;
 use crate::shell::Shell;
 
@@ -165,15 +165,13 @@ impl Desktop {
                         let _ = fat32::create_dir(udir.first_cluster, &names[i].to_ascii_uppercase());
                     }
                 }
-                if !self.dnd_mode { audio::play_tone(880, 45); }
-                self.notif_history.push((String::from("Contas de Usuario"), format!("Sessao alternada para {}!", names[i])));
+                self.show_toast("Contas de Usuario", &format!("Sessao alternada para {}!", names[i]));
                 self.redraw_all(sh);
                 return ClickAction::None;
             }
         }
         if ly >= 226 && ly <= 254 && lx >= 16 && lx <= 240 {
-            self.dnd_mode = !self.dnd_mode;
-            self.redraw_all(sh);
+            self.toggle_quiet(sh);
         }
         ClickAction::None
     }

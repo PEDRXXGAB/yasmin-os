@@ -10,10 +10,14 @@ mod network;
 mod energy_audio;
 mod dialog;
 mod extras;
+mod peek;
+mod wallpapers;
+mod visual;
 mod explorer;
 mod files;
 mod overlay;
 mod panels;
+mod tray_messages;
 mod session;
 mod setup;
 mod shell_ui;
@@ -458,6 +462,7 @@ pub struct Desktop {
     pub(super) bg_buf: &'static mut [u32],
     blur_tmp: Vec<u32>,
     pub(super) font: ArialFont,
+    file_previews: Vec<explorer::FilePreview>,
     pub(super) theme: ThemeAssets,
 
     pub bar_h: usize,
@@ -481,6 +486,8 @@ pub struct Desktop {
     flip_surface:Option<&'static mut [u32]>,
     caption_hot: Option<(WindowId,usize)>,
     pub active_wallpaper: usize,
+    wallpaper_collection: wallpapers::Collection,
+    visual: visual::Visual,
     pub photo_name: String,
     pub photo_img: Option<qoi::RgbaImage>,
     pub screen_mode: ScreenMode,
@@ -516,7 +523,13 @@ pub struct Desktop {
     welcome: welcome::Welcome,
     aero: aero::Aero,
     pub glass_tint: usize,
+    auto_glass: bool,
+    wallpaper_tint: (u8,u8,u8),
+    lock_backdrop: Vec<u32>,
+    lock_minute: u8,
     pub taskbar_hover: Option<usize>,
+    peek: peek::Peek,
+    taskbar_order: Vec<WindowId>,
     pub toast: Option<(String, String, u64)>,
     pub screensaver_active: bool,
     pub last_activity_sec: u64,
@@ -571,15 +584,15 @@ pub struct Desktop {
     network: network::Panel,
     sidebar: sidebar::Sidebar,
     controls: energy_audio::Controls,
-    pub bt_enabled: bool,
-    pub bt_connected: Option<String>,
-    pub notif_history: Vec<(String, String)>,
+    notifications: tray_messages::Messages,
     pub dark_theme: bool,
     calc_path: String,
     pub calc_cells: Vec<String>,
     pub calc_sel: (usize, usize),
 
     pub menu_open: bool,
+    start_open_tick: Option<u64>,
+    start_backdrop: Vec<u32>,
     power_options: bool,
     pub menu_hover: Option<(bool, usize)>,
     pub hover_icon: Option<usize>,
@@ -646,8 +659,8 @@ impl Desktop {
         };
         rects[2] = WindowRect { x: 210usize.min(work_w.saturating_sub(pad_w)), y: 88, w: pad_w, h: pad_h };
         rects[3] = WindowRect { x: 170usize.min(work_w.saturating_sub(con_w)), y: 74, w: con_w, h: con_h };
-        let per_w = 560usize.min(work_w.saturating_sub(124));
-        let per_h = 410usize.min(bar_y.saturating_sub(62));
+        let per_w = 806usize.min(work_w.saturating_sub(32));
+        let per_h = 500usize.min(bar_y.saturating_sub(32));
         rects[4] = WindowRect { x: 185usize.min(work_w.saturating_sub(per_w)), y: 66, w: per_w, h: per_h };
         let pho_w = 600usize.min(work_w.saturating_sub(120));
         let pho_h = 410usize.min(bar_y.saturating_sub(58));
@@ -755,6 +768,8 @@ impl Desktop {
             alt_tab: None,
             flip3d: None, flip_surface:None,caption_hot:None,
             active_wallpaper: 0,
+            wallpaper_collection: wallpapers::Collection::default(),
+            visual: visual::Visual::default(),
             photo_name: String::new(),
             photo_img: None,
             screen_mode: ScreenMode::Desktop,
@@ -783,8 +798,15 @@ impl Desktop {
             update_progress: 0,
             welcome: welcome::Welcome::default(),
             aero: aero::Aero::default(),
+            file_previews: Vec::new(),
             glass_tint: 0,
+            auto_glass: false,
+            wallpaper_tint: (156,212,244),
+            lock_backdrop: Vec::new(),
+            lock_minute: u8::MAX,
             taskbar_hover: None,
+            peek: peek::Peek::default(),
+            taskbar_order: Vec::new(),
             toast: None,
             screensaver_active: false,
             last_activity_sec: 0,
@@ -841,13 +863,12 @@ impl Desktop {
             network:network::Panel::default(),
             sidebar:sidebar::Sidebar::default(),
             controls:energy_audio::Controls::default(),
-            bt_enabled: true,
-            bt_connected: None,
-            notif_history: Vec::new(),
+            notifications: tray_messages::Messages::default(),
             dark_theme: false,
             calc_path: "C:/YASMIN/PLANILHA.CSV".into(),
             calc_cells: v4::default_calc_cells(),
             calc_sel: (3, 5),
+            start_open_tick: None, start_backdrop: Vec::new(),
             power_options:false, menu_open: false, menu_hover: None, hover_icon: None,
             menu_x: 0, menu_y: bar_y.saturating_sub(menu_h), menu_w, menu_h,
             cursor_x: w / 2, cursor_y: h / 2,
@@ -868,7 +889,7 @@ impl Desktop {
     }
 
     pub(crate) fn top_visible_window(&self) -> Option<WindowId> {
-        self.z_order.iter().rev().copied().find(|id| !self.minimized[id.index()])
+        self.z_order.iter().rev().copied().find(|id| !self.minimized[id.index()] && self.win_workspace[id.index()]==self.active_workspace)
     }
 
     pub fn is_console_active(&self) -> bool { self.dialog.is_none() && self.top_visible_window() == Some(WindowId::Console) }
@@ -884,12 +905,12 @@ impl Desktop {
     }
     pub fn handle_notepad_key(&mut self, ev: KeyEvent) -> bool { self.notepad.handle_key(ev) }
 
-    pub fn redraw_notepad_only(&mut self) {
+    pub fn redraw_notepad_only(&mut self, sh: &Shell) {
         if !self.is_notepad_active() || self.menu_open { return; }
+        if self.peek_is_showing() { self.redraw_all(sh); return; }
         let r = self.rects[WindowId::Notepad.index()];
         self.draw_notepad_content(r.x + 8, r.y + 31, r.w.saturating_sub(16), r.h.saturating_sub(39));
         self.cache_window(WindowId::Notepad,r);
-        self.draw_aero_peek();
         self.present_rect(r.x + 8, r.y + 31, r.w.saturating_sub(16), r.h.saturating_sub(39));
     }
 
@@ -899,7 +920,7 @@ impl Desktop {
         let r = self.rects[WindowId::Console.index()];
         self.draw_console_inner(r.x + 8, r.y + 31, r.w.saturating_sub(16), r.h.saturating_sub(39), sh);
         self.cache_window(WindowId::Console,r);
-        if self.taskbar_hover.is_some(){self.redraw_all(sh);return;}
+        if self.peek_is_showing(){self.redraw_all(sh);return;}
         self.present_rect(r.x + 8, r.y + 31, r.w.saturating_sub(16), r.h.saturating_sub(39));
     }
 
@@ -1136,7 +1157,7 @@ impl Desktop {
 
     pub(super) fn is_rect_covered_by_window(&self, target: WindowRect) -> bool {
         self.z_order.iter().any(|&id| {
-            !self.minimized[id.index()] && {
+            !self.minimized[id.index()] && self.win_workspace[id.index()] == self.active_workspace && {
                 let wr = self.rects[id.index()];
                 rects_overlap(target.x, target.y, target.w, target.h, wr.x, wr.y, wr.w + 12, wr.h + 12)
             }
@@ -1286,6 +1307,7 @@ impl Desktop {
         self.draw_desktop_icons();
         if !self.has_maximized_window() {
             self.draw_sidebar_full();
+            self.draw_floating_gadgets();
         }
         let order = self.z_order.clone();
         for id in order {
@@ -1295,8 +1317,10 @@ impl Desktop {
         }
         self.draw_exit();
         self.draw_snap_preview();
+        self.draw_workspace_slide();
         self.draw_taskbar_full();
-        self.draw_aero_peek();
+        self.draw_aero_peek(sh);
+        self.draw_workspace_overview();
         if self.menu_open { self.draw_start_menu_inner(); }
         self.draw_toast();
         self.draw_tray_popup();
@@ -1310,7 +1334,7 @@ impl Desktop {
     }
 
     pub fn tick_animations(&mut self, sh: &Shell) -> bool {
-        let mut any = self.advance_exit() | self.animate_flip();
+        let mut any = self.advance_exit() | self.animate_flip() | self.advance_start_animation() | self.advance_peek() | self.context_animating() | self.advance_workspace();
         for v in self.win_anim.iter_mut() {
             if *v < 255 {
                 *v = v.saturating_add(44);
@@ -1337,8 +1361,16 @@ impl Desktop {
             format!("[AERO]\nTEMA=WINDOWS_VISTA\nWALLPAPER={}\nGLASS={}\n", preset_idx, glass_tint)
         };
         let mut cfg=format!("{}DARK={}\nVOLUME={}\n",cfg,self.dark_theme as u8,crate::drivers::audio::volume());
+        self.visual.save(&mut cfg);
         let _=writeln!(cfg,"POWER={}",self.power_mode);
+        let _=writeln!(cfg,"GLASS_AUTO={}\nWALL_MODE={}",u8::from(self.auto_glass),self.wallpaper_collection.placement.key());
+        let _=writeln!(cfg,"QUIET={}",u8::from(self.dnd_mode));
         let _=writeln!(cfg,"GADGETS={}",self.sidebar.mask);
+        for (i, position) in self.sidebar.floating.iter().enumerate() {
+            if let Some((x, y)) = position {
+                let _ = writeln!(cfg, "FLOAT{i}={x},{y}");
+            }
+        }
         for line in self.sidebar.note.split('\n'){let _=writeln!(cfg,"NOTE={}",line);}
         let _=writeln!(cfg,"WELCOME={}", self.welcome.startup as u8);
         let _=writeln!(cfg,"TRANSPARENCY={}\nBLUR={}",self.aero.transparency,self.aero.blur);
@@ -1346,11 +1378,21 @@ impl Desktop {
         let _ = fat32::save_file_exact(dir, "CONFIG.INI", cfg.as_bytes());
     }
 
-    fn apply_wallpaper_preset_buf(&mut self, idx: usize) {
+    fn apply_wallpaper_preset_buf(&mut self, idx: usize) -> bool {
+        if idx >= wallpapers::FIRST_VISTA {
+            let Some(photo) = wallpapers::vista_photo(idx) else { return false; };
+            let Ok(data) = miniz_oxide::inflate::decompress_to_vec_zlib_with_limit(photo.compressed, 7 * 1024 * 1024) else { return false; };
+            if !qoi::decode_wallpaper(&data, self.bg_buf, self.width, self.height, Some(self.wallpaper_collection.placement)) { return false; }
+            self.active_wallpaper = idx;
+            self.wallpaper_collection.vista = true;
+            self.sample_wallpaper_color();
+            return true;
+        }
         self.active_wallpaper = idx;
+        self.wallpaper_collection.vista = false;
         let (w, h) = (self.width, self.height);
         if idx == 0 {
-            let _ = qoi::decode_wallpaper_direct(theme::WALLPAPER_QOI, self.bg_buf, w, h);
+            let _ = qoi::decode_wallpaper(theme::WALLPAPER_QOI,self.bg_buf,w,h,Some(self.wallpaper_collection.placement));
         } else {
             for y in 0..h {
                 let ty = (y * 255 / h.max(1)) as u32;
@@ -1371,9 +1413,18 @@ impl Desktop {
                 }
             }
         }
+        self.sample_wallpaper_color();
+        true
     }
 
     fn load_saved_theme_from_disk(&mut self) {
+        self.dnd_mode = false;
+        self.auto_glass = false;
+        self.visual=visual::Visual::default();
+        self.font.set_ui_growth(0);
+        self.wallpaper_collection.placement = qoi::Placement::Fill;
+        self.wallpaper_collection.pending = qoi::Placement::Fill;
+        self.wallpaper_collection.selected = None;
         if !fat32::is_mounted() { return; }
         let root = fat32::root_cluster();
         let Some(ydir) = fat32::find_entry(root, "YASMIN").filter(|e| e.is_dir) else { return; };
@@ -1399,9 +1450,28 @@ impl Desktop {
                 continue;
             }
             let l = line.trim();
+            if let Some((key, value)) = l.split_once('=') {
+                if let (Some(i), Some((x, y))) = (
+                    key.strip_prefix("FLOAT").and_then(|i| i.parse::<usize>().ok()),
+                    value.split_once(','),
+                ) {
+                    if let (Some(position), Ok(x), Ok(y)) =
+                        (self.sidebar.floating.get_mut(i), x.parse::<usize>(), y.parse::<usize>())
+                    {
+                        *position = Some((x.min(self.width.saturating_sub(136)), y.min(self.bar_y.saturating_sub(148))));
+                    }
+                }
+            }
             if let Some(mask)=l.strip_prefix("GADGETS=").and_then(|v|v.parse::<u8>().ok()){self.sidebar.mask=mask&63;}
             if let Some(mode)=l.strip_prefix("POWER=").and_then(|v|v.parse::<u8>().ok()){self.power_mode=mode.min(2);}
             self.load_aero_field(l);
+            if let Some((key,value))=l.split_once('='){self.visual.load(key,value);}
+            if let Some(v)=l.strip_prefix("GLASS_AUTO="){self.auto_glass=v=="1";}
+            if let Some(v)=l.strip_prefix("WALL_MODE=") {
+                self.wallpaper_collection.placement=qoi::Placement::parse(v);
+                self.wallpaper_collection.pending=self.wallpaper_collection.placement;
+            }
+            if let Some(v)=l.strip_prefix("QUIET="){self.dnd_mode=v=="1";}
             if let Some(v)=l.strip_prefix("WELCOME="){self.welcome.startup=v!="0";}
             if let Some(v)=l.strip_prefix("DARK="){self.dark_theme=v=="1";}
             if let Some(n)=l.strip_prefix("VOLUME=").and_then(|v|v.parse::<u8>().ok()){crate::drivers::audio::set_volume(n.min(100));}
@@ -1418,29 +1488,39 @@ impl Desktop {
                 if !v.is_empty() { custom_name = Some(v); }
             }
         }
-        if let Some(cname) = custom_name {
-            let img_entry = fat32::file_location(cname).ok().and_then(|(dir,name)|fat32::find_entry(dir,name))
-                .or_else(||fat32::find_entry(ydir.first_cluster, cname))
-                .or_else(|| fat32::find_entry(root, cname));
-            if let Some(e) = img_entry {
-                if let Ok(ibytes) = fat32::read_file(&e, 2 * 1024 * 1024) {
-                    if let Some(img) = qoi::decode_image_auto(&ibytes) {
-                        qoi::fill_bg_from_image(self.bg_buf, self.width, self.height, &img);
-                        self.custom_wallpaper=Some(cname.into());self.active_wallpaper = 99;
-                        return;
-                    }
-                }
-            }
-        }
-        if let Some(p) = preset {
-            if p > 0 {
-                self.apply_wallpaper_preset_buf(p);
-            }
-        }
+        self.font.set_ui_growth(self.visual.text);
+        if custom_name.is_some_and(|name| self.apply_custom_wallpaper(name)) { return; }
+        self.apply_wallpaper_preset_buf(preset.unwrap_or(0));
+    }
+
+    fn apply_custom_wallpaper(&mut self, name: &str) -> bool {
+        let root = fat32::root_cluster();
+        let entry = fat32::file_location(name).ok()
+            .and_then(|(dir, file)| fat32::find_entry(dir, file))
+            .or_else(|| fat32::find_entry(root, "YASMIN")
+                .and_then(|dir| fat32::find_entry(dir.first_cluster, name)))
+            .or_else(|| fat32::find_entry(root, name));
+        let Some(entry) = entry else { return false };
+        let Ok(bytes) = fat32::read_complete(&entry, 2 * 1024 * 1024) else { return false };
+        let Some(image) = qoi::decode_image_auto(&bytes) else { return false };
+        qoi::fill_bg_from_image(self.bg_buf, self.width, self.height, &image);
+        self.custom_wallpaper = Some(name.into());
+        self.active_wallpaper = 99;
+        self.sample_wallpaper_color();
+        true
     }
 
     pub fn apply_wallpaper_preset(&mut self, idx: usize, sh: &Shell) {
-        self.apply_wallpaper_preset_buf(idx);
+        let previous=self.wallpaper_collection.placement;
+        self.wallpaper_collection.placement=self.wallpaper_collection.pending;
+        if !self.apply_wallpaper_preset_buf(idx) {
+            self.wallpaper_collection.placement=previous;
+            self.show_toast("Papel de Parede", "Não foi possível carregar a imagem.");
+            self.redraw_all(sh);
+            return;
+        }
+        self.custom_wallpaper = None;
+        self.wallpaper_collection.selected = None;
         self.save_theme_config(idx, None, self.glass_tint);
         self.show_toast("Papel de Parede", "Papel de parede salvo no perfil");
         self.redraw_all(sh);
@@ -1505,6 +1585,7 @@ impl Desktop {
     pub fn handle_scroll(&mut self, delta: i8, sh: &Shell) {
         if self.tray_popup==Some(TrayPopup::Audio)&&delta!=0{self.volume_step(delta<0,sh);return;}
         if self.tray_popup==Some(TrayPopup::Network){self.scroll_network(delta,sh);return;}
+        if matches!(self.tray_popup,Some(TrayPopup::Notifications|TrayPopup::Bluetooth)){self.scroll_messages(delta,sh);return;}
         if self.flip3d.is_some(){self.rotate_flip(delta<0,sh);return;}
         if self.picker_scroll(delta,sh){return;}
         if self.screen_mode != ScreenMode::Desktop || delta == 0 { return; }
@@ -1513,8 +1594,7 @@ impl Desktop {
         } else if self.top_visible_window() == Some(WindowId::Explorer) {
             self.explorer_scroll(delta,sh);
         } else if let Some(WindowId::App(slot)) = self.top_visible_window() {
-            let code = if delta < 0 { 0x11u8 } else { 0x12u8 };
-            if let Some(pid) = app_host::push_event(slot, AppEvent::KeyChar(code)) {
+            if let Some(pid) = app_host::push_event(slot, AppEvent::MouseWheel(delta)) {
                 crate::sched::wake_pid(pid);
             }
         }
@@ -1552,7 +1632,7 @@ impl Desktop {
                     let _ = self.handle_notepad_key(KeyEvent::Char(c));
                 }
             }
-            self.redraw_notepad_only();
+            self.redraw_notepad_only(sh);
         } else if self.is_console_active() {
             for c in clip.chars() {
                 if !c.is_control() {
@@ -1596,54 +1676,6 @@ impl Desktop {
         self.draw_text_shadow_bold(btn_x + 14, btn_y + 6, "Definir como Papel de Parede", 11, (255, 255, 255), btn_w - 20);
     }
 
-    pub(super) fn draw_personalize_content(&mut self, bx: usize, by: usize, bw: usize, _bh: usize) {
-        self.draw_vista_command_bar(bx, by, bw, "Aero 2.0   •   Personalizar tema");
-        let cy = by + 34;
-        self.draw_text_bold(bx + 18, cy + 6, "Escolha um Plano de Fundo da Área de Trabalho ou Cor Sólida:", 13, (22, 72, 122), bw.saturating_sub(36));
-
-        let presets: [(&str, (u8, u8, u8), (u8, u8, u8)); 8] = [
-            ("Yasmin OS (Padrão)", (46, 22, 74), (218, 96, 172)),
-            ("Yasmin Roxo/Rosa", (68, 22, 124), (226, 98, 184)),
-            ("Oceano Profundo", (8, 46, 98), (28, 152, 212)),
-            ("Esmeralda 6801", (10, 74, 62), (144, 204, 58)),
-            ("Azul Vista (Cor)", (22, 76, 138), (22, 76, 138)),
-            ("Verde Petróleo", (11, 88, 92), (11, 88, 92)),
-            ("Roxo Real (Cor)", (72, 24, 118), (72, 24, 118)),
-            ("Grafite Escuro", (28, 34, 43), (28, 34, 43)),
-        ];
-
-        let cols = 4usize;
-        let card_w = (bw.saturating_sub(60)) / cols;
-        let card_h = 78usize;
-        for (i, (label, c1, c2)) in presets.iter().enumerate() {
-            let r_idx = i / cols;
-            let c_idx = i % cols;
-            let px = bx + 18 + c_idx * (card_w + 8);
-            let py = cy + 36 + r_idx * (card_h + 14);
-            let selected = self.active_wallpaper == i;
-            self.fill_rect(px, py, card_w, card_h, if selected { (34, 132, 218) } else { (194, 212, 228) });
-            self.fill_rect(px + 2, py + 2, card_w - 4, card_h - 4, if selected { (226, 244, 255) } else { (252, 254, 255) });
-            self.fill_vgrad(px + 6, py + 6, card_w - 12, 48, *c1, *c2);
-            let tw = self.font.measure_width(label, 11);
-            self.draw_text_bold(px + card_w.saturating_sub(tw) / 2, py + 58, label, 11, (20, 48, 76), card_w - 8);
-        }
-
-        let foot_y = cy + 36 + 2 * (card_h + 14) + 2;
-        self.draw_text_bold(bx + 18, foot_y, "Vidro Aero:", 11, (22, 72, 122), 90);
-        for (gi, (gname, gc, _)) in extras::GLASS_PALETTES.iter().enumerate() {
-            let gx = bx + 84 + gi * 62;
-            let sel = self.glass_tint == gi;
-            self.fill_rect(gx, foot_y - 3, 60, 22, if sel { (20, 96, 184) } else { (176, 196, 214) });
-            self.fill_rect(gx + 2, foot_y - 1, 56, 18, *gc);
-            self.draw_text_shadow(gx + 4, foot_y + 1, gname, 10, (255, 255, 255), 56);
-        }
-        self.draw_glass_controls(bx,foot_y+34,bw);
-        // Botao Modo Escuro Obsidian Dark
-        let dx_btn = bx + bw.saturating_sub(106);
-        self.fill_rect(dx_btn, foot_y - 3, 92, 22, if self.dark_theme { (32, 148, 86) } else { (34, 48, 66) });
-        self.draw_text_shadow(dx_btn + 8, foot_y + 1, if self.dark_theme { "Obsidian: ON" } else { "Obsidian Dark" }, 10, (255, 255, 255), 82);
-    }
-
     pub fn open_or_focus(&mut self, id: WindowId, sh: &Shell) {
         let idx = id.index();
         self.clear_transition(id);
@@ -1651,7 +1683,7 @@ impl Desktop {
         self.minimized[idx] = false;
         self.win_workspace[idx] = self.active_workspace;
         if was_hidden {
-            self.win_anim[idx] = 36;
+            self.win_anim[idx] = if self.visual.reduce_motion{255}else{36};
         }
         if id != WindowId::Notepad { self.notepad.open_menu = None; }
         self.z_order.retain(|&w| w != id);
@@ -1824,19 +1856,8 @@ impl Desktop {
 
     pub fn handle_hover(&mut self, mx: usize, my: usize, sh: &Shell) {
         if self.screen_mode != ScreenMode::Desktop { return; }
-        if let Some(ref mut cm) = self.context_menu {
-            let hover = if mx >= cm.x && mx < cm.x + cm.w && my >= cm.y + 5 && my < cm.y + cm.h.saturating_sub(5) {
-                let idx = (my - (cm.y + 5)) / 26;
-                if idx < cm.items.len() { Some(idx) } else { None }
-            } else {
-                None
-            };
-            if hover != cm.hover {
-                cm.hover = hover;
-                let (cx, cy, cw, ch) = (cm.x, cm.y, cm.w, cm.h);
-                self.draw_context_menu();
-                self.present_rect(cx, cy, cw + 10, ch + 10);
-            }
+        if self.context_menu.is_some() {
+            self.context_hover(mx,my,sh);
             return;
         }
         if self.menu_open {
@@ -1850,6 +1871,14 @@ impl Desktop {
         if self.dialog.is_some() { return; }
 
         if self.tray_popup.is_some(){return;}
+        if let Some(id) = self.peek_hover(mx,my) {
+            let hover = self.taskbar_order.iter().position(|&w| w == id);
+            if self.taskbar_hover != hover {
+                self.taskbar_hover = hover;
+                self.redraw_all(sh);
+            }
+            return;
+        }
         let hot=self.caption_at(mx,my);
         if hot!=self.caption_hot {self.caption_hot=hot;self.redraw_all(sh);}
         if self.top_visible_window()==Some(WindowId::Explorer) && self.tray_popup.is_none() {
@@ -1858,7 +1887,7 @@ impl Desktop {
         // Hover Aero Peek na barra de tarefas
         let mut new_tb_hover = None;
         if my >= self.bar_y {
-            for i in 0..self.z_order.len() {
+            for i in 0..self.taskbar_order.len() {
                 if self.taskbar_button_rect(i).contains(mx, my) {
                     new_tb_hover = Some(i);
                     break;
@@ -1872,8 +1901,10 @@ impl Desktop {
 
         // Hover azul-vidro estilo Vista nos icones da Area de Trabalho (so quando nao coberto por janela!)
         let mut new_icon = None;
-        if my < self.bar_y {
-            let covered = self.z_order.iter().any(|&id| !self.minimized[id.index()] && self.rects[id.index()].contains(mx, my));
+        if my < self.bar_y && !self.visual.hide_icons {
+            let covered = self.z_order.iter().any(|&id| !self.minimized[id.index()]
+                && self.win_workspace[id.index()] == self.active_workspace
+                && self.rects[id.index()].contains(mx, my));
             if !covered {
                 for i in 0..DESKTOP_ICONS.len() {
                     if self.icon_rect(i).contains(mx, my) { new_icon = Some(i); break; }
@@ -1887,7 +1918,14 @@ impl Desktop {
     }
 
     pub fn handle_left_click(&mut self, mx: usize, my: usize, sh: &mut Shell) -> ClickAction {
-        self.taskbar_hover=None;
+        let thumbnail = self.peek_hit(mx,my);
+        let dismiss_thumb = self.peek_is_showing();
+        self.dismiss_peek();
+        if let Some(id) = thumbnail {
+            self.open_or_focus(id,sh);
+            return ClickAction::None;
+        }
+        if dismiss_thumb { self.redraw_all(sh); }
         if self.screen_mode == ScreenMode::Oobe {
             self.handle_oobe_click(mx, my, sh);
             return ClickAction::None;
@@ -1896,6 +1934,7 @@ impl Desktop {
             self.handle_lock_click(mx, my, sh);
             return ClickAction::None;
         }
+        if self.click_workspace_overview(mx,my,sh){return ClickAction::None;}
         if self.dialog.is_some() {
             if self.handle_dialog_click(mx, my) { self.redraw_all(sh); }
             return ClickAction::None;
@@ -1906,14 +1945,14 @@ impl Desktop {
             return act;
         }
 
-        if let Some(idx) = self.hit_context_menu(mx, my) {
-            let action = self.context_menu.as_ref().map(|cm| cm.items[idx].action);
+        if let Some(action) = self.hit_context_menu(mx, my) {
+            if action==overlay::ContextAction::DesktopView {
+                self.context_hover(mx,my,sh);
+                return ClickAction::None;
+            }
             self.context_menu = None;
             self.redraw_all(sh);
-            if let Some(act) = action {
-                return self.execute_context_action(act, sh);
-            }
-            return ClickAction::None;
+            return self.execute_context_action(action,sh);
         }
         if self.context_menu.is_some() {
             self.context_menu = None;
@@ -1943,15 +1982,16 @@ impl Desktop {
             let ws_x0 = self.width.saturating_sub(Self::TRAY_W + 52);
             if mx >= ws_x0 && mx < ws_x0 + 48 {
                 let ws = ((mx - ws_x0) / 12).min(3) as u8;
-                self.active_workspace = ws;
-                self.show_toast("Área de Trabalho", &format!("Desktop Virtual {} ativo", ws + 1));
-                self.redraw_all(sh);
+                self.select_workspace(ws,sh);
                 return ClickAction::None;
             }
-            let open_list = self.z_order.clone();
-            for (i, id) in open_list.iter().enumerate() {
+            for (i, &id) in self.taskbar_order.iter().enumerate() {
                 if self.taskbar_button_rect(i).contains(mx, my) {
-                    self.open_or_focus(*id, sh);
+                    if self.top_visible_window() == Some(id) && self.win_workspace[id.index()] == self.active_workspace {
+                        self.minimize_window(id, sh);
+                    } else {
+                        self.open_or_focus(id, sh);
+                    }
                     return ClickAction::None;
                 }
             }
@@ -1961,7 +2001,7 @@ impl Desktop {
         // 4. Janelas abertas (Z-order frente -> tras)
         let rev_order: Vec<WindowId> = self.z_order.iter().rev().copied().collect();
         for id in rev_order {
-            if self.minimized[id.index()] { continue; }
+            if self.minimized[id.index()] || self.win_workspace[id.index()] != self.active_workspace { continue; }
             let r = self.rects[id.index()];
             if !r.contains(mx, my) { continue; }
             if self.top_visible_window() != Some(id) { self.open_or_focus(id, sh); }
@@ -2070,6 +2110,7 @@ impl Desktop {
             // Explorador C:\ (Barra Azul Superior + Links Favoritos + Lista de arquivos/apps)
             if id == WindowId::Explorer {
                 if let Some(idx)=self.explorer_entry_at(r,mx,my) {
+                    if !self.select_explorer_entry(idx) { self.redraw_all(sh); return ClickAction::None; }
                     if let Some(entry) = self.explorer.entries.get(idx).cloned() {
                         if entry.is_dir {
                             self.explorer.enter_dir(&entry);
@@ -2325,6 +2366,8 @@ impl Desktop {
                     if let Some(ref img) = self.photo_img {
                         qoi::fill_bg_from_image(self.bg_buf, self.width, self.height, img);
                         self.active_wallpaper = 99;
+                        self.wallpaper_collection.selected=None;
+                        self.sample_wallpaper_color();
                         self.custom_wallpaper=Some(self.photo_name.clone());
                         self.save_theme_config(99, Some(&self.photo_name), self.glass_tint);
                         self.redraw_all(sh);
@@ -2333,45 +2376,18 @@ impl Desktop {
                 }
             }
 
-            // Miniaturas clicaveis na janela Personalizar (Wallpaper & Cores do Vidro Aero)
             if id == WindowId::Personalize {
-                let (bx, bby, bw) = (r.x + border, r.y + top_h, r.w.saturating_sub(border * 2));
-                let cy = bby + 34;
-                let card_w = (bw.saturating_sub(60)) / 4;
-                let card_h = 78usize;
-                for i in 0..8 {
-                    let px = bx + 18 + (i % 4) * (card_w + 8);
-                    let py = cy + 36 + (i / 4) * (card_h + 14);
-                    if mx >= px && mx < px + card_w && my >= py && my < py + card_h {
-                        self.apply_wallpaper_preset(i, sh);
-                        return ClickAction::None;
-                    }
-                }
-                let foot_y = cy + 36 + 2 * (card_h + 14) + 2;
-                if self.glass_click(mx,my,bx,foot_y+34,bw,sh){return ClickAction::None;}
-                if my >= foot_y.saturating_sub(4) && my < foot_y + 22 {
-                    let dx_btn = bx + bw.saturating_sub(106);
-                    if mx >= dx_btn && mx < dx_btn + 92 {
-                        self.dark_theme = !self.dark_theme;self.save_theme_to_disk();
-                        self.notepad.dark_mode = self.dark_theme;
-                        self.show_toast("Tema do Sistema", if self.dark_theme { "Modo Vista Obsidian Dark ativado!" } else { "Modo Vista Claro ativado!" });
-                        self.redraw_all(sh);
-                        return ClickAction::None;
-                    }
-                    for gi in 0..extras::GLASS_PALETTES.len() {
-                        let gx = bx + 84 + gi * 62;
-                        if mx >= gx && mx < gx + 60 {
-                            self.set_glass_tint(gi);
-                            self.redraw_all(sh);
-                            return ClickAction::None;
-                        }
-                    }
-                }
+                let bx = r.x + border;
+                let by = r.y + top_h;
+                let bw = r.w.saturating_sub(border * 2);
+                let bh = r.h.saturating_sub(top_h + border);
+                self.click_wallpaper_panel(mx,my,bx,by,bw,bh,sh);
             }
             return ClickAction::None;
         }
 
         // 5. Icones da Area de Trabalho
+        if self.visual.hide_icons { return ClickAction::None; }
         for i in 0..DESKTOP_ICONS.len() {
             if self.icon_rect(i).contains(mx, my) {
                 match i {

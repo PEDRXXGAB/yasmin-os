@@ -16,6 +16,7 @@ pub enum AppEvent {
     MouseDown { x: u16, y: u16 },
     MouseMove { x: u16, y: u16, left_down: bool },
     KeyChar(u8),
+    MouseWheel(i8),
 }
 
 pub struct AppWindowSlot {

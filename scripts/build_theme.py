@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-import os, math, struct
+import os, math, struct, zlib
 from PIL import Image, ImageDraw, ImageFilter, ImageChops
 
 LANCZOS = getattr(Image, "Resampling", Image).LANCZOS
@@ -120,42 +120,43 @@ def make_vista_aurora_wallpaper() -> Image.Image:
 
     return img.resize((1280, 800), LANCZOS)
 
-def make_vista_start_orb(logo_src: Image.Image) -> Image.Image:
-    # Verdadeiro Botao Iniciar Orb 3D do Windows Vista (4x supersampled -> 40x40)
-    S = 200
-    orb = Image.new("RGBA", (S, S), (0, 0, 0, 0))
+def make_vista_start_orb(logo_src: Image.Image, active=False) -> Image.Image:
+    size = 200
+    orb = Image.new("RGBA", (size, size), (0, 0, 0, 0))
+    shadow = Image.new("RGBA", orb.size)
+    ImageDraw.Draw(shadow).ellipse((10, 15, 190, 196), fill=(0, 0, 0, 145))
+    orb = Image.alpha_composite(orb, shadow.filter(ImageFilter.GaussianBlur(7)))
 
-    sh = Image.new("RGBA", (S, S), (0, 0, 0, 0))
-    ImageDraw.Draw(sh).ellipse([10, 14, S - 10, S - 6], fill=(0, 0, 0, 155))
-    sh = sh.filter(ImageFilter.GaussianBlur(radius=8))
-    orb = Image.alpha_composite(orb, sh)
+    draw = ImageDraw.Draw(orb)
+    draw.ellipse((12, 12, 188, 188), fill=(14, 20, 30, 255))
+    draw.ellipse((16, 16, 184, 184), fill=(168, 194, 215, 255) if active else (103, 119, 137, 255))
+    mask = Image.new("L", orb.size)
+    ImageDraw.Draw(mask).ellipse((20, 20, 180, 180), fill=255)
+    face = Image.new("RGBA", orb.size)
+    face_draw = ImageDraw.Draw(face)
+    for y in range(size):
+        light = max(0, 95 - y)
+        c = ((25 + light // 5, 39 + light // 5, 68 + light // 4)
+             if active else (20 + light // 12, 25 + light // 11, 37 + light // 10))
+        face_draw.line((0, y, size - 1, y), fill=(*c, 255))
+    orb.paste(face, (0, 0), mask)
 
-    d = ImageDraw.Draw(orb)
-    # Aro externo grafite escuro + borda interna prata brilhante
-    d.ellipse([12, 12, S - 12, S - 12], fill=(18, 26, 36, 255))
-    d.ellipse([16, 16, S - 16, S - 16], fill=(176, 202, 226, 240))
-    d.ellipse([21, 21, S - 21, S - 21], fill=(14, 22, 36, 255))
+    if active:
+        glow = Image.new("RGBA", orb.size)
+        ImageDraw.Draw(glow).ellipse((29, 103, 171, 181), fill=(111, 173, 255, 155))
+        glow = glow.filter(ImageFilter.GaussianBlur(17))
+        glow.putalpha(ImageChops.multiply(glow.getchannel("A"), mask))
+        orb = Image.alpha_composite(orb, glow)
 
-    mask_in = Image.new("L", (S, S), 0)
-    ImageDraw.Draw(mask_in).ellipse([22, 22, S - 22, S - 22], fill=255)
+    logo = logo_src.resize((138, 138), LANCZOS)
+    orb.alpha_composite(logo, (31, 31))
 
-    # Brilho inferior ciano/violeta retroiluminado classico do Vista Orb
-    glow = Image.new("RGBA", (S, S), (0, 0, 0, 0))
-    ImageDraw.Draw(glow).ellipse([36, 102, S - 36, S - 12], fill=(76, 178, 255, 180))
-    glow = glow.filter(ImageFilter.GaussianBlur(radius=16))
-    glow.putalpha(ImageChops.multiply(glow.split()[3], mask_in))
-    orb = Image.alpha_composite(orb, glow)
-
-    # Logo original roxo e rosa do Yasmin OS centralizado
-    l_res = logo_src.resize((132, 132), LANCZOS)
-    orb.alpha_composite(l_res, (34, 34))
-
-    # Cupula de vidro especular superior (assinatura do Vista Start Orb)
-    spec = Image.new("RGBA", (S, S), (0, 0, 0, 0))
-    ImageDraw.Draw(spec).ellipse([28, 18, S - 28, 100], fill=(255, 255, 255, 132))
-    spec = spec.filter(ImageFilter.GaussianBlur(radius=3))
-    spec.putalpha(ImageChops.multiply(spec.split()[3], mask_in))
-    orb = Image.alpha_composite(orb, spec)
+    if active:
+        specular = Image.new("RGBA", orb.size)
+        ImageDraw.Draw(specular).ellipse((24, 19, 176, 89), fill=(224, 238, 255, 87))
+        specular = specular.filter(ImageFilter.GaussianBlur(4))
+        specular.putalpha(ImageChops.multiply(specular.getchannel("A"), mask))
+        orb = Image.alpha_composite(orb, specular)
 
     return orb.resize((40, 40), LANCZOS)
 
@@ -225,12 +226,27 @@ wp_path = find_asset("theme/wallpaper")
 wp = Image.open(wp_path).convert("RGBA").resize((1280, 800), LANCZOS) if wp_path else make_vista_aurora_wallpaper()
 with open("kernel/assets/theme/wallpaper.qoi", "wb") as f: f.write(encode_qoi(wp))
 
+with open("kernel/assets/theme/wallpaper_preview.qoi", "wb") as f:
+    f.write(encode_qoi(wp.resize((320, 200), LANCZOS)))
+
 # 2. Logo original roxo/rosa do Yasmin OS + Vista Start Orb 3D
 logo_path = find_asset("theme/logo")
 base_logo = Image.open(logo_path).convert("RGBA")
-with open("kernel/assets/theme/start_orb.qoi", "wb") as f: f.write(encode_qoi(make_vista_start_orb(base_logo)))
+for active, name in [(False, "start_orb"), (True, "start_orb_active")]:
+    with open(f"kernel/assets/theme/{name}.qoi", "wb") as f:
+        f.write(encode_qoi(make_vista_start_orb(base_logo, active)))
 for name, sz in [("logo_boot", 176), ("logo_big", 68), ("logo_orb", 42), ("logo_mini", 16)]:
     with open(f"kernel/assets/theme/{name}.qoi", "wb") as f: f.write(encode_qoi(base_logo.resize((sz, sz), LANCZOS)))
+
+# Store small previews for the personalization grid. Full-size JPGs stay intact.
+from pathlib import Path
+for source in Path("kernel/assets/wallpapers/vista-beta").glob("windows_vista_beta_*.jpg"):
+    with Image.open(source) as original:
+        face = original.convert("RGB")
+        face.thumbnail((1280, 800), LANCZOS)
+        source.with_suffix(".qoz").write_bytes(zlib.compress(encode_qoi(face), 9))
+        face.thumbnail((320, 200), LANCZOS)
+        source.with_suffix(".qoi").write_bytes(encode_qoi(face))
 
 # 3. Gadgets da Sidebar e botões de navegação
 from sidebar_theme import build as build_sidebar
@@ -269,5 +285,66 @@ for mini_name in ("console", "browser", "control", "winapp"):
     p_m = find_asset(f"theme/icons/{mini_name}")
     im_m = Image.open(p_m).convert("RGBA").resize((18, 18), LANCZOS)
     with open(f"kernel/assets/theme/icon_{mini_name}_mini.qoi", "wb") as f: f.write(encode_qoi(im_m))
+
+
+def make_yasmin_icon(kind, size):
+    """Small original Aero-style symbols on a supersampled canvas."""
+    im = Image.new("RGBA", (96, 96))
+    d = ImageDraw.Draw(im)
+    def face(poly, top, bottom, rim):
+        mask = Image.new("L", im.size)
+        ImageDraw.Draw(mask).polygon(poly, fill=255)
+        layer = Image.new("RGBA", im.size)
+        line = ImageDraw.Draw(layer)
+        for y in range(96):
+            line.line((0,y,95,y), fill=tuple((a*(95-y)+b*y)//95 for a,b in zip(top,bottom))+(255,))
+        im.paste(layer,(0,0),mask)
+        d.line(poly+[poly[0]], fill=rim, width=4, joint="curve")
+    if kind == "folder":
+        face([(9,24),(14,17),(40,17),(49,27),(85,27),(86,78),(11,81)],
+             (255,237,151),(188,110,27),(120,74,31))
+        d.polygon([(18,34),(75,34),(75,61),(18,62)],fill=(255,251,226))
+        face([(13,46),(87,41),(82,81),(9,83)], (255,246,165),(219,156,48),(139,89,35))
+        d.line([(17,49),(83,45)],fill=(255,250,215),width=4)
+    elif kind == "control":
+        face([(10,14),(86,14),(86,72),(10,72)],(220,247,255),(60,103,159),(36,62,94))
+        d.rounded_rectangle((16,20,80,65),radius=4,fill=(223,242,249),outline=(85,125,163),width=3)
+        for y,x in [(29,35),(42,59),(55,43)]:
+            d.line((23,y,73,y),fill=(70,111,154),width=3)
+            d.rounded_rectangle((x-6,y-5,x+6,y+5),radius=3,fill=(80,145,205),outline=(27,72,123),width=2)
+            d.line((x-4,y-3,x+4,y-3),fill=(242,251,255),width=2)
+        face([(36,72),(60,72),(66,81),(30,81)],(227,244,252),(92,132,166),(39,68,99))
+    elif kind == "network":
+        face([(7,17),(72,17),(72,63),(7,63)],(224,247,255),(88,133,177),(44,73,117))
+        face([(12,22),(67,22),(67,57),(12,57)],(100,211,255),(25,71,145),(40,86,142))
+        face([(38,43),(91,43),(91,78),(38,78)],(220,248,255),(81,120,163),(32,64,112))
+        face([(43,48),(86,48),(86,72),(43,72)],(98,217,255),(27,69,156),(57,99,154))
+        d.line((55,85,77,85),fill=(196,225,247),width=5)
+    elif kind == "audio":
+        face([(5,37),(22,37),(44,21),(44,75),(22,59),(5,59)],(249,255,255),(110,154,193),(40,72,112))
+        for r in (21,36):
+            d.arc((48-r,48-r,48+r,48+r),-45,45,fill=(31,68,108),width=10)
+            d.arc((48-r,48-r,48+r,48+r),-45,45,fill=(189,226,252),width=6)
+    elif kind in ("notice","bluetooth","bluetooth_idle"):
+        dark=(57,70,99) if kind.endswith("idle") else (28,67,134)
+        pale=(145,176,205) if kind.endswith("idle") else (109,214,255)
+        d.ellipse((8,7,88,89),fill=dark,outline=(26,46,80),width=3)
+        d.ellipse((13,12,83,84),fill=(48,104,174),outline=(188,225,251),width=3)
+        d.pieslice((17,15,79,75),195,345,fill=pale)
+        if kind=="notice":
+            d.ellipse((37,27,59,42),fill=(248,253,255))
+            d.polygon([(36,36),(60,36),(61,53),(68,64),(28,64),(35,53)],fill=(248,253,255))
+            d.ellipse((42,67,54,76),fill=(215,239,254))
+        else:
+            d.line([(31,36),(61,59),(48,71),(48,25),(61,37),(31,60)],fill=(245,252,255),width=5,joint="curve")
+    return im.resize((size,size),LANCZOS)
+
+for name,size,design in [
+    ("icon_folder",20,"folder"),("icon_control",46,"control"),("icon_control_mini",18,"control"),
+    ("tray_network",17,"network"),("tray_audio",17,"audio"),("tray_notice",16,"notice"),
+    ("tray_bluetooth",16,"bluetooth"),("tray_bluetooth_idle",16,"bluetooth_idle"),
+]:
+    with open(f"kernel/assets/theme/{name}.qoi","wb") as out:
+        out.write(encode_qoi(make_yasmin_icon(design,size)))
 
 print("[Tema Vista] Todos os sprites Windows Vista Aero (.qoi) prontos!")

@@ -7,7 +7,7 @@ use alloc::vec::Vec;
 
 use super::{ClickAction, Desktop, WindowId};
 use crate::arch::idt;
-use crate::drivers::{audio, keyboard::KeyEvent, rtc};
+use crate::drivers::{keyboard::KeyEvent, rtc};
 use crate::fs::fat32;
 use crate::gui::clipboard;
 use crate::shell::Shell;
@@ -280,7 +280,7 @@ impl Desktop {
         step: usize,
     ) {
         if !fat32::is_mounted() {
-            self.notif_history.push((String::from("Captura de Tela"), String::from("Disco C:\\ nao montado para salvar CAPTURA.BMP.")));
+            self.show_toast("Captura de Tela", "Disco C:\\ nao montado para salvar CAPTURA.BMP.");
             self.redraw_all(sh);
             return;
         }
@@ -502,7 +502,7 @@ impl Desktop {
                 let res = sh.run_inline_code(&code, is_basic);
                 crate::serial_println!("[Yasmin Code] {}", res);
                 self.code_output = res;
-                audio::play_tone(880, 45);
+                self.system_sound(crate::drivers::audio::SystemSound::Confirm);
                 self.redraw_all(sh);
             } else if lx >= 112 && lx <= 186 {
                 self.open_picker(WindowId::CodeEditor,true,sh);
@@ -530,9 +530,7 @@ impl Desktop {
         if self.timer_running && self.timer_target_ticks > 0 && now >= self.timer_target_ticks {
             self.timer_running = false;
             self.timer_target_ticks = 0;
-            audio::play_tone(987, 120);
-            audio::play_tone(1318, 160);
-            self.notif_history.push((String::from("Alarme & Temporizador"), String::from("Tempo esgotado! Alarme disparado.")));
+            self.notify("Alarme & Temporizador", "Tempo esgotado! Alarme disparado.", crate::drivers::audio::SystemSound::Alarm);
             if self.z_order.contains(&WindowId::ClockApp) {
                 self.redraw_all(sh);
             }
@@ -631,14 +629,14 @@ impl Desktop {
                 let secs = self.timer_preset_secs.max(10);
                 self.timer_target_ticks = idt::ticks() + secs * 100;
                 self.timer_running = true;
-                audio::play_tone(660, 45);
+                self.system_sound(crate::drivers::audio::SystemSound::Confirm);
                 self.redraw_all(sh);
             }
         } else if ly >= 246 && ly <= 280 && lx >= bw.saturating_sub(112) {
             self.timer_preset_secs = 25 * 60;
             self.timer_target_ticks = idt::ticks() + 25 * 60 * 100;
             self.timer_running = true;
-            audio::play_tone(784, 55);
+            self.system_sound(crate::drivers::audio::SystemSound::Confirm);
             self.redraw_all(sh);
         }
         ClickAction::None

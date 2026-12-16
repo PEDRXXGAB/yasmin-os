@@ -496,7 +496,7 @@ impl Desktop {
                     if s == 0 {
                         return self.launch_search_target("@CONTROLPANEL", sh);
                     }
-                    self.menu_open = true;
+                    self.open_start();
                     self.all_programs_open = true;
                     self.menu_hover = None;
                     break;

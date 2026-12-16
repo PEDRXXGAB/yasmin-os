@@ -841,6 +841,7 @@ fn write_win_msg(msg_ptr: u64, ev: AppEvent) -> i64 {
             1i64,
         ),
         AppEvent::KeyChar(c) => (0x0102u32, c as u64, 0u64, 1i64),
+        AppEvent::MouseWheel(d) => (0x020Au32, (((-(d as i32) * 120) as i16 as u16) as u64) << 16, 0u64, 1i64),
     };
     let mut buf = [0u8; 48];
     buf[0..8].copy_from_slice(&1u64.to_le_bytes());

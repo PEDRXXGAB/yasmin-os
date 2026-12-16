@@ -123,6 +123,7 @@ pub fn destroy_user_cr3(cr3_phys: u64) -> usize {
     let _guard = VMM_LOCK.lock();
     SHARED_VIEWS.lock().retain(|(owner, _)| *owner != cr3_phys);
     RESERVATIONS.lock().retain(|r| r.0 != cr3_phys);
+    crate::subsystems::linux::cleanup_demand_maps(cr3_phys);
     if current_cr3() == cr3_phys {
         unsafe { switch_cr3(k_cr3); }
     }
@@ -247,7 +248,11 @@ pub fn user_range_ok(vaddr: u64, len: usize, need_write: bool) -> bool {
     let mut page = vaddr & !0xFFF;
     while page < end {
         if !user_page_ok(cr3, hhdm, page, need_write) {
-            return false;
+            if !crate::subsystems::linux::try_handle_demand_page_fault(page)
+                || !user_page_ok(cr3, hhdm, page, need_write)
+            {
+                return false;
+            }
         }
         page += PAGE_SIZE;
     }
@@ -477,6 +482,7 @@ pub fn fork_address_space() -> Option<(u64, usize)> {
         }
     }
     drop(views);
+    crate::subsystems::linux::clone_demand_maps(parent, child);
     let mut ranges = RESERVATIONS.lock();
     for i in 0..ranges.len() {
         let (id, lo, hi) = ranges[i];

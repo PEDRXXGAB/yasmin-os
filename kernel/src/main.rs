@@ -178,9 +178,7 @@ pub unsafe extern "C" fn kmain() -> ! {
         }
     }
     let _xhci_hids = drivers::xhci::init();
-    if drivers::audio::init().is_some() {
-        drivers::audio::play_startup_chime();
-    }
+    let _ = drivers::audio::init();
 
     // 3. PS/2 + Local APIC + I/O APIC (usando endereco real lido da ACPI MADT!)
     arch::pic::disable_legacy_pic_and_init_ps2();
@@ -211,6 +209,7 @@ pub unsafe extern "C" fn kmain() -> ! {
     net::init();
     sh.run_autoexec();
     // A inicialização conta para o tempo mínimo. Aguarde apenas o restante.
+    desktop.system_sound(drivers::audio::SystemSound::Start);
     desktop.animate_boot(boot_start);
     if let Some(st) = net::status() {
         if st.dhcp_ok {
@@ -254,6 +253,9 @@ pub unsafe extern "C" fn kmain() -> ! {
                     KeyEvent::WinL => desktop.lock_session(&sh),
                     _ => {}
                 }
+                continue;
+            }
+            if matches!(ev, KeyEvent::Escape) && desktop.dismiss_workspace_overview(&sh) {
                 continue;
             }
             if desktop.sidebar_key(ev,&sh) || desktop.handle_tray_popup_key(ev,&sh) || desktop.files_key(ev,&mut sh){continue;}
@@ -401,7 +403,7 @@ pub unsafe extern "C" fn kmain() -> ! {
             }
         }
         if dirty_console { desktop.redraw_console_only(&sh); }
-        if dirty_notepad { desktop.redraw_notepad_only(); }
+        if dirty_notepad { desktop.redraw_notepad_only(&sh); }
 
         // 2. Roteamento de Mouse (Arraste, Redimensionamento Aero, Clique Direito e Cliques em Ring 3!)
         if let Some(ms) = drivers::mouse::poll_snapshot() {
@@ -457,8 +459,8 @@ pub unsafe extern "C" fn kmain() -> ! {
                     ClickAction::StartResize(id, edge, sx, sy, orig) => {
                         resizing = Some((id, edge, sx, sy, orig));
                     }
-                    ClickAction::Reboot => arch::pic::reboot(),
-                    ClickAction::Shutdown => arch::pic::poweroff(),
+                    ClickAction::Reboot => { desktop.play_exit_sound(); arch::pic::reboot(); }
+                    ClickAction::Shutdown => { desktop.play_exit_sound(); arch::pic::poweroff(); }
                     ClickAction::RunApp { name, bytes, is_windows } => {
                         dragging = None;
                         resizing = None;
@@ -568,13 +570,17 @@ pub unsafe extern "C" fn kmain() -> ! {
             }
         }
         desktop.poll_tray(&sh);
+        desktop.tick_notifications(&sh);
         desktop.poll_picker(&sh);
         desktop.copy_step(&sh);
         net::poll_background();
         let now_sec = arch::idt::uptime_seconds();
         if now_sec != last_sec {
             last_sec = now_sec;
+            desktop.tick_lock_clock(&sh);
+            desktop.tick_visual_settings(now_sec,&sh);
             arch::cpu_meter::sample_percent();
+            desktop.tick_floating_gadgets(&sh);
             let kb = memory::pmm::current_stats().map_or(0, |m| m.allocated_by_kernel_bytes / 1024);
             desktop.draw_taskbar_tray(now_sec, kb);
             desktop.tick_clock_app(&sh);

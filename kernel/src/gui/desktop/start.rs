@@ -1,5 +1,6 @@
 use super::{ClickAction, Desktop, TrayPopup, WindowId, WindowRect};
 use crate::{
+    arch::idt,
     gui::{gfx, qoi},
     shell::Shell,
 };
@@ -91,17 +92,44 @@ impl Menu {
     }
 }
 
+const OPEN_TICKS:u64 = 19;
+
 impl Desktop {
-    pub(super) fn start_orb(&mut self) {
-        let orb = &self.theme.start_orb;
-        qoi::blit_rgba(
-            self.back_buf,
-            self.width,
-            self.height,
-            orb,
-            5,
-            self.height.saturating_sub(orb.height) as i32,
-        );
+    pub(super) fn start_orb(&mut self, light:u8) {
+        let x=5usize;
+        let y=self.height.saturating_sub(self.theme.start_orb.height);
+        if light>0 {
+            // Local halo around the rim. The idle orb uses its own matte asset.
+            let (cx,cy)=(x+20,y+20);
+            for py in cy.saturating_sub(26)..(cy+26).min(self.height) {
+                for px in cx.saturating_sub(26)..(cx+25).min(self.width) {
+                    let dist=px.abs_diff(cx).pow(2)+py.abs_diff(cy).pow(2);
+                    if (230..676).contains(&dist) {
+                        let alpha=(676-dist).pow(2)*usize::from(light)/890_000;
+                        self.blend_px(px,py,117,177,255,alpha as u8);
+                    }
+                }
+            }
+        }
+        qoi::blit_rgba(self.back_buf,self.width,self.height,&self.theme.start_orb,x as i32,y as i32);
+        if light>0 {
+            qoi::blit_rgba_opacity(self.back_buf,self.width,self.height,&self.theme.start_orb_active,x as i32,y as i32,light);
+        }
+    }
+
+    fn start_animation(&self) -> (usize,u8) {
+        let elapsed=self.start_open_tick.map_or(OPEN_TICKS,|t|idt::ticks().saturating_sub(t).min(OPEN_TICKS));
+        let remaining=OPEN_TICKS-elapsed;
+        let eased=remaining.pow(3)*255/OPEN_TICKS.pow(3);
+        ((eased as usize*13).div_ceil(255),(255-eased) as u8)
+    }
+
+    pub(super) fn advance_start_animation(&mut self)->bool {
+        let Some(since)=self.start_open_tick else {return false;};
+        if !self.menu_open || idt::ticks().saturating_sub(since)>=OPEN_TICKS {
+            self.start_open_tick=None;
+        }
+        self.menu_open
     }
 
     fn start_layout(&self) -> Menu {
@@ -125,19 +153,26 @@ impl Desktop {
     }
     pub fn dismiss_start(&mut self) {
         self.menu_open = false;
+        self.start_open_tick = None;
         self.all_programs_open = false;
         self.menu_hover = None;
         self.start_search.clear();
         self.power_options = false;
         self.taskbar_hover = None;
     }
-    pub fn toggle_start(&mut self, sh: &Shell) {
-        let open = !self.menu_open;
+    pub(super) fn open_start(&mut self) {
         self.dismiss_start();
         self.tray_popup = None;
-        self.menu_open = open;
+        self.menu_open = true;
+        self.start_open_tick = (!self.visual.reduce_motion).then(idt::ticks);
+    }
+
+    pub fn toggle_start(&mut self, sh: &Shell) {
+        if self.menu_open { self.dismiss_start(); }
+        else { self.open_start(); }
         self.redraw_all(sh);
     }
+
     fn start_listing(&self) -> Vec<(String, String)> {
         if !self.start_search.is_empty() {
             return self.search_start_matches();
@@ -175,7 +210,7 @@ impl Desktop {
         for j in 0..h {
             let t = (j * 255 / h) as u32;
             let base = gfx::lerp_rgb((49, 58, 63), (3, 10, 14), t);
-            let base = gfx::lerp_rgb(base, tint, 14);
+            let base = gfx::lerp_rgb(base, tint, if self.auto_glass { 62 } else { 26 });
             let alpha = self.glass_alpha(156 + t / 5);
             for i in 0..w {
                 let cov = gfx::rrect_coverage(i as i32, j as i32, w as i32, h as i32, 7, 2);
@@ -586,14 +621,58 @@ impl Desktop {
             }
         }
     }
-    pub(super) fn draw_start_menu_inner(&mut self) {
+    fn paint_start_menu(&mut self) {
         let m = self.start_layout();
         self.menu_glass();
         self.menu_left(&m);
         self.menu_right(&m);
-        self.start_orb();
     }
+
+    pub(super) fn draw_start_menu_inner(&mut self) {
+        let (shift,opacity) = self.start_animation();
+        if opacity == 255 {
+            self.paint_start_menu();
+        } else if opacity != 0 {
+            // Include the account portrait and its shadow above the menu.
+            // The taskbar is restored below the slide boundary at every frame.
+            let left = self.menu_x.saturating_sub(12);
+            let top = self.menu_y.saturating_sub(36);
+            let width = (self.menu_x + self.menu_w + 12).min(self.width) - left;
+            let rows = self.height - top;
+            let mut backdrop = core::mem::take(&mut self.start_backdrop);
+            backdrop.clear();
+            for j in 0..rows {
+                let offset = (top + j) * self.width + left;
+                backdrop.extend_from_slice(&self.back_buf[offset..offset + width]);
+            }
+            self.menu_y += shift;
+            self.paint_start_menu();
+            self.menu_y -= shift;
+            for j in 0..rows {
+                let offset = (top + j) * self.width + left;
+                let pixels = &mut self.back_buf[offset..offset + width];
+                let background = &backdrop[j * width..(j + 1) * width];
+                if top + j >= self.bar_y {
+                    pixels.copy_from_slice(background);
+                    continue;
+                }
+                for (pixel, &base) in pixels.iter_mut().zip(background) {
+                    let painted = *pixel;
+                    if painted != base {
+                        *pixel = gfx::blend_u32(base, (painted >> 16) as u8,
+                            (painted >> 8) as u8, painted as u8, opacity);
+                    }
+                }
+            }
+            self.start_backdrop = backdrop;
+        }
+        self.start_orb(opacity);
+    }
+
     pub(super) fn hit_start_menu(&self, x: usize, y: usize) -> Option<(bool, usize)> {
+        let (shift,opacity)=self.start_animation();
+        if y>=self.bar_y || opacity<72{return None;}
+        let y=y.checked_sub(shift)?;
         let m = self.start_layout();
         for i in 0..3 {
             if m.button(i).contains(x, y) {

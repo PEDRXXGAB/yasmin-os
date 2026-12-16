@@ -11,13 +11,32 @@ pub(super) struct View {
     current: usize,
     query: String,
     searching: bool,
-    tiles: bool,
+    mode: u8,
+    selected: Option<usize>,
+    click_tick: u64,
     column: usize,
     descending: bool,
     visible: Vec<usize>,
     hover: Option<usize>,
     hot_command: Option<usize>,
 }
+pub(super) struct FilePreview {
+    directory: u32,
+    entry: DirEntry,
+    image: Option<qoi::RgbaImage>,
+}
+
+fn preview_size(bytes:&[u8], ext:&str)->Option<(u32,u32)> {
+    let be=|i| Some(u32::from_be_bytes(bytes.get(i..i+4)?.try_into().ok()?));
+    let le=|i| Some(u32::from_le_bytes(bytes.get(i..i+4)?.try_into().ok()?));
+    match ext{
+        "PNG"=>Some((be(16)?,be(20)?)),
+        "QOI"=>Some((be(4)?,be(8)?)),
+        "BMP"=>Some((le(18)?,(le(22)? as i32).unsigned_abs())),
+        _=>None,
+    }
+}
+
 fn kind(e: &DirEntry) -> &'static str {
     if e.is_dir {
         return "Pasta de arquivos";
@@ -55,6 +74,7 @@ impl ExplorerState {
             v.query.clear();
             v.searching = false;
         }
+        self.view.selected=None;
         self.filter_entries();
     }
     fn label(&self, e: &DirEntry) -> String {
@@ -149,16 +169,17 @@ struct Layout {
     cols: usize,
     row: usize,
     rows: usize,
+    details: usize,
 }
 impl Layout {
-    fn new(x: usize, y: usize, w: usize, h: usize, tiles: bool) -> Self {
-        let nav = 180.min(w / 3);
+    fn new(x: usize, y: usize, w: usize, h: usize, mode: u8) -> Self {
+        let details = if w >= 690 { 181 } else { 0 };
+        let nav = 162.min(w / 3);
         let list = x + nav + 2;
-        let width = w.saturating_sub(nav + 19);
+        let width = w.saturating_sub(nav + 19 + details);
         let foot = y + h - if h >= 385 { 74 } else { 51 };
-        let top = y + if tiles { 34 } else { 55 };
-        let cols = if tiles { (width / 180).max(1) } else { 1 };
-        let row = if tiles { 60 } else { 26 };
+        let top = y + if mode == 0 { 55 } else { 34 };
+        let (cols,row)=match mode { 1=>((width/150).max(1),27),2=>((width/112).max(1),86),_=>(1,26) };
         let rows = foot.saturating_sub(top) / row;
         Self {
             x,
@@ -172,6 +193,7 @@ impl Layout {
             cols,
             row,
             rows,
+            details,
         }
     }
     fn limit(&self, n: usize) -> usize {
@@ -220,9 +242,18 @@ impl Desktop {
             r.y + 64,
             r.w - 16,
             r.h - 72,
-            self.explorer.view.tiles,
+            self.explorer.view.mode,
         )
     }
+    pub(super) fn select_explorer_entry(&mut self,idx:usize)->bool {
+        let v=&mut self.explorer.view;
+        let now=crate::arch::idt::ticks();
+        let open=v.selected==Some(idx) && v.click_tick!=0 && now.saturating_sub(v.click_tick)<=48;
+        v.selected=Some(idx);
+        v.click_tick=if open {0}else{now};
+        open
+    }
+
     pub(super) fn explorer_entry_at(&self, r: WindowRect, x: usize, y: usize) -> Option<usize> {
         let l = self.explorer_layout(r);
         let cw = l.width / l.cols;
@@ -530,9 +561,75 @@ impl Desktop {
         };
         qoi::blit_fit(self.back_buf, self.width, self.height, icon, x, y, s, s);
     }
+    fn draw_file_preview(&mut self,e:&DirEntry,x:usize,y:usize,w:usize,h:usize)->bool {
+        if e.is_dir || e.size>768*1024 || w==0 || h==0{return false;}
+        let ext=e.name.rsplit('.').next().unwrap_or_default();
+        if !matches!(ext,"QOI"|"BMP"|"PNG"){return false;}
+        let dir=self.explorer.cwd_cluster;
+        let index=if let Some(index)=self.file_previews.iter().position(|p|
+            p.directory==dir && p.entry.name==e.name && p.entry.first_cluster==e.first_cluster
+            && p.entry.size==e.size && p.entry.modified==e.modified
+        ){index}else{
+            let image=fat32::read_complete(e,768*1024).ok().and_then(|bytes|{
+                let (w,h)=preview_size(&bytes,ext)?;
+                if w==0 || h==0 || w>640||h>640{return None;}
+                let decoded=qoi::decode_image_auto(&bytes)?;
+                let tw=decoded.width.min(180);
+                let th=(decoded.height*tw/decoded.width).max(1);
+                let mut pixels=vec![0;tw*th];
+                for (y,row) in pixels.chunks_exact_mut(tw).enumerate(){
+                    for (x,p) in row.iter_mut().enumerate(){
+                        *p=decoded.pixels[y*decoded.height/th*decoded.width+x*decoded.width/tw];
+                    }
+                }
+                Some(qoi::RgbaImage{width:tw,height:th,pixels})
+            });
+            if self.file_previews.len()>=32{self.file_previews.remove(0);}
+            self.file_previews.push(FilePreview { directory:dir, entry:e.clone(), image });
+            self.file_previews.len()-1
+        };
+        let Some(image)=self.file_previews[index].image.as_ref() else{return false;};
+        qoi::blit_fit(self.back_buf,self.width,self.height,image,x,y,w,h);
+        true
+    }
+
+    fn draw_file_details(&mut self,l:&Layout){
+        let x=l.list+l.width+17;
+        let y=l.y+30;
+        let w=l.details;
+        let body=l.foot-y;
+        self.fill_vgrad(x,y,w,body,(244,250,255),(219,233,246));
+        self.fill_rect(x,y,1,body,(158,187,212));
+        self.draw_text_bold(x+12,y+9,"Prévia e detalhes",13,(19,65,112),w-24);
+        let Some(entry)=self.explorer.view.selected.and_then(|i|self.explorer.entries.get(i)).cloned() else {
+            self.draw_text_aa(x+12,y+47,"Selecione um item.",12,(70,95,120),w-24);
+            return;
+        };
+        let preview_h=body.saturating_sub(149).clamp(44,115);
+        self.fill_rect(x+11,y+35,w-22,preview_h,(167,193,218));
+        self.fill_rect(x+12,y+36,w-24,preview_h-2,(252,254,255));
+        if !self.draw_file_preview(&entry,x+15,y+38,w-30,preview_h-6) {
+            let size=preview_h.saturating_sub(12).min(54);
+            self.file_symbol(&entry,x+(w-size)/2,y+35+(preview_h-size)/2,size);
+        }
+        let top=y+preview_h+45;
+        let ink=(31,55,80);
+        self.draw_text_bold(x+12,top,&self.explorer.label(&entry),12,ink,w-24);
+        self.draw_text_aa(x+12,top+22,kind(&entry),11,ink,w-24);
+        if !entry.is_dir{
+            self.draw_text_aa(x+12,top+43,&format!("Tamanho  {} bytes",entry.size),11,ink,w-24);
+        }
+        let day=entry.modified&31;
+        let month=(entry.modified>>5)&15;
+        let year=(entry.modified>>9)+1980;
+        let date=if day>0&&(1..=12).contains(&month){format!("{day:02}/{month:02}/{year}")}else{"data indisponível".into()};
+        self.draw_text_aa(x+12,top+64,&date,11,ink,w-24);
+    }
+
     pub(super) fn draw_explorer_content(&mut self, x: usize, y: usize, w: usize, h: usize) {
-        let tiles = self.explorer.view.tiles;
-        let l = Layout::new(x, y, w, h, tiles);
+        if w<310 || h<170{return;}
+        let mode = self.explorer.view.mode;
+        let l = Layout::new(x, y, w, h, mode);
         let white = (253, 254, 255);
         let ink = (21, 42, 65);
         let muted = (73, 101, 125);
@@ -557,7 +654,7 @@ impl Desktop {
             self.draw_text_shadow(
                 b.x + if i == 1 { 24 } else { 10 },
                 b.y + 5,
-                label,
+                if i==1 { ["Detalhes", "Lista", "Miniaturas"][mode as usize] } else { label },
                 12,
                 white,
                 b.w - 12,
@@ -667,7 +764,7 @@ impl Desktop {
                 self.draw_text_aa(tx + 32, ty + 5, label, 12, ink, x + l.nav - tx - 34);
             }
         }
-        if !tiles {
+        if mode == 0 {
             self.fill_vgrad(
                 l.list,
                 top,
@@ -726,7 +823,7 @@ impl Desktop {
             let e = self.explorer.entries[id].clone();
             let label = self.explorer.label(&e);
             let b = l.cell(i);
-            if self.explorer.view.hover == Some(id) {
+            if self.explorer.view.hover == Some(id) || self.explorer.view.selected == Some(id) {
                 gfx::draw_vista_selection_pill(
                     self.back_buf,
                     self.width,
@@ -738,13 +835,18 @@ impl Desktop {
                     true,
                 );
             }
-            if tiles {
-                self.file_symbol(&e, b.x + 8, b.y + 6, 46);
-                self.draw_text_aa(b.x + 60, b.y + 12, &label, 13, ink, b.w - 66);
-                self.draw_text_aa(b.x + 60, b.y + 31, kind(&e), 12, muted, b.w - 66);
+            if mode==2 {
+                if !self.draw_file_preview(&e,b.x+6,b.y+3,b.w-12,61) {
+                    self.file_symbol(&e,b.x+(b.w-54)/2,b.y+5,54);
+                }
+                let tw=self.font.measure_width(&label,11).min(b.w-8);
+                self.draw_text_aa(b.x+(b.w-tw)/2,b.y+68,&label,11,ink,b.w-8);
+            } else if mode==1 {
+                self.file_symbol(&e,b.x+6,b.y+3,20);
+                self.draw_text_aa(b.x+31,b.y+6,&label,12,ink,b.w-35);
             } else {
                 self.file_symbol(&e, b.x + 7, b.y + 3, 20);
-                self.draw_text_aa(b.x + 32, b.y + 6, &label, 13, ink, l.column(0).w - 36);
+                self.draw_text_aa(b.x + 32, b.y + 6, &label, 13, ink, l.column(0).w.saturating_sub(36));
                 let t = l.column(1);
                 self.draw_text_aa(t.x + 8, b.y + 6, kind(&e), 12, muted, t.w - 14);
                 if !e.is_dir {
@@ -773,6 +875,7 @@ impl Desktop {
                 self.fill_rect(l.list + l.width + 4, sy + th / 2 + d * 2 - 2, 7, 1, muted);
             }
         }
+        if l.details>0 { self.draw_file_details(&l); }
         let fy = l.foot;
         let fh = y + h - fy;
         self.fill_rect(x + 1, fy, w - 2, 1, (155, 188, 211));
@@ -789,7 +892,8 @@ impl Desktop {
         if let Some(e) = self
             .explorer
             .view
-            .hover
+            .selected
+            .or(self.explorer.view.hover)
             .and_then(|id| self.explorer.entries.get(id))
             .cloned()
         {
@@ -865,7 +969,7 @@ impl Desktop {
                     return;
                 }
                 1 => {
-                    self.explorer.view.tiles = !self.explorer.view.tiles;
+                    self.explorer.view.mode = (self.explorer.view.mode+1)%3;
                     self.explorer.scroll_offset = 0;
                 }
                 2 if self.explorer.cwd_path.starts_with("D:") => {
@@ -917,10 +1021,10 @@ impl Desktop {
                     _ => {}
                 }
             }
-        } else if x >= l.list + l.width && x < l.x + l.w && y >= l.top && y < l.foot {
+        } else if x >= l.list + l.width && x < l.list+l.width+16 && y >= l.top && y < l.foot {
             let max = l.limit(self.explorer.view.visible.len());
             self.explorer.scroll_offset = (y - l.top) * (max + 1) / (l.foot - l.top);
-        } else if !self.explorer.view.tiles {
+        } else if self.explorer.view.mode == 0 {
             for i in 0..3 {
                 if l.column(i).contains(x, y) {
                     let v = &mut self.explorer.view;

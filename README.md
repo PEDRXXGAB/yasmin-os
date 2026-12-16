@@ -11,6 +11,22 @@ O assistente abre quando a unidade do sistema ainda não tem uma conta configura
 - O idioma muda o assistente e a preferência de idioma dos programas Linux. O relógio usa o fuso UTC fixo escolhido. Em máquina física, o relógio de hardware deve estar em UTC.
 - Em **Aplicativos**, marque as janelas que devem abrir após entrar na conta. O campo **Outros** aceita até oito executáveis `.ELF` ou `.EXE` de `C:/LINUX` ou `C:/WINDOWS`, separados por vírgulas.
 
+## Aparência Aero
+
+Em **Personalizar**, escolha um papel de parede nas coleções Yasmin OS ou Vista Beta e use **Aplicar** para confirmar. Nas imagens da galeria, **Preencher** ocupa a tela com recorte central, **Ajustar** preserva a imagem inteira e **Centralizar** usa o tamanho nativo do arquivo incorporado. **Cor Aero automática** usa o tom dominante do fundo. Clique em uma amostra para voltar à cor manual. Essas escolhas são salvas no perfil.
+
+## Bluetooth e sons do sistema
+
+Inicie pelo `./scripts/run.sh` ou use `bash scripts/boot.sh ISO DISCO` para abrir imagens existentes. Depois abra o ícone Bluetooth na bandeja. Selecione o dispositivo e use **Parear**, **Conectar** ou **Usar como saída**. Se o Windows pedir confirmação ou um código, conclua esse passo na janela do próprio Windows.
+
+A integração usa o adaptador do host. No Windows, a busca e o pareamento ativos usam Bluetooth Classic. Em Linux, a busca, o pareamento e a conexão usam BlueZ. No Windows, **Conectar** confirma conexões que o host estabelece e tenta habilitar a saída de fones compatíveis com A2DP. Perfis de outros periféricos podem exigir conexão pelo Windows.
+
+**Usar como saída** envia o PCM do Yasmin OS à saída selecionada, sem trocar a saída padrão do computador. O Windows localiza a saída pelo contêiner do periférico. Em Linux, a escolha de uma saída Bluetooth requer PulseAudio ou PipeWire com suporte a PulseAudio e `pactl`. **Saída padrão** volta a usar a saída padrão do host. A escolha vale para a sessão da VM.
+
+Na Central de Notificações, o **Modo silencioso** pausa balões e sons do sistema, preserva o histórico e salva a preferência no perfil. O **Testar aviso** permite ouvir o som e conferir o histórico.
+
+Os sons originais do Yasmin OS podem ser substituídos por arquivos WAV PCM de 16 bits, mono ou estéreo, em C:/YASMIN/SOUNDS. Use START.WAV, NOTICE.WAV, CONFIRM.WAV, WARNING.WAV, ALARM.WAV e EXIT.WAV para os eventos correspondentes. O AC’97 toca até cerca de 680 ms por aviso. Sem saída PCM, o sistema usa sinais breves pelo alto-falante interno.
+
 ## Firefox ESR no desktop Aero (experimental)
 
 Na raiz do projeto, use `YASMIN_FIREFOX=1 ./scripts/run.sh`. No Yasmin OS, pressione **Win+R** e digite `firefox`, ou pesquise **Mozilla Firefox ESR** no Iniciar. A primeira abertura no QEMU sem aceleração pode levar alguns minutos.

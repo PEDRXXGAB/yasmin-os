@@ -90,7 +90,7 @@ impl Desktop {
     pub(super) fn handle_calendar_click(&mut self, lx: usize, ly: usize, bw: usize, sh: &Shell) -> ClickAction {
         if ly >= 10 && ly <= 36 && lx >= bw.saturating_sub(126) {
             self.cycle_agenda_note();
-            audio::play_tone(880, 45);
+            self.system_sound(crate::drivers::audio::SystemSound::Confirm);
             self.redraw_all(sh);
         }
         ClickAction::None
@@ -145,9 +145,8 @@ impl Desktop {
     pub(super) fn handle_defrag_click(&mut self, lx: usize, ly: usize, sh: &Shell) -> ClickAction {
         if lx >= 16 && lx <= 212 && ly >= 258 && ly <= 286 {
             self.defrag_done = true;
-            audio::play_tone(784, 55);
-            audio::play_tone(1046, 75);
-            self.notif_history.push((String::from("Desfragmentador"), String::from("Unidade C:\\ otimizada — 0% fragmentado!")));
+            self.system_sound(crate::drivers::audio::SystemSound::Confirm);
+            self.show_toast("Desfragmentador", "Unidade C:\\ otimizada — 0% fragmentado!");
             self.redraw_all(sh);
         }
         ClickAction::None

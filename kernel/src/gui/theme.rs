@@ -2,6 +2,7 @@ use crate::gui::qoi::{self, RgbaImage};
 
 pub static WALLPAPER_QOI: &[u8] = include_bytes!("../../assets/theme/wallpaper.qoi");
 static START_ORB_QOI: &[u8] = include_bytes!("../../assets/theme/start_orb.qoi");
+static START_ORB_ACTIVE_QOI: &[u8] = include_bytes!("../../assets/theme/start_orb_active.qoi");
 static LOGO_BIG_QOI: &[u8] = include_bytes!("../../assets/theme/logo_big.qoi");
 static LOGO_ORB_QOI: &[u8] = include_bytes!("../../assets/theme/logo_orb.qoi");
 static LOGO_MINI_QOI: &[u8] = include_bytes!("../../assets/theme/logo_mini.qoi");
@@ -27,7 +28,13 @@ static ICON_FOLDER_QOI: &[u8] = include_bytes!("../../assets/theme/icon_folder.q
 static ICON_FILE_QOI: &[u8] = include_bytes!("../../assets/theme/icon_file.qoi");
 
 pub struct ThemeAssets {
+    pub tray_network: RgbaImage,
+    pub tray_audio: RgbaImage,
+    pub tray_notice: RgbaImage,
+    pub tray_bluetooth: RgbaImage,
+    pub tray_bluetooth_idle: RgbaImage,
     pub start_orb: RgbaImage,
+    pub start_orb_active: RgbaImage,
     pub logo_big: RgbaImage,
     pub logo_orb: RgbaImage,
     pub logo_mini: RgbaImage,
@@ -60,7 +67,13 @@ pub struct ThemeAssets {
 impl ThemeAssets {
     pub fn load() -> Option<Self> {
         Some(Self {
+            tray_network: qoi::decode_rgba(include_bytes!("../../assets/theme/tray_network.qoi"))?,
+            tray_audio: qoi::decode_rgba(include_bytes!("../../assets/theme/tray_audio.qoi"))?,
+            tray_notice: qoi::decode_rgba(include_bytes!("../../assets/theme/tray_notice.qoi"))?,
+            tray_bluetooth: qoi::decode_rgba(include_bytes!("../../assets/theme/tray_bluetooth.qoi"))?,
+            tray_bluetooth_idle: qoi::decode_rgba(include_bytes!("../../assets/theme/tray_bluetooth_idle.qoi"))?,
             start_orb: qoi::decode_rgba(START_ORB_QOI)?,
+            start_orb_active: qoi::decode_rgba(START_ORB_ACTIVE_QOI)?,
             logo_big: qoi::decode_rgba(LOGO_BIG_QOI)?,
             logo_orb: qoi::decode_rgba(LOGO_ORB_QOI)?,
             logo_mini: qoi::decode_rgba(LOGO_MINI_QOI)?,

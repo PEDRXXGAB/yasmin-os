@@ -67,7 +67,7 @@ impl Desktop {
                 let wid = WindowId::App(slot);
                 let idx = wid.index();
                 self.clear_transition(wid);
-                self.win_anim[idx]=36;
+                self.win_anim[idx]=if self.visual.reduce_motion{255}else{36};
                 self.win_workspace[idx]=self.active_workspace;
                 self.rects[idx] = WindowRect { x: wx, y: wy, w: win_w, h: win_h };
                 self.saved_rects[idx] = self.rects[idx];
@@ -79,7 +79,7 @@ impl Desktop {
             }
         }
 
-        if need_full_redraw || ((self.sidebar.gallery || self.menu_open || self.flip3d.is_some() || self.tray_popup.is_some()) && dirty_slots.iter().any(|v|*v)) || self.taskbar_hover.is_some() || self.picker.is_some() || self.aero.exit.is_some() || self.screen_mode!=super::ScreenMode::Desktop {
+        if need_full_redraw || ((self.sidebar.gallery || self.menu_open || self.flip3d.is_some() || self.tray_popup.is_some()) && dirty_slots.iter().any(|v|*v)) || self.peek_is_showing() || self.picker.is_some() || self.aero.exit.is_some() || self.screen_mode!=super::ScreenMode::Desktop {
             self.redraw_all(sh);
             return;
         }

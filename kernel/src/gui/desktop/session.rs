@@ -142,32 +142,64 @@ impl Desktop {
         self.login_input.clear();
         self.login_error = false;
         self.screen_mode = ScreenMode::LockScreen;
+        self.lock_backdrop.clear();
         self.redraw_all(sh);
     }
 
+    pub fn tick_lock_clock(&mut self,sh:&Shell) {
+        if self.screen_mode==ScreenMode::LockScreen && rtc::read_datetime().minute!=self.lock_minute {
+            self.redraw_all(sh);
+        }
+    }
+
     pub(super) fn draw_lock_screen(&mut self) {
-        self.restore_wallpaper_rect(0, 0, self.width, self.height);
-        self.fill_rect_alpha(0, 0, self.width, self.height, (6, 12, 22), 145);
+        let (width,height)=(self.width,self.height);
+        if self.lock_backdrop.len()==width*height {
+            self.back_buf.copy_from_slice(&self.lock_backdrop);
+        } else {
+            self.restore_wallpaper_rect(0,0,width,height);
+            self.blur_rect(0,0,width,height,11);
+            let (tint,_)=self.glass_tint_colors();
+            let shade=gfx::lerp_rgb((8,15,30),tint,30);
+            for y in 0..height {
+                self.fill_rect_alpha(0,y,width,1,shade,(112+64*y/height) as u8);
+            }
+            if self.lock_backdrop.try_reserve_exact(width*height).is_ok(){
+                self.lock_backdrop.extend_from_slice(self.back_buf);
+            }
+        }
 
         let dt = rtc::read_datetime();
+        self.lock_minute = dt.minute;
         let mut clock_s = StackStr::<16>::new();
         let _ = write!(clock_s, "{:02}:{:02}", dt.hour, dt.minute);
-        let cw = self.font.measure_width_ex(clock_s.as_str(), 44, true);
-        self.draw_text_shadow_bold((self.width.saturating_sub(cw)) / 2, 46, clock_s.as_str(), 44, (248, 252, 255), 220);
+        let cw = self.font.measure_width_ex(clock_s.as_str(), 34, false);
+        self.draw_text_shadow((self.width.saturating_sub(cw)) / 2, 54, clock_s.as_str(), 34, (248, 252, 255), 220);
 
-        let mut date_s = StackStr::<32>::new();
+        let mut date_s = StackStr::<64>::new();
         let _ = write!(date_s, "{}, {:02} de {} de {}", rtc::weekday_pt(dt.year, dt.month, dt.day), dt.day, rtc::month_short(dt.month), dt.year);
         let dw = self.font.measure_width(date_s.as_str(), 14);
-        self.draw_text_shadow((self.width.saturating_sub(dw)) / 2, 102, date_s.as_str(), 14, (214, 232, 248), 320);
+        self.draw_text_shadow((self.width.saturating_sub(dw)) / 2, 98, date_s.as_str(), 14, (214, 232, 248), 320);
 
         let (cw_box, ch_box) = (380usize, 290usize);
         let cx = (self.width.saturating_sub(cw_box)) / 2;
         let cy = (self.height.saturating_sub(ch_box)) / 2 + 24;
         gfx::draw_soft_shadow(self.back_buf, self.width, self.height, cx as i32, cy as i32, cw_box as i32, ch_box as i32, self.height, true);
-        self.blur_rect(cx, cy, cw_box, ch_box, 7);
-        self.fill_rect_alpha(cx, cy, cw_box, ch_box, (18, 30, 46), 178);
-        self.fill_rect_alpha(cx, cy, cw_box, 1, (224, 244, 255), 175);
-        self.fill_rect_alpha(cx, cy + ch_box - 1, cw_box, 1, (14, 24, 36), 220);
+        let (tint,light)=self.glass_tint_colors();
+        for y in 0..ch_box {
+            let shade=gfx::lerp_rgb(light,(25,38,61),(y*255/ch_box) as u32);
+            for x in 0..cw_box {
+                let coverage=gfx::rrect_coverage(x as i32,y as i32,cw_box as i32,ch_box as i32,13,13);
+                if coverage==0{continue;}
+                let edge=x.min(cw_box-1-x).min(y.min(ch_box-1-y));
+                let (rgb,a)=match edge{
+                    0=>((17,28,48),214u16),
+                    1=>(light,184),
+                    _=>(gfx::lerp_rgb(shade,tint,37),if y<79{99}else{133}),
+                };
+                self.blend_px(cx+x,cy+y,rgb.0,rgb.1,rgb.2,(a*u16::from(coverage)/255) as u8);
+            }
+        }
 
         // Quadro do avatar com logo original roxo/rosa do Yasmin OS
         let av_x = cx + (cw_box - 82) / 2;
@@ -181,7 +213,7 @@ impl Desktop {
         self.draw_text_shadow_bold(cx + (cw_box.saturating_sub(uw)) / 2, av_y + 92, &uname, 18, (255, 255, 255), cw_box - 24);
 
         let sub = if !self.password_required() {
-            "Sessão bloqueada (sem senha)"
+            "Sessão bloqueada"
         } else {
             "Digite sua senha para desbloquear"
         };
@@ -278,11 +310,14 @@ impl Desktop {
             }
             self.load_saved_theme_from_disk();self.load_shortcuts();
             self.screen_mode = ScreenMode::Desktop;
+            self.lock_backdrop.clear();
+            self.system_sound(crate::drivers::audio::SystemSound::Confirm);
             self.open_startup_apps(sh);
             self.redraw_all(sh);
         } else {
             self.login_input.clear();
             self.login_error = true;
+            self.system_sound(crate::drivers::audio::SystemSound::Warning);
             self.redraw_all(sh);
         }
     }

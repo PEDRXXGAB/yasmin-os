@@ -71,11 +71,48 @@ pub fn decode_rgba(data: &[u8]) -> Option<RgbaImage> {
 }
 
 /// Decodifica o wallpaper QOI DIRETO no buffer bg_buf (0 MB de Heap gasto!) e adapta a qualquer resolucao!
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub enum Placement {
+    #[default]
+    Fill,
+    Fit,
+    Center,
+}
+
+impl Placement {
+    pub fn regions(self, sw: usize, sh: usize, dw: usize, dh: usize) -> [(usize,usize,usize,usize);2] {
+        let wide = sw * dh > dw * sh;
+        let (cw,ch,tw,th) = match self {
+            Self::Fill if wide => ((sh*dw/dh).max(1),sh,dw,dh),
+            Self::Fill => (sw,(sw*dh/dw).max(1),dw,dh),
+            Self::Fit if wide => (sw,sh,dw,(sh*dw/sw).max(1)),
+            Self::Fit => (sw,sh,(sw*dh/sh).max(1),dh),
+            Self::Center => (sw.min(dw),sh.min(dh),sw.min(dw),sh.min(dh)),
+        };
+        [((sw-cw)/2,(sh-ch)/2,cw,ch),((dw-tw)/2,(dh-th)/2,tw,th)]
+    }
+
+    pub fn key(self) -> &'static str {
+        match self { Self::Fill=>"FILL", Self::Fit=>"FIT", Self::Center=>"CENTER" }
+    }
+
+    pub fn parse(key: &str) -> Self {
+        match key { "FIT"=>Self::Fit, "CENTER"=>Self::Center, _=>Self::Fill }
+    }
+}
+
 pub fn decode_wallpaper_direct(data: &[u8], dst: &mut [u32], dst_w: usize, dst_h: usize) -> bool {
+    decode_wallpaper(data, dst, dst_w, dst_h, None)
+}
+
+pub fn decode_wallpaper(data: &[u8], dst: &mut [u32], dst_w: usize, dst_h: usize, placement: Option<Placement>) -> bool {
     if data.len() < 22 || &data[0..4] != b"qoif" { return false; }
     let sw = read_be_u32(data, 4) as usize;
     let sh = read_be_u32(data, 8) as usize;
-    if sw == 0 || sh == 0 || dst.len() < dst_w * dst_h { return false; }
+    if sw == 0 || sh == 0 || dst_w == 0 || dst_h == 0 || dst.len() < dst_w * dst_h { return false; }
+    let [(left,top,cw,ch),(dx,dy,tw,th)] = placement.map_or(
+        [(0,0,sw,sh),(0,0,dst_w,dst_h)], |mode|mode.regions(sw,sh,dst_w,dst_h));
+    if tw != dst_w || th != dst_h { dst[..dst_w*dst_h].fill(0x101723); }
 
     let mut index = [[0u8; 4]; 64];
     let mut px = [0u8, 0u8, 0u8, 255u8];
@@ -121,13 +158,13 @@ pub fn decode_wallpaper_direct(data: &[u8], dst: &mut [u32], dst_w: usize, dst_h
         }
 
         // Mapeia esta linha para todas as linhas destino correspondentes (funciona em 1280x800, 1366x768, 1920x1080!)
-        while next_dst_y < dst_h && (next_dst_y * sh) / dst_h == sy {
-            let dst_off = next_dst_y * dst_w;
-            if sw == dst_w {
-                dst[dst_off..dst_off + dst_w].copy_from_slice(&row_buf);
+        while next_dst_y < th && top + (next_dst_y * ch) / th == sy {
+            let dst_off = (dy+next_dst_y) * dst_w+dx;
+            if cw == tw {
+                dst[dst_off..dst_off + tw].copy_from_slice(&row_buf[left..left+cw]);
             } else {
-                for dx in 0..dst_w {
-                    dst[dst_off + dx] = row_buf[(dx * sw) / dst_w];
+                for x in 0..tw {
+                    dst[dst_off + x] = row_buf[left+(x * cw) / tw];
                 }
             }
             next_dst_y += 1;
@@ -138,6 +175,10 @@ pub fn decode_wallpaper_direct(data: &[u8], dst: &mut [u32], dst_w: usize, dst_h
 
 /// Blit 32-bit RGBA real com alpha blending suave!
 pub fn blit_rgba(dst: &mut [u32], dw: usize, dh: usize, img: &RgbaImage, x: i32, y: i32) {
+    blit_rgba_opacity(dst,dw,dh,img,x,y,255);
+}
+
+pub fn blit_rgba_opacity(dst: &mut [u32], dw: usize, dh: usize, img: &RgbaImage, x: i32, y: i32, opacity:u8) {
     for sy in 0..img.height {
         let dy = y + sy as i32;
         if dy < 0 || dy >= dh as i32 { continue; }
@@ -147,7 +188,7 @@ pub fn blit_rgba(dst: &mut [u32], dw: usize, dh: usize, img: &RgbaImage, x: i32,
             let dx = x + sx as i32;
             if dx < 0 || dx >= dw as i32 { continue; }
             let p = img.pixels[s_row + sx];
-            let a = ((p >> 24) & 0xFF) as u8;
+            let a = (((p >> 24) & 0xFF) * u32::from(opacity) / 255) as u8;
             if a == 0 { continue; }
             let r = ((p >> 16) & 0xFF) as u8;
             let g = ((p >> 8) & 0xFF) as u8;
@@ -294,7 +335,7 @@ pub fn decode_png(data: &[u8]) -> Option<RgbaImage> {
         0 => 1usize, // Gray
         _ => return None,
     };
-    let raw = miniz_oxide::inflate::decompress_to_vec_zlib(&idat).ok()?;
+    let raw = miniz_oxide::inflate::decompress_to_vec_zlib_with_limit(&idat, (width*bpp+1)*height).ok()?;
     let stride = width * bpp;
     if raw.len() < height * (stride + 1) {
         return None;

@@ -58,7 +58,6 @@ fn sha256_hash(msg: &[u8]) -> [u8; 32] {
     out
 }
 use crate::arch::cpu_meter;
-use crate::drivers::audio;
 use crate::fs::fat32;
 use crate::gui::clipboard;
 use crate::shell::Shell;
@@ -141,11 +140,7 @@ impl Desktop {
                 zname.make_ascii_uppercase();
                 if fat32::save_file_exact(dir_cluster, &zname, &zip_bytes).is_ok() {
                     self.explorer.refresh();
-                    audio::play_tone(880, 45);
-                    self.notif_history.push((
-                        String::from("Compactador .ZIP"),
-                        format!("Criado {} ({} bytes) com sucesso!", zname, zip_bytes.len()),
-                    ));
+                    self.show_toast("Compactador .ZIP", &format!("Criado {} ({} bytes) com sucesso!", zname, zip_bytes.len()));
                     self.redraw_all(sh);
                 }
             }
@@ -166,10 +161,7 @@ impl Desktop {
                 let _ = fat32::save_file_exact(rdir, name, &bytes);
                 let _ = fat32::remove(dir_cluster, name, false);
                 self.explorer.refresh();
-                self.notif_history.push((
-                    String::from("Lixeira"),
-                    format!("'{}' movido para C:\\RECYCLE\\ (pode ser restaurado).", name),
-                ));
+                self.show_toast("Lixeira", &format!("'{}' movido para C:\\RECYCLE\\ (pode ser restaurado).", name));
                 self.redraw_all(sh);
             }
         }
@@ -215,8 +207,7 @@ impl Desktop {
         let s_dsk = (75u32.saturating_sub((dt_dsk / 2_000_000) as u32)).clamp(46, 75);
 
         self.wei_scores = [s_cpu as u8, s_ram as u8, s_gfx as u8, s_dsk as u8];
-        audio::play_tone(784, 55);
-        audio::play_tone(1046, 70);
+        self.system_sound(crate::drivers::audio::SystemSound::Confirm);
         self.redraw_all(sh);
     }
 
@@ -339,8 +330,7 @@ impl Desktop {
                     if let Some(wdir) = fat32::find_entry(fat32::root_cluster(), "WINDOWS").filter(|e| e.is_dir) {
                         let body = self.reg_entries.join("\n");
                         let _ = fat32::save_file_exact(wdir.first_cluster, "REGISTRY.INI", body.as_bytes());
-                        audio::play_tone(880, 45);
-                        self.notif_history.push((String::from("Yasmin RegEdit"), String::from("C:\\WINDOWS\\REGISTRY.INI salvo no disco!")));
+                        self.show_toast("Yasmin RegEdit", "C:\\WINDOWS\\REGISTRY.INI salvo no disco!");
                     }
                 }
                 self.redraw_all(sh);
@@ -397,8 +387,7 @@ impl Desktop {
                     let _ = fat32::save_file_exact(ydir.first_cluster, "MAIL.TXT", body.as_bytes());
                 }
             }
-            audio::play_tone(987, 50);
-            self.notif_history.push((String::from("Yasmin Mail"), String::from("Mensagem enviada e salva em C:\\YASMIN\\MAIL.TXT!")));
+            self.show_toast("Yasmin Mail", "Mensagem enviada e salva em C:\\YASMIN\\MAIL.TXT!");
             self.redraw_all(sh);
             return ClickAction::None;
         }
@@ -448,8 +437,7 @@ impl Desktop {
             let iy = 62 + i * 48;
             if ly >= iy + 8 && ly <= iy + 32 && lx >= bw.saturating_sub(116) {
                 clipboard::set_text(passes[i]);
-                audio::play_tone(1046, 40);
-                self.notif_history.push((String::from("Yasmin Vault"), String::from("Senha copiada para o Clipboard Global!")));
+                self.show_toast("Yasmin Vault", "Senha copiada para o Clipboard Global!");
                 self.redraw_all(sh);
                 return ClickAction::None;
             }
@@ -467,8 +455,7 @@ impl Desktop {
                         let _ = fat32::save_file_exact(ydir.first_cluster, "VAULT.DAT", &cipher);
                     }
                 }
-                audio::play_tone(880, 50);
-                self.notif_history.push((String::from("Yasmin Vault"), String::from("VAULT.DAT cifrado (SHA-256) salvo em C:\\YASMIN\\!")));
+                self.show_toast("Yasmin Vault", "VAULT.DAT cifrado (SHA-256) salvo em C:\\YASMIN\\!");
                 self.redraw_all(sh);
             }
         }

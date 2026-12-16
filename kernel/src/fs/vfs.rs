@@ -84,6 +84,17 @@ fn ramfs_save(name: &str, data: &[u8]) {
 
 // Keep startup animations short on the software compositor.
 pub fn init_firefox_profile() {
+    let prefs_path = "/home/yasmin/firefox/prefs.js";
+    if let Ok((dir, name)) = fat32::file_location("C:/YASMIN/FFPREFS.JS") {
+        if let Some(ent) = fat32::find_entry(dir, name) {
+            if let Ok(bytes) = fat32::read_complete(&ent, 256 * 1024) {
+                let mut files = RAMFS.lock();
+                if !files.iter().any(|(n, _)| n == prefs_path) {
+                    files.push((String::from(prefs_path), bytes));
+                }
+            }
+        }
+    }
     let path = "/home/yasmin/firefox/user.js";
     let mut files = RAMFS.lock();
     if files.iter().any(|(name, _)| name == path) { return; }
@@ -237,6 +248,11 @@ impl Drop for OpenFile {
                 if *dirty && *writable {
                     if *dir_cluster == RAMDISK_CLUSTER {
                         ramfs_save(filename, data);
+                        if filename == "/home/yasmin/firefox/prefs.js" && data.len() <= 256 * 1024 {
+                            if let Ok(dir) = fat32::directory("C:/YASMIN") {
+                                let _ = fat32::save_file_exact(dir, "FFPREFS.JS", data);
+                            }
+                        }
                     } else {
                         let _ = fat32::save_file_exact(*dir_cluster, filename, data);
                     }
@@ -796,7 +812,7 @@ pub fn open(cwd: &str, raw_path: &str, flags: u32) -> Result<FileHandle, i64> {
                 let list = crate::fs::ext2::list_dir(trimmed).unwrap_or_default();
                 let entries: Vec<DirEntry> = list
                     .into_iter()
-                    .map(|(name, d, ino)| DirEntry { name, is_dir: d, size: 0, first_cluster: ino })
+                    .map(|(name, d, ino)| DirEntry { name, is_dir: d, size: 0, modified: 0, first_cluster: ino })
                     .collect();
                 return Ok(Arc::new(Mutex::new(OpenFile {
                     kind: OpenFileKind::Directory { entries, pos: 0 },
@@ -813,6 +829,21 @@ pub fn open(cwd: &str, raw_path: &str, flags: u32) -> Result<FileHandle, i64> {
                 })));
             }
         }
+    }
+    if trimmed == "/etc/nsswitch.conf" {
+        let nss = b"hosts: files dns\n";
+        return Ok(Arc::new(Mutex::new(OpenFile {
+            kind: OpenFileKind::Regular {
+                dir_cluster: 0,
+                filename: String::from("nsswitch.conf"),
+                data: nss.to_vec(),
+                pos: 0,
+                readable: true,
+                writable: false,
+                append: false,
+                dirty: false,
+            },
+        })));
     }
     if trimmed == "/etc/resolv.conf" {
         let dns = b"nameserver 10.0.2.3\nnameserver 8.8.8.8\n";
@@ -933,7 +964,7 @@ pub fn open(cwd: &str, raw_path: &str, flags: u32) -> Result<FileHandle, i64> {
                 name: n.clone(),
                 is_dir: false,
                 size: d.len() as u32,
-                first_cluster: 9500 + i as u32,
+                modified: 0, first_cluster: 9500 + i as u32,
             })
             .collect();
         return Ok(Arc::new(Mutex::new(OpenFile {
@@ -980,9 +1011,9 @@ pub fn open(cwd: &str, raw_path: &str, flags: u32) -> Result<FileHandle, i64> {
 
     if comps.len() == 1 && comps[0] == "DEV" {
         let fake = alloc::vec![
-            DirEntry { name: String::from("NULL"), is_dir: false, size: 0, first_cluster: 9001 },
-            DirEntry { name: String::from("ZERO"), is_dir: false, size: 0, first_cluster: 9002 },
-            DirEntry { name: String::from("CONSOLE"), is_dir: false, size: 0, first_cluster: 9003 },
+            DirEntry { name: String::from("NULL"), is_dir: false, size: 0, modified: 0, first_cluster: 9001 },
+            DirEntry { name: String::from("ZERO"), is_dir: false, size: 0, modified: 0, first_cluster: 9002 },
+            DirEntry { name: String::from("CONSOLE"), is_dir: false, size: 0, modified: 0, first_cluster: 9003 },
         ];
         return Ok(Arc::new(Mutex::new(OpenFile {
             kind: OpenFileKind::Directory { entries: fake, pos: 0 },

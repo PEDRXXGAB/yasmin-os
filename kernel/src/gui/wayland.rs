@@ -57,6 +57,7 @@ enum WlObj {
     },
     XdgPositioner,
     DataDevice,
+    DataOffer,
     DataSource {
         mime: String,
     },
@@ -404,6 +405,27 @@ pub fn client_write(client_id: usize, data: &[u8], passed_fds: &mut VecDeque<Fil
                 (WlObj::DataDeviceManager, 1) => {
                     let new_id = rd_u32(&payload, 0);
                     cli.set_obj(new_id, WlObj::DataDevice);
+                    let clip = crate::gui::clipboard::get_text();
+                    if !clip.is_empty() {
+                        let offer_id = 0xFF00_0001u32;
+                        cli.set_obj(offer_id, WlObj::DataOffer);
+                        let mut p_new = Vec::new();
+                        WlClient::push_u32(&mut p_new, offer_id);
+                        cli.push_event(new_id, 0, &p_new); // wl_data_device::data_offer
+                        let mut p_mime = Vec::new();
+                        WlClient::push_str(&mut p_mime, "text/plain;charset=utf-8");
+                        cli.push_event(offer_id, 0, &p_mime); // wl_data_offer::offer
+                        let mut p_sel = Vec::new();
+                        WlClient::push_u32(&mut p_sel, offer_id);
+                        cli.push_event(new_id, 5, &p_sel); // wl_data_device::selection
+                    }
+                }
+                (WlObj::DataOffer, 1) => {
+                    // wl_data_offer::receive(mime_type, fd) -> escreve texto do clipboard no fd passado via SCM_RIGHTS
+                    if let Some(fd_h) = passed_fds.pop_front() {
+                        let clip = crate::gui::clipboard::get_text();
+                        let _ = crate::fs::vfs::poll_write(&fd_h, clip.as_bytes());
+                    }
                 }
                 (WlObj::DataSource { .. }, 0) => {
                     let (mime, _) = rd_str(&payload, 0);
@@ -581,6 +603,16 @@ pub fn client_read(client_id: usize, dst: &mut [u8]) -> usize {
                                 cli.push_event(kid_obj, 4, &m);
                             }
                         }
+                    }
+                }
+                app_host::AppEvent::MouseWheel(delta) => {
+                    if let Some(pointer) = ptr_id {
+                        let mut ax = Vec::new();
+                        WlClient::push_u32(&mut ax, now_ms);
+                        WlClient::push_u32(&mut ax, 0); // WL_POINTER_AXIS_VERTICAL_SCROLL
+                        WlClient::push_u32(&mut ax, (((delta as i32) * 15) << 8) as u32);
+                        cli.push_event(pointer, 4, &ax); // wl_pointer::axis
+                        if cli.seat_version >= 5 { cli.push_event(pointer, 5, &[]); }
                     }
                 }
                 app_host::AppEvent::Quit => {}

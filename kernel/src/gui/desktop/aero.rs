@@ -65,11 +65,27 @@ impl Default for Aero {
     }
 }
 
+fn fit_preview(w:usize,h:usize,max_w:usize,max_h:usize)->(usize,usize) {
+    if w*max_h > h*max_w {
+        (max_w,(max_w*h/w).max(1))
+    } else {
+        ((max_h*w/h).max(1),max_h)
+    }
+}
+
+fn average_preview(a:u32,b:u32,c:u32,d:u32)->u32 {
+    const RB:u32=0x00ff00ff;
+    const G:u32=0x0000ff00;
+    let rb=((a&RB)+(b&RB)+(c&RB)+(d&RB))>>2;
+    let g=((a&G)+(b&G)+(c&G)+(d&G))>>2;
+    (rb&RB)|(g&G)
+}
+
 impl Desktop {
     pub(super) fn reset_aero(&mut self) {
         self.aero = Aero::default();
         self.icon_positions = DEFAULT_ICONS;
-        self.taskbar_hover = None;
+        self.dismiss_peek();
         self.hover_icon = None;
     }
     pub(super) fn load_aero_field(&mut self, line: &str) {
@@ -183,18 +199,20 @@ impl Desktop {
 
     pub fn add_desktop_shortcut(&mut self, label: &str, target: &str, mx: usize, my: usize, sh: &Shell) {
         if self.aero.custom_icons.len() >= 10 { return; }
-        let x = mx.min(self.width.saturating_sub(self.sidebar_w + 100));
-        let y = my.min(self.bar_y.saturating_sub(84));
+        let (icon_w, icon_h, _) = self.icon_metrics();
+        let x = mx.min(self.width.saturating_sub(self.sidebar_w + icon_w));
+        let y = my.min(self.bar_y.saturating_sub(icon_h));
         self.aero.custom_icons.push((String::from(label), String::from(target), x, y));
         self.redraw_all(sh);
     }
 
     pub fn remove_desktop_icon(&mut self, idx: usize, sh: &Shell) {
-        if idx < 6 {
+        let builtin_count = self.icon_positions.len();
+        if idx < builtin_count {
             self.aero.icon_hidden |= 1u32 << idx;
             self.aero.selected_icons &= !(1u32 << idx);
         } else {
-            let ci = idx - 6;
+            let ci = idx - builtin_count;
             if ci < self.aero.custom_icons.len() {
                 self.aero.custom_icons.remove(ci);
             }
@@ -223,6 +241,8 @@ impl Desktop {
             }
         }
         let (x, y) = (ms.x, ms.y);
+        let (icon_w, icon_h, _) = self.icon_metrics();
+        let builtin_count = self.icon_positions.len();
 
         // Atualiza selecao azul (Marquee) enquanto o botao esquerdo estiver pressionado no fundo do desktop
         if let Some((sx, sy, _, _)) = self.aero.marquee {
@@ -246,8 +266,8 @@ impl Desktop {
                     }
                 }
                 for (ci, (_, _, cx, cy)) in self.aero.custom_icons.iter().enumerate() {
-                    if rects_overlap(rx, ry, rw, rh, *cx, *cy, 92, 78) {
-                        mask |= 1u32 << (6 + ci);
+                    if rects_overlap(rx, ry, rw, rh, *cx, *cy, icon_w, icon_h) {
+                        mask |= 1u32 << (builtin_count + ci);
                     }
                 }
                 self.aero.selected_icons = mask;
@@ -257,6 +277,8 @@ impl Desktop {
         }
 
         if ms.left_pressed
+            && !self.visual.hide_icons
+            && !self.visual.overview
             && y < self.bar_y
             && x < self.width.saturating_sub(self.sidebar_w)
             && self.screen_mode == ScreenMode::Desktop
@@ -284,12 +306,12 @@ impl Desktop {
                     moved: false,
                 });
             } else if let Some(ci) = self.aero.custom_icons.iter().position(|(_, _, cx, cy)| {
-                WindowRect { x: *cx, y: *cy, w: 92, h: 78 }.contains(x, y)
+                WindowRect { x: *cx, y: *cy, w: icon_w, h: icon_h }.contains(x, y)
             }) {
                 let (_, _, cx, cy) = self.aero.custom_icons[ci];
-                self.aero.selected_icons = 1u32 << (6 + ci);
+                self.aero.selected_icons = 1u32 << (builtin_count + ci);
                 self.aero.drag = Some(Drag {
-                    index: 6 + ci,
+                    index: builtin_count + ci,
                     origin: (cx, cy),
                     press: (x, y),
                     moved: false,
@@ -310,11 +332,11 @@ impl Desktop {
         if drag.moved {
             let nx = x.saturating_sub(px.saturating_sub(drag.origin.0));
             let ny = y.saturating_sub(py.saturating_sub(drag.origin.1));
-            if drag.index < 6 {
+            if drag.index < builtin_count {
                 self.move_desktop_icon(drag.index, nx, ny);
-            } else if let Some(ci) = self.aero.custom_icons.get_mut(drag.index - 6) {
-                ci.2 = nx.min(self.width.saturating_sub(self.sidebar_w + 100));
-                ci.3 = ny.min(self.bar_y.saturating_sub(84));
+            } else if let Some(ci) = self.aero.custom_icons.get_mut(drag.index - builtin_count) {
+                ci.2 = nx.min(self.width.saturating_sub(self.sidebar_w + icon_w));
+                ci.3 = ny.min(self.bar_y.saturating_sub(icon_h));
             }
             self.hover_icon = Some(drag.index);
         }
@@ -322,7 +344,7 @@ impl Desktop {
             if !drag.moved {
                 return Some(drag.press);
             }
-            if drag.index < 6 {
+            if drag.index < builtin_count {
                 let dest = self.icon_rect(drag.index);
                 if (0..self.icon_positions.len()).any(|i| {
                     if (self.aero.icon_hidden & (1u32 << i)) != 0 { return false; }
@@ -351,41 +373,35 @@ impl Desktop {
         if w == 0 || h == 0 {
             return;
         }
-        let scale = w.div_ceil(206).max(h.div_ceil(130));
+        let (tw, th) = fit_preview(w, h, w.min(258), h.min(154));
         let thumb = &mut self.aero.previews[id.index()];
-        let (tw, th) = ((w / scale).max(1), (h / scale).max(1));
-        thumb.pixels.clear();
-        if thumb.pixels.try_reserve_exact(tw * th).is_err() {
+        if thumb.pixels.try_reserve_exact((tw * th).saturating_sub(thumb.pixels.len())).is_err() {
             return;
         }
+        thumb.pixels.clear();
         thumb.width = tw;
         thumb.height = th;
+        // Two samples per axis reduce aliasing when fine window content is scaled down.
         for y in 0..th {
-            let row = (r.y + y * h / th) * self.width + r.x;
+            let a = (r.y + (4*y+1)*h/(4*th)) * self.width + r.x;
+            let b = (r.y + (4*y+3)*h/(4*th)) * self.width + r.x;
             for x in 0..tw {
-                thumb.pixels.push(self.back_buf[row + x * w / tw]);
+                let left = (4*x+1)*w/(4*tw);
+                let right = (4*x+3)*w/(4*tw);
+                thumb.pixels.push(average_preview(
+                    self.back_buf[a+left],self.back_buf[a+right],
+                    self.back_buf[b+left],self.back_buf[b+right],
+                ));
             }
         }
     }
-    pub(super) fn paint_thumbnail(&mut self, id: WindowId, x: usize, y: usize, w: usize, h: usize) {
-        let t = &self.aero.previews[id.index()];
-        if t.pixels.is_empty() {
-            return;
-        }
-        let tw = w.min(h * t.width / t.height).max(1);
-        let th = h.min(w * t.height / t.width).max(1);
-        self.blit_preview(
-            id,
-            WindowRect {
-                x: x + (w - tw) / 2,
-                y: y + (h - th) / 2,
-                w: tw,
-                h: th,
-            },
-            255,
-        );
+
+    pub(super) fn thumbnail_dimensions(&self, id: WindowId, w: usize, h: usize) -> Option<(usize, usize)> {
+        let thumb = &self.aero.previews[id.index()];
+        (!thumb.pixels.is_empty()).then(|| fit_preview(thumb.width,thumb.height,w,h))
     }
-    fn blit_preview(&mut self, id: WindowId, r: WindowRect, alpha: u8) {
+
+    pub(super) fn blit_preview(&mut self, id: WindowId, r: WindowRect, alpha: u8) {
         let t = &self.aero.previews[id.index()];
         if t.pixels.is_empty() {
             return;
@@ -417,13 +433,13 @@ impl Desktop {
     }
     pub(super) fn begin_exit(&mut self, id: WindowId, minimize: bool) {
         let i = id.index();
-        self.taskbar_hover = None;
-        if self.minimized[i] || self.win_workspace[i] != self.active_workspace {
+        self.dismiss_peek();
+        if self.visual.reduce_motion || self.minimized[i] || self.win_workspace[i] != self.active_workspace {
             return;
         }
         let from = self.rects[i];
         let to = if minimize {
-            let index = self.z_order.iter().position(|w| *w == id).unwrap_or(0);
+            let index = self.taskbar_order.iter().position(|w| *w == id).unwrap_or(0);
             self.taskbar_button_rect(index)
         } else {
             WindowRect {

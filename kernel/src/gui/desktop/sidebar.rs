@@ -17,6 +17,7 @@ const NAMES: [&str; 6] = [
     "CPU e RAM",
 ];
 const HEIGHT: [usize; 6] = [136, 70, 148, 104, 121, 100];
+const GALLERY_H: usize = 396;
 const WHITE: (u8, u8, u8) = (255, 255, 255);
 const INK: (u8, u8, u8) = (18, 37, 51);
 
@@ -25,6 +26,9 @@ pub(super) struct Sidebar {
     pub(super) note: String,
     pub(super) gallery: bool,
     hover: Option<usize>,
+    selected: Option<usize>,
+    pub(super) floating: [Option<(usize, usize)>; 6],
+    drag: Option<(usize, usize, usize, usize, usize)>,
     editing: bool,
     query: String,
     page: usize,
@@ -37,6 +41,9 @@ impl Default for Sidebar {
             note: String::new(),
             gallery: false,
             hover: None,
+            selected: None,
+            floating: [None; 6],
+            drag: None,
             editing: false,
             query: String::new(),
             page: 0,
@@ -67,7 +74,7 @@ impl Desktop {
         let mut page = 0;
         let mut y = 40;
         for (i, h) in HEIGHT.iter().enumerate() {
-            if self.sidebar.mask & (1 << i) == 0 {
+            if self.sidebar.mask & (1 << i) == 0 || self.sidebar.floating[i].is_some() {
                 continue;
             }
             if y + h > self.bar_y && y > 40 {
@@ -141,10 +148,20 @@ impl Desktop {
             }
         }
     }
+    pub fn tick_floating_gadgets(&mut self, sh: &Shell) {
+        if self.screen_mode == super::ScreenMode::Desktop && !self.screensaver_active
+            && !self.has_maximized_window() && [0, 2, 3, 5].into_iter().any(|i| {
+                self.sidebar.floating[i].is_some() && self.sidebar.mask & (1 << i) != 0
+            })
+        {
+            self.redraw_all(sh);
+        }
+    }
+
     pub(super) fn tick_sidebar(&mut self) {
         if self.sidebar_w == 0
             || self.context_menu.is_some()
-            || self.taskbar_hover.is_some()
+            || self.peek_is_showing()
             || self.dialog.is_some()
             || self.alt_tab.is_some()
             || self.picker.is_some()
@@ -226,6 +243,10 @@ impl Desktop {
     }
     fn draw_gadget(&mut self, i: usize, y: usize) {
         let x = self.width - self.sidebar_w / 2 - 68;
+        self.draw_gadget_at(i, x, y);
+    }
+
+    fn draw_gadget_at(&mut self, i: usize, x: usize, y: usize) {
         let img = Self::face(&self.theme, i, self.sidebar.slide);
         qoi::blit_rgba(
             self.back_buf,
@@ -347,10 +368,72 @@ impl Desktop {
         }
     }
 
+    pub(super) fn draw_floating_gadgets(&mut self) {
+        for (i, position) in self.sidebar.floating.into_iter().enumerate() {
+            if let Some((x, y)) = position {
+                if self.sidebar.mask & (1 << i) != 0 {
+                    self.draw_gadget_at(i, x, y);
+                }
+            }
+        }
+    }
+
+    fn gadget_drag_mouse(&mut self, ms: &MouseSnapshot, sh: &Shell) -> bool {
+        if let Some((i, grab_x, grab_y, start_x, start_y)) = self.sidebar.drag {
+            if ms.x.abs_diff(start_x) + ms.y.abs_diff(start_y) >= 5
+                || self.sidebar.floating[i].is_some()
+            {
+                self.sidebar.floating[i] = Some((
+                    ms.x.saturating_sub(grab_x).min(self.width.saturating_sub(136)),
+                    ms.y.saturating_sub(grab_y).min(self.bar_y.saturating_sub(HEIGHT[i])),
+                ));
+            }
+            if ms.left_released {
+                self.sidebar.drag = None;
+                if self.sidebar_w != 0 && ms.x >= self.width - self.sidebar_w {
+                    self.sidebar.floating[i] = None;
+                    self.sidebar.page = self.sidebar.page.min(self.sidebar_layout().1);
+                }
+                if ms.x.abs_diff(start_x) + ms.y.abs_diff(start_y) < 5 {
+                    self.activate_gadget(i, sh);
+                } else {
+                    self.save_theme_to_disk();
+                }
+            }
+            if ms.moved || ms.left_released {
+                self.redraw_all(sh);
+            }
+            return true;
+        }
+        if !ms.left_pressed || ms.y >= self.bar_y || self.context_menu.is_some()
+            || self.menu_open || self.dialog.is_some() || self.alt_tab.is_some()
+            || self.tray_popup.is_some() || self.flip3d.is_some() || self.picker.is_some()
+            || self.is_rect_covered_by_window(WindowRect { x: ms.x, y: ms.y, w: 1, h: 1 })
+        {
+            return false;
+        }
+        let dock = self.sidebar_layout().0;
+        for i in (0..6).rev() {
+            if self.sidebar.mask & (1 << i) == 0 {
+                continue;
+            }
+            let position = self.sidebar.floating[i].or_else(|| {
+                dock[i].filter(|_| self.sidebar_w >= 136)
+                    .map(|y| (self.width - self.sidebar_w / 2 - 68, y))
+            });
+            let Some((x, y)) = position else { continue };
+            if (WindowRect { x, y, w: 136, h: HEIGHT[i] }).contains(ms.x, ms.y) {
+                self.sidebar.drag = Some((i, ms.x - x, ms.y - y, ms.x, ms.y));
+                return true;
+            }
+        }
+        false
+    }
+
     fn gallery_pos(&self) -> (usize, usize) {
         (
-            (self.width - self.sidebar_w - 652) / 2,
-            (self.bar_y - 245) / 3,
+            self.width.saturating_sub(self.sidebar_w + 652) / 2,
+            self.bar_y.saturating_sub(GALLERY_H) / 3,
         )
     }
     fn matches_gadget(&self, i: usize) -> bool {
@@ -362,7 +445,7 @@ impl Desktop {
             return;
         }
         let (x, y) = self.gallery_pos();
-        let (w, h) = (652, 245);
+        let (w, h) = (652, GALLERY_H);
         gfx::draw_soft_shadow(
             self.back_buf,
             self.width,
@@ -383,7 +466,7 @@ impl Desktop {
                     0 => (INK, 224),
                     1 => (WHITE, 208),
                     _ if j < 67 => ((179, 221, 248), 146),
-                    _ if j >= 201 => ((172, 214, 236), 152),
+                    _ if j >= GALLERY_H - 44 => ((172, 214, 236), 152),
                     _ => (WHITE, 156),
                 };
                 self.blend_px(x + k, y + j, c.0, c.1, c.2, (a * cov as usize / 255) as u8);
@@ -428,7 +511,7 @@ impl Desktop {
                 self.fill_rect(x + 615 + k, y + 49 - k, 3, 2, (29, 91, 140));
             }
         }
-        for j in [66, 200] {
+        for j in [66, 200, GALLERY_H - 45] {
             self.fill_rect_alpha(x + 2, y + j, w - 4, 1, INK, 92);
             self.fill_rect_alpha(x + 2, y + j + 1, w - 4, 1, WHITE, 184);
         }
@@ -440,7 +523,7 @@ impl Desktop {
             let a = x + 14 + n * 104;
             n += 1;
             let active = self.sidebar.mask & (1 << i) != 0;
-            if self.sidebar.hover == Some(i) {
+            if self.sidebar.hover == Some(i) || self.sidebar.selected == Some(i) {
                 gfx::draw_vista_selection_pill(
                     self.back_buf,
                     self.width,
@@ -449,7 +532,7 @@ impl Desktop {
                     y + 76,
                     99,
                     115,
-                    false,
+                    self.sidebar.selected == Some(i),
                 );
             }
             qoi::blit_fit(
@@ -484,7 +567,7 @@ impl Desktop {
             self.gadget_center(
                 a + 49,
                 y + 170,
-                if active { "Remover" } else { "Adicionar" },
+                if active { "Ativo" } else { "Disponível" },
                 11,
                 false,
                 (0, 72, 140),
@@ -493,20 +576,24 @@ impl Desktop {
         if n == 0 {
             self.draw_text_aa(x + 23, y + 113, "Nenhum gadget encontrado.", 13, INK, 350);
         }
-        self.draw_text_aa(
-            x + 19,
-            y + 216,
-            "Clique em um gadget para adicioná-lo ou removê-lo da barra lateral.",
-            12,
-            INK,
-            482,
-        );
-        self.draw_text_bold(x + 507, y + 216, "Restaurar padrão", 12, (0, 57, 109), 137);
+        if let Some(i) = self.sidebar.selected {
+            self.draw_gadget_at(i, x + 28, y + 205);
+            self.draw_text_bold(x + 183, y + 226, NAMES[i], 17, INK, 420);
+            self.draw_text_aa(x + 183, y + 252, "Prévia do gadget", 13, INK, 420);
+            let label = if self.sidebar.mask & (1 << i) == 0 { "Adicionar" } else { "Remover" };
+            self.gallery_button(WindowRect { x: x + 19, y: y + 359, w: 118, h: 28 }, label, true);
+        } else {
+            self.draw_text_aa(x + 19, y + 225, "Selecione um gadget para ver a prévia.", 13, INK, 482);
+        }
+        self.draw_text_bold(x + 507, y + 366, "Restaurar padrão", 12, (0, 57, 109), 137);
     }
 
     pub fn gallery_mouse(&mut self, ms: &MouseSnapshot, sh: &Shell) -> bool {
-        if !self.sidebar.gallery || self.screen_mode != super::ScreenMode::Desktop {
+        if self.screen_mode != super::ScreenMode::Desktop {
             return false;
+        }
+        if !self.sidebar.gallery {
+            return self.gadget_drag_mouse(ms, sh);
         }
         let (x, y) = self.gallery_pos();
         let a = ms.x.wrapping_sub(x);
@@ -523,26 +610,40 @@ impl Desktop {
             self.redraw_all(sh);
         }
         if ms.left_pressed || ms.right_pressed {
-            if ms.right_pressed || a >= 652 || b >= 245 || (a >= 599 && b <= 22) {
+            if ms.right_pressed || a >= 652 || b >= GALLERY_H || (a >= 599 && b <= 22) {
                 self.sidebar.gallery = false;
             } else if a >= 612 && (32..56).contains(&b) {
                 self.sidebar.query.clear();
-            } else if a >= 499 && b >= 203 {
+            } else if a >= 499 && b >= GALLERY_H - 44 {
                 self.sidebar.mask = 63;
+                self.sidebar.floating = [None; 6];
                 self.sidebar.page = 0;
                 self.save_theme_to_disk();
+            } else if (19..137).contains(&a) && (359..387).contains(&b) {
+                self.toggle_selected_gadget();
             } else if let Some(i) = hovered {
-                self.sidebar.mask ^= 1 << i;
-                self.sidebar.page = 0;
-                if self.sidebar.mask & (1 << i) != 0 && self.sidebar_layout().0[i].is_none() {
-                    self.sidebar.page = self.sidebar_layout().1;
-                }
-                self.save_theme_to_disk();
+                self.sidebar.selected = Some(i);
             }
             self.redraw_all(sh);
         }
         true
     }
+    fn toggle_selected_gadget(&mut self) {
+        let Some(i) = self.sidebar.selected else { return };
+        self.sidebar.mask ^= 1 << i;
+        self.sidebar.floating[i] = None;
+        if self.sidebar.mask & (1 << i) != 0 && self.sidebar_layout().0[i].is_none() {
+            self.sidebar.page = (0..=self.sidebar_layout().1)
+                .find(|&page| {
+                    self.sidebar.page = page;
+                    self.sidebar_layout().0[i].is_some()
+                })
+                .unwrap_or(0);
+        }
+        self.sidebar.page = self.sidebar.page.min(self.sidebar_layout().1);
+        self.save_theme_to_disk();
+    }
+
     pub fn sidebar_key(&mut self, key: KeyEvent, sh: &Shell) -> bool {
         if !self.sidebar.gallery && !self.sidebar.editing {
             return false;
@@ -550,7 +651,8 @@ impl Desktop {
         if self.sidebar.gallery {
             match key {
                 KeyEvent::Char(_) if self.sidebar.query.len() >= 21 => {}
-                KeyEvent::Escape | KeyEvent::Enter => self.sidebar.gallery = false,
+                KeyEvent::Escape => self.sidebar.gallery = false,
+                KeyEvent::Enter => self.toggle_selected_gadget(),
                 KeyEvent::Char(c) if !c.is_control() && self.sidebar.query.len() < 21 => {
                     self.sidebar.query.push(c)
                 }
@@ -600,6 +702,17 @@ impl Desktop {
             self.save_theme_to_disk();
         }
     }
+    fn activate_gadget(&mut self, i: usize, sh: &Shell) {
+        match i {
+            0 => self.open_or_focus(WindowId::ClockApp, sh),
+            1 => self.refresh_weather(),
+            2 => self.open_or_focus(WindowId::CalendarApp, sh),
+            3 => self.sidebar.slide ^= 1,
+            4 => self.sidebar.editing = true,
+            _ => self.open_or_focus(WindowId::TaskManager, sh),
+        }
+    }
+
     pub(super) fn click_sidebar(&mut self, mx: usize, my: usize, sh: &Shell) -> bool {
         if self.sidebar_w == 0
             || mx < self.width - self.sidebar_w
@@ -621,6 +734,7 @@ impl Desktop {
                 _ => {
                     self.sidebar.query.clear();
                     self.sidebar.hover = None;
+                    self.sidebar.selected = None;
                     self.sidebar.gallery = true;
                 }
             }
@@ -629,14 +743,7 @@ impl Desktop {
             .enumerate()
             .position(|(i, y)| y.is_some_and(|a| (a..a + HEIGHT[i]).contains(&my)))
         {
-            match i {
-                0 => self.open_or_focus(WindowId::ClockApp, sh),
-                1 => self.refresh_weather(),
-                2 => self.open_or_focus(WindowId::CalendarApp, sh),
-                3 => self.sidebar.slide ^= 1,
-                4 => self.sidebar.editing = true,
-                _ => self.open_or_focus(WindowId::TaskManager, sh),
-            }
+            self.activate_gadget(i, sh);
         }
         self.redraw_all(sh);
         true

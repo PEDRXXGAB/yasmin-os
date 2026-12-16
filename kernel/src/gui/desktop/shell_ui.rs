@@ -3,26 +3,32 @@ use core::fmt::Write;
 use super::{DESKTOP_ICONS, Desktop, WindowId, WindowRect};
 use crate::drivers::rtc;
 use crate::gui::{gfx, qoi};
-use crate::memory::pmm;
 use crate::serial::StackStr;
 
 impl Desktop {
     pub(super) const TRAY_W:usize=150;
+    pub(super) fn icon_metrics(&self)->(usize,usize,usize) {
+        [(80,64,34),(92,78,46),(108,94,58)][self.visual.icon_size as usize]
+    }
+
     pub(super) fn icon_rect(&self, idx: usize) -> WindowRect {
         let (ix, iy) = self.icon_positions[idx.min(self.icon_positions.len() - 1)];
-        WindowRect { x: ix, y: iy, w: 92, h: 78 }
+        let (w,h,_)=self.icon_metrics();
+        WindowRect { x: ix, y: iy, w, h }
     }
 
     pub fn move_desktop_icon(&mut self, idx: usize, nx: usize, ny: usize) {
         if idx < self.icon_positions.len() {
-            self.icon_positions[idx] = (
-                nx.min(self.width.saturating_sub(self.sidebar_w+100)),
-                ny.min(self.bar_y.saturating_sub(84)),
-            );
+            let (w,h,_)=self.icon_metrics();
+            let nx=if self.visual.grid{10+(nx.saturating_sub(10)+w/2)/w*w}else{nx};
+            let ny=if self.visual.grid{12+(ny.saturating_sub(12)+h/2)/h*h}else{ny};
+            self.icon_positions[idx]=(nx.min(self.width.saturating_sub(self.sidebar_w+w)),ny.min(self.bar_y.saturating_sub(h)));
         }
     }
 
     pub(super) fn draw_desktop_icons(&mut self) {
+        if self.visual.hide_icons{return;}
+        let (w,h,size)=self.icon_metrics();
         for (i, label) in DESKTOP_ICONS.iter().enumerate() {
             if (self.aero.icon_hidden & (1u32 << i)) != 0 { continue; }
             let r = self.icon_rect(i);
@@ -30,20 +36,14 @@ impl Desktop {
             if self.hover_icon == Some(i) || is_sel {
                 gfx::draw_vista_selection_pill(self.back_buf, self.width, self.height, r.x, r.y, r.w, r.h, is_sel);
             }
-            let ix = (r.x + 23) as i32;
-            let iy = (r.y + 4) as i32;
-            match i {
-                0 => qoi::blit_rgba(self.back_buf, self.width, self.height, &self.theme.computer, ix, iy),
-                1 => qoi::blit_rgba(self.back_buf, self.width, self.height, &self.theme.logo_orb, ix + 2, iy + 2),
-                2 => qoi::blit_rgba(self.back_buf, self.width, self.height, &self.theme.browser, ix, iy),
-                3 => qoi::blit_rgba(self.back_buf, self.width, self.height, &self.theme.winapp, ix, iy),
-                4 => qoi::blit_rgba(self.back_buf, self.width, self.height, &self.theme.console, ix, iy),
-                5 => qoi::blit_rgba(self.back_buf, self.width, self.height, &self.theme.recycle, ix, iy),
-                _ => qoi::blit_rgba(self.back_buf, self.width, self.height, &self.theme.firefox, ix, iy),
-            }
+            let icon=match i {
+                0=>&self.theme.computer,1=>&self.theme.logo_orb,2=>&self.theme.browser,
+                3=>&self.theme.winapp,4=>&self.theme.console,5=>&self.theme.recycle,_=>&self.theme.firefox,
+            };
+            qoi::blit_fit(self.back_buf,self.width,self.height,icon,r.x+(r.w-size)/2,r.y+4,size,size);
             let tw = self.font.measure_width(label, 11);
             let tx = r.x + r.w.saturating_sub(tw) / 2;
-            self.draw_text_shadow(tx, r.y + 53, label, 11, (254, 255, 255), r.w);
+            self.draw_text_shadow(tx, r.y + size + 7, label, 11, (254, 255, 255), r.w);
         }
         // Atalhos personalizados adicionados pelo usuario na Area de Trabalho
         let customs = self.aero.custom_icons.clone();
@@ -51,53 +51,62 @@ impl Desktop {
             let base_idx = DESKTOP_ICONS.len();
             let is_sel = (self.aero.selected_icons & (1u32 << (base_idx + ci))) != 0;
             if self.hover_icon == Some(base_idx + ci) || is_sel {
-                gfx::draw_vista_selection_pill(self.back_buf, self.width, self.height, *cx, *cy, 92, 78, is_sel);
+                gfx::draw_vista_selection_pill(self.back_buf, self.width, self.height, *cx, *cy, w, h, is_sel);
             }
-            qoi::blit_rgba(self.back_buf, self.width, self.height, &self.theme.logo_orb, (*cx + 25) as i32, (*cy + 6) as i32);
+            qoi::blit_fit(self.back_buf, self.width, self.height, &self.theme.logo_orb, *cx+(w-size)/2, *cy+4, size, size);
             let tw = self.font.measure_width(label, 11);
-            let tx = *cx + 92usize.saturating_sub(tw) / 2;
-            self.draw_text_shadow(tx, *cy + 53, label, 11, (254, 255, 255), 92);
+            let tx = *cx + w.saturating_sub(tw) / 2;
+            self.draw_text_shadow(tx, *cy + size+7, label, 11, (254, 255, 255), w);
         }
         self.draw_desktop_marquee();
     }
 
     // ---- BARRA DE TAREFAS ESTILO WINDOWS VISTA AERO ----
 
-    fn draw_taskbar_glass(&mut self, x0: usize, x1: usize) {
-        let xe = x1.min(self.width);
-        self.restore_wallpaper_rect(x0, self.bar_y, xe.saturating_sub(x0), self.bar_h);
-        self.blur_rect(x0,self.bar_y,xe.saturating_sub(x0),self.bar_h,self.aero.blur);
-        let split=self.bar_h*46/100;
-        let (glass, glass_light) = self.glass_tint_colors();
-        for dy in 0..self.bar_h {
-            let top=dy<split;
-            let (c,opacity)=match dy {
-                0=>((232,248,255),if self.aero.transparency>70{150}else{210}),
-                1=>((glass_light.0,glass_light.1,glass_light.2),self.glass_alpha(126)),
-                _ if top=>(gfx::lerp_rgb(
-                    (glass.0,glass.1,glass.2),
-                    (31,54,72),
-                    ((dy-2)*255/split) as u32,
-                ),self.glass_alpha(118)),
-                _=>(gfx::lerp_rgb(
-                    (18,31,43),
-                    (4,10,16),
-                    ((dy-split)*255/(self.bar_h-split.max(1))) as u32,
-                ),self.glass_alpha(178)),
+    fn draw_taskbar_glass(&mut self, x: usize, end: usize) {
+        let width = end.min(self.width).saturating_sub(x);
+        if width == 0 { return; }
+        let y = self.bar_y;
+        let h = self.bar_h;
+        self.restore_wallpaper_rect(x,y,width,h);
+        self.blur_rect(x,y,width,h,self.aero.blur.min(10));
+        let glass = self.glass_tint_colors().0;
+        let split = h * 44 / 100;
+        for row in 1..h-1 {
+            let (color,alpha) = if row < split {
+                let light = gfx::lerp_rgb((119,137,151),glass,49);
+                (gfx::lerp_rgb(light,(47,58,69),(row * 255 / split) as u32),146)
+            } else {
+                (gfx::lerp_rgb((19,28,39),(5,10,16),((row-split)*255/(h-split)) as u32),193)
             };
-            self.fill_rect_alpha(x0,self.bar_y+dy,xe.saturating_sub(x0),1,c,opacity);
+            self.fill_rect_alpha(x,y+row,width,1,color,self.glass_alpha(alpha));
         }
-        self.fill_rect_alpha(x0,self.bar_y,xe.saturating_sub(x0),1,(246,252,255),166);
-        self.fill_rect_alpha(x0,self.bar_y+self.bar_h-1,xe.saturating_sub(x0),1,(0,5,10),180);
+        self.fill_rect_alpha(x,y,width,1,(220,236,247),156);
+        self.fill_rect_alpha(x,y+split,width,1,(5,11,18),91);
+        self.fill_rect_alpha(x,y+h-1,width,1,(1,5,9),204);
     }
 
-    pub(super) fn glass_alpha(&self,base:u32)->u8{
-        (255-(255-base)*self.aero.transparency/100) as u8
+    pub(super) fn glass_alpha(&self, base:u32)->u8 {
+        let transparency=if self.visual.contrast{self.aero.transparency.min(42)}else{self.aero.transparency};
+        (255-(255-base)*transparency/100) as u8
+    }
+
+    fn sync_taskbar_order(&mut self) {
+        let previous = self.taskbar_order.len();
+        self.taskbar_order.retain(|id| self.z_order.contains(id));
+        if self.taskbar_order.len() != previous {
+            self.taskbar_hover = None;
+        }
+        for &id in &self.z_order {
+            if !self.taskbar_order.contains(&id) {
+                self.taskbar_order.push(id);
+            }
+        }
     }
 
     pub(super) fn taskbar_button_rect(&self, idx: usize) -> WindowRect {
-        let count=self.z_order.len().max(1);
-        let stride=(self.width.saturating_sub(Self::TRAY_W+208)/count).min(160);
+        let count=self.taskbar_order.len().max(1);
+        let stride=(self.width.saturating_sub(Self::TRAY_W+211)/count).min(171);
         let btn_w=stride.saturating_sub(2);
         WindowRect {
             x: 154 + idx * stride,
@@ -108,9 +117,12 @@ impl Desktop {
     }
 
     pub(super) fn draw_taskbar_full(&mut self) {
+        self.sync_taskbar_order();
         self.draw_taskbar_glass(0, self.width);
 
         let y=self.bar_y;
+        self.fill_rect_alpha(48,y+3,1,self.bar_h-6,(3,8,13),112);
+        self.fill_rect_alpha(49,y+3,1,self.bar_h-6,(226,241,251),60);
         for (i,img) in [&self.theme.folder,&self.theme.console_mini,&self.theme.browser_mini].iter().enumerate(){
             qoi::blit_fit(self.back_buf,self.width,self.height,img,53+i*23,y+6,18,18);
         }
@@ -124,41 +136,39 @@ impl Desktop {
 
         // Botoes de janelas abertas estilo preto-vidro brilhante do Vista!
         let active = self.top_visible_window();
-        let open_list = self.z_order.clone();
+        let open_list = self.taskbar_order.clone();
         for (i, id) in open_list.iter().enumerate() {
             let br = self.taskbar_button_rect(i);
             if br.w<8 {continue;}
-            let is_act = active == Some(*id);
+            let is_act = active == Some(*id) && self.win_workspace[id.index()] == self.active_workspace;
             let is_min = self.minimized[id.index()];
             let (wi, hi) = (br.w as i32, br.h as i32);
-            let split = (hi * 46) / 100;
+            let split = (hi * 44) / 100;
+            let hovered = self.taskbar_hover == Some(i);
             for ly in 0..hi {
                 let top = ly < split;
                 for lx in 0..wi {
                     let cov = gfx::rrect_coverage(lx, ly, wi, hi, 3, 2);
                     if cov == 0 { continue; }
                     let edge = lx == 0 || lx == wi - 1 || ly == 0 || ly == hi - 1;
-                    let hovered=self.taskbar_hover==Some(i);
                     let (c,ba)=if edge {
-                        ((2,8,15),if is_act {218u32}else{148})
+                        ((3,7,12),if is_act {229u32}else{154})
                     }else if ly==1 || lx==1 || lx==wi-2 || ly==hi-2 {
-                        ((237,248,255),if hovered {165}else if is_act{106}else{62})
+                        ((216,235,253),if hovered {151}else if is_act{119}else{57})
                     }else if hovered {
                         let f=lx.abs_diff(wi/2)*255/(wi/2) as u32;
-                        (gfx::lerp_rgb(if top{(168,218,255)}else{(54,172,235)},(27,55,82),f),175)
+                        (gfx::lerp_rgb(if top{(157,202,236)}else{(62,135,199)},(30,52,73),f),186)
                     }else if top{
-                        ((215,230,245),if is_act{42}else if is_min{14}else{68})
+                        ((211,230,243),if is_act{48}else if is_min{22}else{58})
                     }else{
-                        ((4,9,19),if is_act{122}else if is_min{79}else{38})
+                        ((4,9,19),if is_act{145}else if is_min{76}else{44})
                     };
                     self.blend_px(br.x + lx as usize, br.y + ly as usize, c.0, c.1, c.2, ((cov as u32 * ba) / 255) as u8);
                 }
             }
             if is_act {
-                self.fill_rect_alpha(br.x + 5, br.y + 1, br.w.saturating_sub(10), 1, (174, 226, 255), 220);
-                self.fill_rect_alpha(br.x + 8, br.y, br.w.saturating_sub(16), 1, (238, 250, 255), 180);
-            } else if is_min {
-                self.fill_rect_alpha(br.x + br.w / 2 - 10, br.y + br.h - 3, 20, 2, (102, 136, 158), 150);
+                self.fill_rect_alpha(br.x + 4, br.y + 1, br.w.saturating_sub(8), 1, (185, 226, 251), 176);
+                self.fill_rect_alpha(br.x + 3, br.y + br.h - 3, br.w.saturating_sub(6), 1, (93, 162, 218), 96);
             }
             if br.w<26{continue;}
             // Mini icone real dentro do botao da barra!
@@ -188,24 +198,27 @@ impl Desktop {
             self.fill_vgrad(x+1,y+12,8,6,if self.active_workspace as usize==i{(82,212,255)}else{(98,111,126)},(12,27,42));
         }
         // The open menu paints the orb above its lower edge.
-        if !self.menu_open { self.start_orb(); }
+        if !self.menu_open { self.start_orb(0); }
 
-        let kb = pmm::current_stats().map_or(0, |m| m.allocated_by_kernel_bytes / 1024);
-        self.draw_taskbar_tray_inner(0, kb);
+        self.draw_taskbar_tray_content();
     }
 
     pub(super) fn draw_taskbar_tray_inner(&mut self, _uptime_secs: u64, _used_kb: u64) {
+        self.draw_taskbar_glass(self.width.saturating_sub(Self::TRAY_W),self.width);
+        self.draw_taskbar_tray_content();
+    }
+
+    fn draw_taskbar_tray_content(&mut self) {
         let dt = rtc::read_datetime();
         let mut tray=StackStr::<8>::new();
         let _=write!(tray,"{:02}:{:02}",dt.hour,dt.minute);
         let s=tray.as_str();
         let tray_w=Self::TRAY_W;
         let x0=self.width-tray_w;
-        self.draw_taskbar_glass(x0,self.width);
         self.fill_rect_alpha(x0,self.bar_y+2,1,self.bar_h-2,(216,239,255),96);
 
         let (bx,by)=(x0+4,self.bar_y+10);
-        self.fill_rect(bx,by,14,10,(225,239,246));
+        self.fill_vgrad(bx,by,14,10,(240,250,255),(132,168,202));
         self.fill_rect(bx+14,by+3,2,4,(220,233,240));
         self.fill_rect(bx+1,by+1,12,8,(37,51,63));
         if let crate::drivers::wifi::Battery::Reading{percent,..}=self.network.radio.battery{
@@ -216,21 +229,16 @@ impl Desktop {
         let ny=self.bar_y+10;
         self.tray_network_icon(x0+23,ny.saturating_sub(3));
 
-        // 3. Bluetooth (x0+42..x0+56)
-        let btx = x0 + 42;
-        let bt_c = if self.bt_enabled { (96, 188, 255) } else { (120, 140, 158) };
-        self.fill_rect(btx, ny, 11, 10, bt_c);
-        self.draw_text_bold(btx + 2, ny.saturating_sub(1), "B", 10, (255, 255, 255), 10);
-
-        // 4. Som (x0+58..x0+72)
-        self.speaker(x0+57,ny-3,1,true);
-        // 5. Central de Notificacoes (x0+74..x0+92)
-        let nfx = x0 + 75;
-        self.fill_rect(nfx, ny + 1, 12, 8, (218, 238, 254));
-        self.fill_rect(nfx + 2, ny + 3, 8, 4, (28, 66, 104));
-        if !self.notif_history.is_empty() {
-            self.fill_rect(nfx + 8, ny, 4, 4, (86, 214, 255));
+        self.tray_bluetooth_icon(x0 + 47, ny + 4);
+        qoi::blit_fit(self.back_buf,self.width,self.height,&self.theme.tray_audio,x0+56,ny-3,17,17);
+        if crate::drivers::audio::is_muted() || crate::drivers::audio::volume()==0 {
+            let x=(x0+66) as i32;
+            let y=(ny+4) as i32;
+            for (a,b) in [(0,5),(5,0)] {
+                gfx::draw_line_buf(self.back_buf,self.width,self.height,x+a,y,x+b,y+5,(255,86,70),255);
+            }
         }
+        self.tray_notif_icon(x0 + 80, ny + 4);
 
         let mut date=StackStr::<12>::new();
         let _=write!(date,"{:02}/{:02}",dt.day,dt.month);

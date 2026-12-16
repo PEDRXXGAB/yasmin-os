@@ -314,15 +314,4 @@ if [ "${YASMIN_BUILD_ONLY:-0}" = "1" ]; then
 fi
 
 echo "=== [4/4] Iniciando Yasmin OS v1.1 no QEMU (UEFI + SATA GPT + VFS + Relogio Local RTC) ==="
-SATA_ARGS="-drive id=disk_c,file=$VM_DISK,if=none,format=raw -device ide-hd,drive=disk_c,bus=ide.0"
-
-NET_ARGS="-netdev user,id=net0,hostfwd=tcp::8080-:80,hostfwd=tcp::2121-:21,hostfwd=tcp::2100-:2100,hostfwd=tcp::2323-:2323,hostfwd=tcp::9000-:9000 -device e1000e,netdev=net0 -device AC97 -device qemu-xhci -device usb-tablet"
-if [ -f "/usr/share/OVMF/OVMF_CODE_4M.fd" ] && [ -f "/usr/share/OVMF/OVMF_VARS_4M.fd" ]; then
-    [ -f target/OVMF_VARS_4M.fd ] || cp /usr/share/OVMF/OVMF_VARS_4M.fd target/OVMF_VARS_4M.fd
-    python3 scripts/wifi_bridge.py qemu-system-x86_64 -M q35 -cpu max -smp 4 -m "$VM_RAM" -boot order=d -rtc base=utc \
-        -drive if=pflash,unit=0,format=raw,readonly=on,file=/usr/share/OVMF/OVMF_CODE_4M.fd \
-        -drive if=pflash,unit=1,format=raw,file=target/OVMF_VARS_4M.fd \
-        -cdrom "$VM_ISO" $SATA_ARGS $NET_ARGS -serial stdio -no-reboot -no-shutdown
-else
-    python3 scripts/wifi_bridge.py qemu-system-x86_64 -M q35 -cpu max -smp 4 -m "$VM_RAM" -boot order=d -rtc base=utc -cdrom "$VM_ISO" $SATA_ARGS $NET_ARGS -serial stdio -no-reboot -no-shutdown
-fi
+exec bash scripts/boot.sh "$VM_ISO" "$VM_DISK" "$VM_RAM"

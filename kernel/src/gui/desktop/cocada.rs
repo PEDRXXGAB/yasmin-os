@@ -7,7 +7,7 @@ use alloc::string::String;
 
 use super::{ClickAction, Desktop, WindowId};
 use crate::arch::idt;
-use crate::drivers::{audio, keyboard::KeyEvent};
+use crate::drivers::keyboard::KeyEvent;
 use crate::fs::fat32;
 use crate::net;
 use crate::shell::Shell;
@@ -144,8 +144,7 @@ impl Desktop {
             if fat32::is_mounted() {
                 if let Some(ydir) = fat32::find_entry(fat32::root_cluster(), "YASMIN").filter(|e| e.is_dir) {
                     let _ = fat32::save_file_exact(ydir.first_cluster, "NOTES.INI", self.sticky_text.as_bytes());
-                    audio::play_tone(880, 40);
-                    self.notif_history.push((String::from("Sticky Notes"), String::from("Nota salva em C:\\YASMIN\\NOTES.INI!")));
+                    self.show_toast("Sticky Notes", "Nota salva em C:\\YASMIN\\NOTES.INI!");
                 }
             }
             self.redraw_all(sh);
@@ -185,7 +184,7 @@ impl Desktop {
                 let snap = format!("EDITION=Cocada\nWALLPAPER={}\nGLASS={}\nDARK={}\n", self.active_wallpaper, self.glass_tint, if self.dark_theme { 1 } else { 0 });
                 let _ = fat32::save_file_exact(ydir, "BACKUP.INI", snap.as_bytes());
                 self.restore_status = String::from("Ponto de restauracao criado com sucesso em C:\\YASMIN\\BACKUP.INI!");
-                audio::play_tone(880, 50);
+                self.system_sound(crate::drivers::audio::SystemSound::Confirm);
                 self.redraw_all(sh);
             } else if lx >= 216 && lx <= 402 {
                 if let Some(f) = fat32::find_entry(ydir, "BACKUP.INI") {
@@ -197,7 +196,7 @@ impl Desktop {
                                 }
                             }
                             self.restore_status = String::from("Sistema restaurado a partir de C:\\YASMIN\\BACKUP.INI!");
-                            audio::play_tone(1046, 65);
+                            self.system_sound(crate::drivers::audio::SystemSound::Confirm);
                             self.redraw_all(sh);
                             return ClickAction::None;
                         }
@@ -285,8 +284,7 @@ impl Desktop {
                 if let Some(ydir) = fat32::find_entry(fat32::root_cluster(), "YASMIN").filter(|e| e.is_dir) {
                     let body = "REM AUTOEXEC Yasmin OS Cocada\necho [AUTOEXEC] Yasmin OS Cocada pronto!\nhwcheck\n";
                     let _ = fat32::save_file_exact(ydir.first_cluster, "AUTOEXEC.BAT", body.as_bytes());
-                    audio::play_tone(880, 45);
-                    self.notif_history.push((String::from("Agendador"), String::from("AUTOEXEC.BAT atualizado com nova tarefa de boot!")));
+                    self.show_toast("Agendador", "AUTOEXEC.BAT atualizado com nova tarefa de boot!");
                 }
             }
             self.redraw_all(sh);

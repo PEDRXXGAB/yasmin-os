@@ -33,11 +33,48 @@ impl Desktop {
     // ---- #8 CORES PERSONALIZAVEIS DO VIDRO AERO ----
 
     pub fn glass_tint_colors(&self) -> ((u8, u8, u8), (u8, u8, u8)) {
+        if self.auto_glass {
+            let tint=self.wallpaper_tint;
+            return (tint,gfx::lerp_rgb(tint,(250,254,255),132));
+        }
         let idx = self.glass_tint.min(GLASS_PALETTES.len() - 1);
         (GLASS_PALETTES[idx].1, GLASS_PALETTES[idx].2)
     }
 
+    pub(super) fn sample_wallpaper_color(&mut self) {
+        self.lock_backdrop.clear();
+        // Pick a dominant hue from a grid of samples. Shadows and neutral pixels
+        // receive less weight so the glass remains legible on dark photographs.
+        let mut bins = [[0u32;4];12];
+        for y in 1..24 {
+            for x in 1..32 {
+                let rgb=self.bg_buf[(y*self.height/24)*self.width+x*self.width/32];
+                let (r,g,b)=((rgb>>16)&255,(rgb>>8)&255,rgb&255);
+                let hi=r.max(g).max(b);
+                let lo=r.min(g).min(b);
+                let range=hi-lo;
+                if range<15 || hi<35{continue;}
+                let (r,g,b)=(r as i32,g as i32,b as i32);
+                let slope=if r==hi as i32{(g-b)*2}
+                    else if g==hi as i32{4*range as i32+(b-r)*2}
+                    else{8*range as i32+(r-g)*2};
+                let bin=&mut bins[slope.div_euclid(range as i32).rem_euclid(12) as usize];
+                let weight=range.min(96);
+                for (slot,value) in bin[..3].iter_mut().zip([r,g,b]){*slot+=value as u32*weight;}
+                bin[3]+=weight;
+            }
+        }
+        let top=bins.iter().enumerate().max_by_key(|(i,_)|bins[*i][3]+bins[(*i+1)%12][3]).map_or(0,|(i,_)|i);
+        let a=bins[top];let b=bins[(top+1)%12];
+        let weight=a[3]+b[3];
+        self.wallpaper_tint=if weight==0{(156,182,209)}else{
+            let channel=|i:usize|((a[i]+b[i])/weight) as u8;
+            gfx::lerp_rgb((channel(0),channel(1),channel(2)),(182,211,234),94)
+        };
+    }
+
     pub fn set_glass_tint(&mut self, idx: usize) {
+        self.auto_glass=false;
         self.glass_tint = idx % GLASS_PALETTES.len();
         self.save_theme_to_disk();
         let name = GLASS_PALETTES[self.glass_tint].0;
@@ -46,14 +83,8 @@ impl Desktop {
 
     // ---- #11 NOTIFICACOES TOAST ESTILO VISTA ----
 
-    pub fn show_toast(&mut self, title: &str, msg: &str) {
-        let until = idt::uptime_seconds() + 5;
-        self.toast = Some((String::from(title), String::from(msg), until));
-        self.notif_history.insert(0, (String::from(title), String::from(msg)));
-        self.notif_history.truncate(10);
-    }
-
     pub(super) fn draw_toast(&mut self) {
+        if self.dnd_mode || self.tray_popup == Some(super::TrayPopup::Notifications) { return; }
         let Some((ref title, ref msg, until)) = self.toast else { return; };
         if idt::uptime_seconds() > until {
             self.toast = None;
@@ -77,34 +108,6 @@ impl Desktop {
         qoi::blit_rgba(self.back_buf, self.width, self.height, &self.theme.logo_mini, (tx + 12) as i32, (ty + 18) as i32);
         self.draw_text_shadow_bold(tx + 40, ty + 12, &title_s, 12, (245, 252, 255), tw - 52);
         self.draw_text_aa(tx + 40, ty + 32, &msg_s, 11, (194, 224, 248), tw - 52);
-    }
-
-    // ---- #7 AERO PEEK (MINI-PREVIEW NA BARRA DE TAREFAS) ----
-
-    pub(super) fn draw_aero_peek(&mut self) {
-        let Some(idx) = self.taskbar_hover else { return; };
-        if idx >= self.z_order.len() || self.menu_open || self.tray_popup.is_some() {
-            return;
-        }
-        let id = self.z_order[idx];
-        let br = self.taskbar_button_rect(idx);
-        let pw = 222usize;
-        let ph = 164usize;
-        let px = br.x.min(self.width.saturating_sub(pw + 8));
-        let py = self.bar_y.saturating_sub(ph + 8);
-
-        gfx::draw_soft_shadow(self.back_buf, self.width, self.height, px as i32, py as i32, pw as i32, ph as i32, self.bar_y, true);
-        self.blur_rect(px, py, pw, ph, self.aero.blur);
-        let (glass_c, _) = self.glass_tint_colors();
-        self.fill_rect_alpha(px, py, pw, ph, (18, 30, 46), 215);
-        self.fill_rect_alpha(px, py, pw, 22, glass_c, 92);
-        self.fill_rect_alpha(px, py, pw, 1, (232, 246, 255), 195);
-        self.fill_rect_alpha(px, py + ph - 1, pw, 1, (10, 18, 28), 225);
-
-        let lbl = id.taskbar_label();
-        self.draw_text_shadow_bold(px + 10, py + 5, &lbl, 11, (250, 253, 255), pw - 20);
-
-        self.paint_thumbnail(id,px+8,py+26,pw-16,ph-32);
     }
 
     // ---- #9 PROTETOR DE TELA ANIMADO (BOLHAS AERO) ----

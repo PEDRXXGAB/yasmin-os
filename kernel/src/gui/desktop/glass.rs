@@ -38,7 +38,7 @@ impl Desktop {
         let max = self.maximized[id.index()] && self.flip3d.is_none();
         let (w, h) = (r.w as i32, r.h as i32);
         let radius = if max { 0 } else { 7 };
-        let strength = self.aero.transparency;
+        let strength = if self.visual.contrast{self.aero.transparency.min(42)}else{self.aero.transparency};
         for j in 0..r.h.min(self.bar_y.saturating_sub(r.y)) {
             let edge_only = j >= top && j + 8 < r.h;
             let y = j as i32;
@@ -49,7 +49,7 @@ impl Desktop {
             } else if active {
                 gfx::lerp_rgb(tint, sky, gloss)
             } else {
-                (213, 226, 237)
+                gfx::lerp_rgb((94, 109, 126), tint, 35)
             };
             let count = if edge_only { 16 } else { r.w };
             for i in 0..count {
@@ -79,13 +79,13 @@ impl Desktop {
                     ((11, 27, 43), if active { 216 } else { 153 })
                 } else if lip < 160 {
                     (
-                        (250, 255, 255),
+                        if active { gfx::lerp_rgb(sky,(251,255,255),181) } else { (213,229,242) },
                         if max {
                             55
                         } else if active {
-                            183
+                            218
                         } else {
-                            119
+                            74
                         },
                     )
                 } else {
@@ -100,6 +100,8 @@ impl Desktop {
                     };
                     let shine = if max {
                         gloss / 4
+                    } else if !active {
+                        gloss / 6
                     } else {
                         gloss + streak as u32 + if j + 4 >= r.h { 38 } else { 0 }
                     };

@@ -1,4 +1,4 @@
-use alloc::format;
+use alloc::{boxed::Box,format};
 use alloc::string::String;
 use alloc::vec::Vec;
 
@@ -11,6 +11,11 @@ use crate::shell::Shell;
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum ContextAction {
     RefreshDesktop,
+    DesktopView,
+    DesktopGrid,
+    DesktopSize,
+    DesktopVisibility,
+    DesktopArrange,
     OpenExplorer,
     OpenConsole,
     OpenNotepad,
@@ -57,6 +62,8 @@ pub struct ContextMenuState {
     pub h: usize,
     pub items: Vec<ContextItem>,
     pub hover: Option<usize>,
+    opened: u64,
+    submenu: Option<Box<ContextMenuState>>,
 }
 
 #[derive(Clone)]
@@ -127,7 +134,7 @@ impl Desktop {
         if items.is_empty() {
             return;
         }
-        let w = 218usize;
+        let w = 245usize.min(self.width.saturating_sub(8));
         let h = items.len() * 26 + 10;
         let x = mx.min(self.width.saturating_sub(w + 6));
         let y = my.min(self.bar_y.saturating_sub(h + 6));
@@ -138,6 +145,8 @@ impl Desktop {
             h,
             items,
             hover: None,
+            opened: crate::arch::idt::ticks(),
+            submenu: None,
         });
         self.redraw_all(sh);
     }
@@ -148,57 +157,90 @@ impl Desktop {
         }
     }
 
-    pub(super) fn draw_context_menu(&mut self) {
-        let Some(cm) = self.context_menu.clone() else { return; };
-        gfx::draw_soft_shadow(
-            self.back_buf,
-            self.width,
-            self.height,
-            cm.x as i32,
-            cm.y as i32,
-            cm.w as i32,
-            cm.h as i32,
-            self.bar_y,
-            true,
-        );
-        self.fill_rect(cm.x, cm.y, cm.w, cm.h, (132, 162, 188));
-        self.fill_rect(cm.x + 1, cm.y + 1, cm.w.saturating_sub(2), cm.h.saturating_sub(2), (249, 251, 255));
-        self.fill_rect(cm.x + 1, cm.y + 1, 24, cm.h.saturating_sub(2), (233, 242, 250));
-        self.fill_rect(cm.x + 25, cm.y + 3, 1, cm.h.saturating_sub(6), (210, 224, 238));
+    pub(super) fn context_animating(&mut self)->bool {
+        let now=crate::arch::idt::ticks();
+        !self.visual.reduce_motion && self.context_menu.as_ref().is_some_and(|menu|
+            now.saturating_sub(menu.opened)<=10 || menu.submenu.as_ref().is_some_and(|m|now.saturating_sub(m.opened)<=10))
+    }
 
-        for (i, item) in cm.items.iter().enumerate() {
-            let iy = cm.y + 5 + i * 26;
-            if cm.hover == Some(i) {
-                gfx::draw_vista_selection_pill(
-                    self.back_buf,
-                    self.width,
-                    self.height,
-                    cm.x + 4,
-                    iy,
-                    cm.w.saturating_sub(8),
-                    24,
-                    true,
-                );
+    pub(super) fn draw_context_menu(&mut self) {
+        let Some(cm)=self.context_menu.clone() else{return;};
+        self.paint_context(&cm);
+        if let Some(ref sub)=cm.submenu{self.paint_context(sub);}
+    }
+
+    fn paint_context(&mut self,cm:&ContextMenuState){
+        let (x,y,w,h)=(cm.x,cm.y,cm.w,cm.h);
+        let elapsed=crate::arch::idt::ticks().saturating_sub(cm.opened);
+        let fade=if self.visual.reduce_motion{255}else{(105+elapsed*16).min(255) as u8};
+        gfx::draw_soft_shadow(self.back_buf,self.width,self.height,x as i32,y as i32,w as i32,h as i32,self.bar_y,true);
+        self.blur_rect(x+2,y+2,w-4,h-4,self.aero.blur);
+        let (tint,light)=self.glass_tint_colors();
+        self.fill_rect_alpha(x,y,w,h,(36,62,89),fade);
+        self.fill_rect_alpha(x+1,y+1,w-2,h-2,light,fade);
+        self.fill_rect_alpha(x+5,y+5,w-10,h-10,(250,253,255),if self.visual.contrast{255}else{fade.max(210)});
+        self.fill_rect_alpha(x+5,y+5,24,h-10,tint,72);
+        self.fill_rect_alpha(x+30,y+6,1,h-12,(112,151,180),130);
+        for (i,item) in cm.items.iter().enumerate(){
+            let row=y+5+i*26;
+            if cm.hover==Some(i){
+                gfx::draw_vista_selection_pill(self.back_buf,self.width,self.height,x+6,row,w-12,25,true);
             }
-            let dot_col = match item.action {
-                ContextAction::ExplorerDeleteEntry(_) | ContextAction::WindowClose(_) => (196, 52, 46),
-                ContextAction::OpenTaskMgr | ContextAction::OpenConsole => (36, 124, 186),
-                _ => (62, 132, 188),
+            let icon=match item.action{
+                ContextAction::OpenExplorer|ContextAction::NewFolderDesktop|ContextAction::ExplorerNewFolder=>&self.theme.folder,
+                ContextAction::OpenConsole=>&self.theme.console_mini,
+                ContextAction::OpenPersonalize|ContextAction::DesktopView|ContextAction::DesktopGrid|ContextAction::DesktopSize=>&self.theme.control_mini,
+                ContextAction::ExplorerDeleteEntry(_)|ContextAction::WindowClose(_)=>&self.theme.recycle,
+                _=>&self.theme.file,
             };
-            self.fill_rect(cm.x + 10, iy + 9, 6, 6, dot_col);
-            self.draw_text_aa(cm.x + 31, iy + 5, &item.label, 12, (20, 38, 58), cm.w.saturating_sub(36));
+            qoi::blit_fit(self.back_buf,self.width,self.height,icon,x+9,row+5,15,15);
+            self.draw_text_aa(x+37,row+5,&item.label,12,(18,36,54),w-58);
+            if item.action==ContextAction::DesktopView {
+                self.draw_text_bold(x+w-21,row+4,"›",14,(25,67,101),14);
+            }
         }
     }
 
-    pub(super) fn hit_context_menu(&self, mx: usize, my: usize) -> Option<usize> {
-        let cm = self.context_menu.as_ref()?;
-        if mx >= cm.x && mx < cm.x + cm.w && my >= cm.y + 5 && my < cm.y + cm.h.saturating_sub(5) {
-            let idx = (my - (cm.y + 5)) / 26;
-            if idx < cm.items.len() {
-                return Some(idx);
+    fn menu_row(menu:&ContextMenuState,x:usize,y:usize)->Option<usize>{
+        if !(menu.x..menu.x+menu.w).contains(&x) || !(menu.y+5..menu.y+menu.h-5).contains(&y){return None;}
+        let idx=(y-menu.y-5)/26;
+        (idx<menu.items.len()).then_some(idx)
+    }
+
+    pub(super) fn hit_context_menu(&self,x:usize,y:usize)->Option<ContextAction>{
+        let m=self.context_menu.as_ref()?;
+        if let Some(action)=m.submenu.as_ref().and_then(|s|Self::menu_row(s,x,y).map(|i|s.items[i].action)){
+            return Some(action);
+        }
+        Self::menu_row(m,x,y).map(|i|m.items[i].action)
+    }
+
+    pub(super) fn context_hover(&mut self,x:usize,y:usize,sh:&Shell){
+        let Some(m)=self.context_menu.as_mut() else{return;};
+        if let Some(sub)=m.submenu.as_mut(){
+            if let Some(i)=Self::menu_row(sub,x,y){
+                if sub.hover!=Some(i){sub.hover=Some(i);self.redraw_all(sh);}
+                return;
             }
         }
-        None
+        let row=Self::menu_row(m,x,y);
+        if m.hover==row{return;}
+        m.hover=row;
+        if row.is_some_and(|i|m.items[i].action==ContextAction::DesktopView){
+            let items=alloc::vec![
+                ContextItem{label:format!("Ícones  ·  {}",["Pequenos","Médios","Grandes"][self.visual.icon_size as usize]),action:ContextAction::DesktopSize},
+                ContextItem{label:if self.visual.grid{"Grade  ·  Ligada"}else{"Grade  ·  Desligada"}.into(),action:ContextAction::DesktopGrid},
+                ContextItem{label:"Organizar ícones na grade".into(),action:ContextAction::DesktopArrange},
+                ContextItem{label:if self.visual.hide_icons{"Mostrar ícones"}else{"Ocultar ícones"}.into(),action:ContextAction::DesktopVisibility},
+            ];
+            let w=214;
+            let h=items.len()*26+10;
+            let sx=if m.x+m.w+w<self.width {m.x+m.w-1}else{m.x.saturating_sub(w-1)};
+            let sy=(m.y+row.unwrap_or(0)*26).min(self.bar_y.saturating_sub(h+4));
+            m.submenu=Some(Box::new(ContextMenuState{x:sx,y:sy,w,h,items,hover:None,
+                opened:crate::arch::idt::ticks(),submenu:None}));
+        } else if row.is_some(){m.submenu=None;}
+        self.redraw_all(sh);
     }
 
     pub fn handle_right_click(
@@ -212,17 +254,24 @@ impl Desktop {
         }
         self.menu_open = false;
 
-        // 1. Clique direito na Barra de Tarefas (bandeja Audio/Rede ou botao de janela)
+        // Right-click the desktop indicators to open the workspace overview.
         if my >= self.bar_y {
+            let first=self.width.saturating_sub(Self::TRAY_W+52);
+            if (first..first+48).contains(&mx){
+                self.context_menu=None;
+                self.visual.overview=!self.visual.overview;
+                self.redraw_all(sh);
+                return None;
+            }
             if self.handle_tray_icon_click(mx, sh) {
                 return None;
             }
-            let open_list = self.z_order.clone();
+            let open_list = self.taskbar_order.clone();
             for (i, id) in open_list.iter().enumerate() {
                 if self.taskbar_button_rect(i).contains(mx, my) {
                     let items = alloc::vec![
                         ContextItem {
-                            label: String::from("Restaurar / Focar"),
+                            label: String::from(if self.minimized[id.index()] { "Restaurar" } else { "Minimizar" }),
                             action: ContextAction::WindowMinimize(*id),
                         },
                         ContextItem {
@@ -337,7 +386,7 @@ impl Desktop {
         }
 
         // 3. Clique direito sobre um icone da Area de Trabalho -> Remover ou Abrir!
-        if let Some(idx) = (0..self.icon_positions.len()).find(|&i| {
+        if !self.visual.hide_icons && let Some(idx) = (0..self.icon_positions.len()).find(|&i| {
             (self.aero.icon_hidden & (1u32 << i)) == 0 && self.icon_rect(i).contains(mx, my)
         }) {
             let items = alloc::vec![
@@ -347,18 +396,20 @@ impl Desktop {
             self.open_context_menu(mx, my, items, sh);
             return None;
         }
-        if let Some(ci) = self.aero.custom_icons.iter().position(|(_, _, cx, cy)| {
-            super::WindowRect { x: *cx, y: *cy, w: 92, h: 78 }.contains(mx, my)
+        let (icon_w, icon_h, _) = self.icon_metrics();
+        if !self.visual.hide_icons && let Some(ci) = self.aero.custom_icons.iter().position(|(_, _, cx, cy)| {
+            super::WindowRect { x: *cx, y: *cy, w: icon_w, h: icon_h }.contains(mx, my)
         }) {
             let items = alloc::vec![
-                ContextItem { label: String::from("Remover Atalho"), action: ContextAction::RemoveDesktopIcon(6 + ci) },
+                ContextItem { label: String::from("Remover Atalho"), action: ContextAction::RemoveDesktopIcon(self.icon_positions.len() + ci) },
             ];
             self.open_context_menu(mx, my, items, sh);
             return None;
         }
 
-        // 4. Clique direito na Area de Trabalho (papel de parede)
+        // Desktop commands and the Display submenu.
         let items = alloc::vec![
+            ContextItem { label: "Exibir".into(), action: ContextAction::DesktopView },
             ContextItem { label: String::from("Personalizar (Wallpaper e Cores)"), action: ContextAction::OpenPersonalize },
             ContextItem { label: String::from("+ Novo Atalho: Yasmin Code"), action: ContextAction::AddShortcutCode(mx, my) },
             ContextItem { label: String::from("+ Novo Atalho: Dispositivos"), action: ContextAction::AddShortcutDevMgr(mx, my) },
@@ -378,6 +429,22 @@ impl Desktop {
         sh: &mut Shell,
     ) -> super::ClickAction {
         match action {
+            ContextAction::DesktopView => {}
+            ContextAction::DesktopSize => {
+                self.visual.icon_size=(self.visual.icon_size+1)%3;
+                if self.visual.grid { self.arrange_icons(); }
+                self.save_theme_to_disk();self.redraw_all(sh);
+            }
+            ContextAction::DesktopGrid => {
+                self.visual.grid=!self.visual.grid;
+                if self.visual.grid{self.arrange_icons();}
+                self.save_theme_to_disk();self.redraw_all(sh);
+            }
+            ContextAction::DesktopArrange => {self.arrange_icons();self.save_theme_to_disk();self.redraw_all(sh);}
+            ContextAction::DesktopVisibility => {
+                self.visual.hide_icons=!self.visual.hide_icons;
+                self.save_theme_to_disk();self.redraw_all(sh);
+            }
             ContextAction::RefreshDesktop => {
                 self.explorer.refresh();
                 self.redraw_all(sh);

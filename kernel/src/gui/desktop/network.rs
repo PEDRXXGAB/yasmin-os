@@ -1,7 +1,7 @@
 use super::{ClickAction, Desktop, KeyEvent, ScreenMode, TrayPopup};
 use crate::{
     arch::idt,
-    drivers::wifi::{State, Wifi},
+    drivers::wifi::{Query, State, Wifi},
     gui::{gfx, qoi},
     net,
     shell::Shell,
@@ -11,7 +11,7 @@ use alloc::{format, string::String};
 #[derive(Default)]
 pub(super) struct Panel {
     pub(super) radio: Wifi,
-    open: bool,
+    popup: Option<TrayPopup>,
     details: bool,
     folded: bool,
     offset: usize,
@@ -26,56 +26,42 @@ fn capacity(h: usize) -> usize {
 }
 
 impl Desktop {
-    // COM2 atende uma consulta por vez. A leitura periódica não dispara uma busca Wi-Fi.
+    // COM2 serializes Wi-Fi, power and Bluetooth queries.
     pub fn poll_tray(&mut self, sh: &Shell) {
-        let power =
-            self.screen_mode == ScreenMode::Desktop && self.tray_popup == Some(TrayPopup::Battery);
-        let open =
-            self.screen_mode == ScreenMode::Desktop && self.tray_popup == Some(TrayPopup::Network);
         let now = idt::ticks();
-        if !open && !power && !self.network.open && self.network.radio.state != State::Loading {
-            let radio = &mut self.network.radio;
-            if self.screen_mode == ScreenMode::Desktop
-                && (radio.state == State::Idle || now.saturating_sub(radio.started) >= 6000)
-            {
-                radio.request(now, true);
-            }
-            return;
-        }
+        let visible = (self.screen_mode == ScreenMode::Desktop).then_some(self.tray_popup).flatten();
+        let tray = visible.filter(|p| matches!(p, TrayPopup::Battery | TrayPopup::Network | TrayPopup::Bluetooth));
         let p = &mut self.network;
+        let first = p.popup != tray;
+        p.popup = tray;
         let changed = p.radio.poll(now);
-        if power {
-            let first = !p.open || !p.radio.querying_power;
-            p.open = true;
-            if first || now.saturating_sub(p.radio.started) >= 1500 {
-                p.radio.request(now, true);
-            }
-            if changed || first && p.radio.querying_power {
-                self.redraw_all(sh);
-            }
-            return;
-        }
-        if !open {
-            p.open = false;
-            return;
-        }
-        let first = !p.open || p.radio.querying_power;
-        if first {
-            p.open = true;
+        let elapsed = now.saturating_sub(p.radio.started);
+        let wanted = match tray {
+            Some(TrayPopup::Battery) => Some((Query::Power, 1500)),
+            Some(TrayPopup::Network) => Some((Query::Wifi, 1500)),
+            Some(TrayPopup::Bluetooth) => Some((Query::Bluetooth, u64::MAX)),
+            _ => None,
+        };
+        if first && tray == Some(TrayPopup::Network) {
             p.details = false;
             p.folded = false;
             p.offset = 0;
             p.selected = None;
         }
-        if p.radio.querying_power && p.radio.state == State::Loading {
-            return;
-        }
-        if first || now.saturating_sub(p.radio.started) >= 1500 {
-            p.radio.refresh(now);
-        }
-        if changed || first || now.saturating_sub(p.last_draw) >= 100 {
-            p.last_draw = now;
-            self.redraw_all(sh);
+        if let Some((query, interval)) = wanted {
+            if p.radio.state != State::Loading && (first || p.radio.query != query || elapsed >= interval) {
+                p.radio.request(now, query);
+                self.redraw_all(sh);
+                return;
+            }
+            if changed || first || (query == Query::Wifi && now.saturating_sub(p.last_draw) >= 100) {
+                p.last_draw = now;
+                self.redraw_all(sh);
+            }
+        } else if p.radio.state != State::Loading && self.screen_mode == ScreenMode::Desktop
+            && (p.radio.state == State::Idle || elapsed >= 6000)
+        {
+            p.radio.request(now, Query::Power);
         }
     }
 
@@ -94,6 +80,14 @@ impl Desktop {
     pub fn handle_tray_popup_key(&mut self, key: KeyEvent, sh: &Shell) -> bool {
         if self.av_key(key, sh) {
             return true;
+        }
+        if matches!(self.tray_popup, Some(TrayPopup::Bluetooth | TrayPopup::Notifications)) {
+            match key {
+                KeyEvent::Escape => { self.tray_popup=None; self.redraw_all(sh); return true; }
+                KeyEvent::Up => { self.scroll_messages(-1,sh); return true; }
+                KeyEvent::Down => { self.scroll_messages(1,sh); return true; }
+                _ => {}
+            }
         }
         if self.tray_popup != Some(TrayPopup::Network) {
             return false;
@@ -197,10 +191,7 @@ impl Desktop {
             self.bars(x + 1, y - 1, r.signal, true);
         } else {
             let up = net::status().is_some_and(|s| s.link_up);
-            self.fill_rect(x + 1, y + 2, 14, 10, (221, 237, 245));
-            self.fill_vgrad(x + 2, y + 3, 12, 7, (115, 210, 250), (17, 86, 165));
-            self.fill_rect(x + 6, y + 12, 4, 2, (175, 194, 203));
-            self.fill_rect(x + 4, y + 14, 8, 1, (220, 233, 241));
+            qoi::blit_fit(self.back_buf,self.width,self.height,&self.theme.tray_network,x,y,17,17);
             if !up {
                 for i in 0..7 {
                     self.fill_rect(x + 9 + i, y + 9 + i, 2, 1, (252, 45, 22));

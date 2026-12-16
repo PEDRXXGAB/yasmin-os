@@ -18,6 +18,7 @@ pub struct CachedGlyph {
 pub struct ArialFont {
     regular: FontRef<'static>,
     bold: FontRef<'static>,
+    ui_growth: u16,
     cache: BTreeMap<(char, u16, bool), CachedGlyph>,
 }
 
@@ -29,6 +30,7 @@ impl ArialFont {
             regular,
             bold,
             cache: BTreeMap::new(),
+            ui_growth: 0,
         })
     }
 
@@ -36,7 +38,9 @@ impl ArialFont {
         self.get_glyph_ex(ch, px, false)
     }
 
+    pub fn set_ui_growth(&mut self,growth:u8){self.ui_growth=u16::from(growth.min(2));}
     pub fn get_glyph_ex(&mut self, ch: char, px: u16, is_bold: bool) -> &CachedGlyph {
+        let px=if (10..=15).contains(&px){px+self.ui_growth}else{px};
         let key = (ch, px, is_bold);
         if !self.cache.contains_key(&key) {
             let fref = if is_bold { &self.bold } else { &self.regular };

@@ -14,6 +14,7 @@ pub struct DirEntry {
     pub is_dir: bool,
     pub size: u32,
     pub first_cluster: u32,
+    pub modified: u16,
 }
 
 pub struct Fat32Volume {
@@ -490,6 +491,16 @@ impl Fat32Volume {
         Ok(clusters[0])
     }
 
+    fn stamp_modified(entry: &mut [u8; 32]) {
+        let now = crate::drivers::rtc::read_datetime();
+        let date = (now.year.clamp(1980, 2107) - 1980) << 9
+            | u16::from(now.month) << 5 | u16::from(now.day);
+        let time = u16::from(now.hour) << 11 | u16::from(now.minute) << 5
+            | u16::from(now.second) / 2;
+        wr_u16(entry, 22, time);
+        wr_u16(entry, 24, date);
+    }
+
     fn make_entry(raw: &[u8; 11], attr: u8, first_clus: u32, size: u32) -> [u8; 32] {
         let mut e = [0u8; 32];
         e[0..11].copy_from_slice(raw);
@@ -497,6 +508,7 @@ impl Fat32Volume {
         wr_u16(&mut e, 20, (first_clus >> 16) as u16);
         wr_u16(&mut e, 26, (first_clus & 0xFFFF) as u16);
         wr_u32(&mut e, 28, size);
+        Self::stamp_modified(&mut e);
         e
     }
 
@@ -521,6 +533,7 @@ impl Fat32Volume {
                 wr_u16(&mut ent, 20, (first_clus >> 16) as u16);
                 wr_u16(&mut ent, 26, (first_clus & 0xFFFF) as u16);
                 wr_u32(&mut ent, 28, data.len() as u32);
+                Self::stamp_modified(&mut ent);
                 self.write_slot(&loc, &ent)?;
                 if old_clus >= 2 && old_clus != first_clus {
                     self.free_chain(old_clus);
@@ -626,6 +639,7 @@ impl Fat32Volume {
                     name,
                     is_dir: (attr & 0x10) != 0,
                     size: rd_u32(chunk, 28),
+                    modified: rd_u16(chunk, 24),
                     first_cluster,
                 });
             }

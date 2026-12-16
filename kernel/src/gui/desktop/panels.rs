@@ -22,8 +22,6 @@ pub enum TrayPopup {
     Notifications,
 }
 
-const BT_DEVICES: [&str; 3] = ["Fone Aero Bluetooth", "Mouse Sem Fio BT 5.0", "Caixa de Som Yasmin"];
-
 impl Desktop {
     // ---- POPUPS INTERATIVOS DA BANDEJA (BATERIA, REDE/WIFI, BLUETOOTH, AUDIO, NOTIFICACOES, RELOGIO) ----
 
@@ -33,9 +31,10 @@ impl Desktop {
             TrayPopup::Network => (322usize.min(self.width.saturating_sub(10)), 406usize.min(self.bar_y.saturating_sub(8))),
             TrayPopup::Clock => (256usize, 186usize),
             TrayPopup::Battery => (308usize, if self.controls.expanded {340}else{272}),
-            TrayPopup::Bluetooth => (284usize, 256usize),
-            TrayPopup::Notifications => (304usize, 330usize),
+            TrayPopup::Bluetooth => (378usize, 425usize),
+            TrayPopup::Notifications => (356usize, 402usize),
         };
+        let w = w.min(self.width.saturating_sub(10));
         let x = self.width.saturating_sub(if kind==TrayPopup::Audio && !self.controls.expanded {w+38}else{w+8});
         let y = self.bar_y.saturating_sub(h + 4);
         (x, y, w, h)
@@ -48,57 +47,14 @@ impl Desktop {
         if kind==TrayPopup::Network {self.draw_network(px,py,pw,ph);return;}
         if kind==TrayPopup::Audio {self.draw_volume(px,py,pw,ph);return;}
         if kind==TrayPopup::Battery {self.draw_power(px,py,pw,ph);return;}
+        if kind==TrayPopup::Bluetooth {self.draw_bluetooth(px,py,pw,ph);return;}
+        if kind==TrayPopup::Notifications {self.draw_notifications(px,py,pw,ph);return;}
         self.blur_rect(px, py, pw, ph, 6);
         self.fill_rect_alpha(px, py, pw, ph, (18, 30, 46), 226);
         self.fill_rect_alpha(px, py, pw, 1, (214, 238, 255), 185);
         self.fill_rect_alpha(px, py + ph - 1, pw, 1, (10, 18, 28), 230);
 
         match kind {
-            TrayPopup::Audio|TrayPopup::Battery|TrayPopup::Network => unreachable!(),
-            TrayPopup::Bluetooth => {
-                self.draw_text_shadow_bold(px + 14, py + 12, "Bluetooth e Dispositivos", 12, (242, 250, 255), pw - 28);
-                let sw = pw - 28;
-                self.fill_rect(px + 14, py + 36, sw, 28, if self.bt_enabled { (36, 118, 198) } else { (72, 86, 102) });
-                self.draw_text_shadow_bold(px + 24, py + 43, if self.bt_enabled { "Bluetooth: LIGADO (Clique p/ Desligar)" } else { "Bluetooth: DESLIGADO (Ativar)" }, 11, (255, 255, 255), sw - 16);
-
-                self.draw_text_bold(px + 14, py + 74, "Dispositivos Disponíveis:", 11, (210, 232, 250), sw);
-                for (i, dev) in BT_DEVICES.iter().enumerate() {
-                    let dy = py + 96 + i * 38;
-                    let conn = self.bt_connected.as_deref() == Some(*dev);
-                    self.fill_rect(px + 14, dy, sw, 32, if conn { (36, 128, 86) } else { (28, 46, 68) });
-                    let lbl = if conn { format!("{}  [Conectado]", dev) } else { String::from(*dev) };
-                    self.draw_text_aa(px + 22, dy + 8, &lbl, 11, (242, 250, 255), sw - 16);
-                }
-                self.fill_rect(px + 14, py + 214, sw, 26, (44, 84, 124));
-                self.draw_text_shadow_bold(px + 48, py + 220, "Procurar Dispositivos BT", 11, (255, 255, 255), sw - 16);
-            }
-            TrayPopup::Notifications => {
-                self.draw_text_shadow_bold(px + 14, py + 12, "Central de Notificações", 12, (242, 250, 255), pw - 28);
-                let sw = pw - 28;
-                if self.notif_history.is_empty() {
-                    self.draw_text_aa(px + 16, py + 56, "Nenhuma notificação nova no momento.", 11, (176, 204, 228), sw);
-                } else {
-                    let hist = self.notif_history.clone();
-                    for (i, (t, m)) in hist.iter().take(4).enumerate() {
-                        let ny = py + 38 + i * 54;
-                        self.fill_rect(px + 14, ny, sw, 48, (28, 46, 68));
-                        self.draw_text_bold(px + 22, ny + 6, t, 11, (238, 248, 255), sw - 16);
-                        self.draw_text_aa(px + 22, ny + 24, m, 10, (186, 214, 240), sw - 16);
-                    }
-                }
-                let by_cl = py + ph - 66;
-                self.fill_rect(px + 14, by_cl, sw, 24, (54, 82, 112));
-                self.draw_text_shadow_bold(px + 78, by_cl + 5, "Limpar Notificações", 11, (255, 255, 255), sw - 16);
-
-                let qy = py + ph - 34;
-                let qw = (sw - 8) / 3;
-                self.fill_rect(px + 14, qy, qw, 24, (36, 106, 174));
-                self.draw_text_shadow(px + 22, qy + 5, "Bateria", 10, (255, 255, 255), qw);
-                self.fill_rect(px + 18 + qw, qy, qw, 24, (36, 106, 174));
-                self.draw_text_shadow(px + 24 + qw, qy + 5, "Bluetooth", 10, (255, 255, 255), qw);
-                self.fill_rect(px + 22 + qw * 2, qy, qw, 24, (158, 56, 52));
-                self.draw_text_shadow(px + 28 + qw * 2, qy + 5, "Bloquear", 10, (255, 255, 255), qw);
-            }
             TrayPopup::Clock => {
                 let dt = rtc::read_datetime();
                 let mut ts = StackStr::<16>::new();
@@ -119,6 +75,7 @@ impl Desktop {
                 self.fill_rect(px + 16, py + 144, pw - 32, 26, (38, 104, 168));
                 self.draw_text_shadow_bold(px + 28, py + 150, "Alternar & Salvar Lembrete", 11, (255, 255, 255), pw - 44);
             }
+            _ => unreachable!(),
         }
     }
 
@@ -134,54 +91,11 @@ impl Desktop {
             self.redraw_all(sh);
             return None;
         }
-        let sw = pw - 28;
         match kind {
             TrayPopup::Audio|TrayPopup::Battery=>self.av_click(kind,mx-px,my-py,my,sh),
             TrayPopup::Network => return self.click_network(mx-px,my-py,pw,ph,sh),
-            TrayPopup::Bluetooth => {
-                if my >= py + 36 && my < py + 64 {
-                    self.bt_enabled = !self.bt_enabled;
-                    if !self.bt_enabled { self.bt_connected = None; }
-                    self.redraw_all(sh);
-                } else if my >= py + 96 && my < py + 210 && self.bt_enabled {
-                    let idx = (my - (py + 96)) / 38;
-                    if idx < BT_DEVICES.len() {
-                        let dev = BT_DEVICES[idx];
-                        if self.bt_connected.as_deref() == Some(dev) {
-                            self.bt_connected = None;
-                            self.show_toast("Bluetooth", &format!("{} desconectado.", dev));
-                        } else {
-                            self.bt_connected = Some(String::from(dev));
-                            self.show_toast("Bluetooth Conectado", &format!("Pareado com {}", dev));
-                        }
-                        self.redraw_all(sh);
-                    }
-                } else if my >= py + 214 && my < py + 240 {
-                    self.show_toast("Bluetooth", "Busca concluída: 3 dispositivos encontrados.");
-                    self.redraw_all(sh);
-                }
-            }
-            TrayPopup::Notifications => {
-                let by_cl = py + ph - 66;
-                let qy = py + ph - 34;
-                let qw = (sw - 8) / 3;
-                if my >= by_cl && my < by_cl + 24 {
-                    self.notif_history.clear();
-                    self.redraw_all(sh);
-                } else if my >= qy && my < qy + 24 {
-                    if mx < px + 14 + qw {
-                        self.controls.expanded=false;
-                        self.tray_popup = Some(TrayPopup::Battery);
-                        self.redraw_all(sh);
-                    } else if mx < px + 18 + qw * 2 {
-                        self.tray_popup = Some(TrayPopup::Bluetooth);
-                        self.redraw_all(sh);
-                    } else {
-                        self.tray_popup = None;
-                        self.lock_session(sh);
-                    }
-                }
-            }
+            TrayPopup::Bluetooth | TrayPopup::Notifications =>
+                self.click_messages(kind,mx-px,my-py,pw,ph,sh),
             TrayPopup::Clock => {
                 if my >= py + 140 && my < py + 174 {
                     self.cycle_agenda_note();
@@ -215,6 +129,8 @@ impl Desktop {
         };
         self.controls.expanded=false;
         self.tray_popup = if self.tray_popup == Some(target) { None } else { Some(target) };
+        if self.tray_popup == Some(TrayPopup::Notifications) { self.notifications.open(); }
+        if self.tray_popup == Some(TrayPopup::Bluetooth) { self.notifications.bt_offset = 0; }
         self.menu_open = false;
         self.context_menu = None;
         self.redraw_all(sh);

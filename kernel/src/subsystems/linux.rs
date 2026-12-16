@@ -24,6 +24,66 @@ static NEXT_PID: AtomicU64 = AtomicU64::new(1000);
 // Fila de espera real para SYS_futex(202): (cr3_phys, uaddr, pid)
 static FUTEX_WAITERS: Mutex<Vec<(u64, u64, u64)>> = Mutex::new(Vec::new());
 
+#[derive(Clone)]
+struct DemandExt2Map {
+    cr3: u64,
+    start: u64,
+    end: u64,
+    ino: u32,
+    file_off: usize,
+    file_bytes: usize,
+}
+static DEMAND_EXT2_MAPS: Mutex<Vec<DemandExt2Map>> = Mutex::new(Vec::new());
+
+pub fn cleanup_demand_maps(cr3: u64) {
+    DEMAND_EXT2_MAPS.lock().retain(|m| m.cr3 != cr3);
+}
+
+pub fn clone_demand_maps(parent_cr3: u64, child_cr3: u64) {
+    let mut maps = DEMAND_EXT2_MAPS.lock();
+    let cloned: Vec<DemandExt2Map> = maps
+        .iter()
+        .filter(|m| m.cr3 == parent_cr3)
+        .cloned()
+        .map(|mut m| {
+            m.cr3 = child_cr3;
+            m
+        })
+        .collect();
+    maps.extend(cloned);
+}
+
+pub fn try_handle_demand_page_fault(fault_addr: u64) -> bool {
+    let page = fault_addr & !0xFFF;
+    let cr3 = vmm::current_cr3();
+    let found = {
+        let maps = DEMAND_EXT2_MAPS.lock();
+        maps.iter().rev().find(|m| m.cr3 == cr3 && page >= m.start && page < m.end).cloned()
+    };
+    let Some(m) = found else { return false; };
+    // Mapeia janela de 16 KB (4 paginas) por #PF para reduzir roundtrips de fault em 4x!
+    let win_start = page;
+    let win_len = ((m.end - win_start) as usize).min(16384);
+    let Some(added) = vmm::map_user_range_in_cr3(cr3, win_start, win_len) else {
+        return false;
+    };
+    sched::with_current_mut(|p| p.pages_mapped += added);
+
+    let rel = (win_start - m.start) as usize;
+    let mut buf = alloc::vec![0u8; win_len];
+    if rel < m.file_bytes {
+        let want = (m.file_bytes - rel).min(win_len);
+        let got = crate::fs::ext2::read_range(m.ino, m.file_off + rel, &mut buf[..want]);
+        if got < win_len {
+            buf[got..].fill(0);
+        }
+    }
+    unsafe {
+        core::ptr::copy_nonoverlapping(buf.as_ptr(), win_start as *mut u8, win_len);
+    }
+    true
+}
+
 fn rd_u16(b: &[u8], off: usize) -> u16 {
     u16::from_le_bytes([b[off], b[off + 1]])
 }
@@ -1300,6 +1360,35 @@ pub fn handle_syscall(regs: &mut SyscallRegs) -> i64 {
                     return base as i64;
                 }
             }
+            // Demand Paging (#PF) para arquivos EXT2 gigantes (>= 64 MB, ex: libxul.so ~180 MB): nao copia tudo no mmap!
+            if (flags & 0x20) == 0 && fd >= 0 && off >= 0 && req_len >= 64 * 1024 * 1024 {
+                if let Some(h) = sched::get_fd(fd as usize) {
+                    let ext2_ino = {
+                        let g = h.lock();
+                        if let vfs::OpenFileKind::Ext2File { ino, .. } = g.kind { Some(ino) } else { None }
+                    };
+                    if let Some(ino) = ext2_ino {
+                        let end = base + len as u64;
+                        let mut maps = DEMAND_EXT2_MAPS.lock();
+                        maps.push(DemandExt2Map {
+                            cr3,
+                            start: base,
+                            end,
+                            ino,
+                            file_off: off as usize,
+                            file_bytes: req_len,
+                        });
+                        drop(maps);
+                        sched::with_current_mut(|p| {
+                            if !is_fixed && end < USER_STACK_BASE && end > p.brk_or_heap {
+                                p.brk_or_heap = end;
+                            }
+                        });
+                        if !is_fixed && end < USER_STACK_BASE { sched::publish_heap_end(end); }
+                        return base as i64;
+                    }
+                }
+            }
             if let Some(added) = vmm::map_user_range_in_cr3(cr3, base, len) {
                 let end = (base + len as u64 + 0xFFF) & !0xFFF;
                 sched::with_current_mut(|p| {
@@ -2036,6 +2125,7 @@ pub fn handle_syscall(regs: &mut SyscallRegs) -> i64 {
                 AppEvent::MouseDown { x, y } => (1u32, x as u32, y as u32),
                 AppEvent::MouseMove { x, y, .. } => (2u32, x as u32, y as u32),
                 AppEvent::KeyChar(c) => (3u32, c as u32, 0u32),
+                AppEvent::MouseWheel(d) => (4u32, d as i32 as u32, 0u32),
             };
             let _ = uaccess::write_u32(out, ty);
             let _ = uaccess::write_u32(out + 4, x);
@@ -2078,6 +2168,7 @@ pub fn handle_syscall(regs: &mut SyscallRegs) -> i64 {
                 AppEvent::MouseDown { x, y } => (1u32, x as u32, y as u32, 1i64),
                 AppEvent::MouseMove { x, y, .. } => (2u32, x as u32, y as u32, 2i64),
                 AppEvent::KeyChar(c) => (3u32, c as u32, 0u32, 3i64),
+                AppEvent::MouseWheel(d) => (4u32, d as i32 as u32, 0u32, 4i64),
             };
             let _ = uaccess::write_u32(out, ty);
             let _ = uaccess::write_u32(out + 4, x);

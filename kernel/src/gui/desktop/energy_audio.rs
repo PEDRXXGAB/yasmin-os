@@ -399,7 +399,7 @@ impl Desktop {
                 audio::toggle_mic_mute();
             }
             if (100..130).contains(&y) && !audio::is_muted() {
-                audio::play_startup_chime();
+                self.system_sound(audio::SystemSound::Start);
             }
         }
         self.redraw_all(sh);
