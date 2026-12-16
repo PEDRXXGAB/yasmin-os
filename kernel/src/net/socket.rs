@@ -178,6 +178,38 @@ pub fn recv(sock_id: i32, out: &mut [u8]) -> Result<usize, &'static str> {
     }
 }
 
+pub fn recv_nonblock(sock_id: i32, out: &mut [u8]) -> Result<Option<usize>, &'static str> {
+    if sock_id < 10 {
+        return Err("SOCKET INVALIDO");
+    }
+    let idx = (sock_id - 10) as usize;
+    if idx >= MAX_SOCKETS {
+        return Err("SOCKET INVALIDO");
+    }
+    let mut table = SOCKETS.lock();
+    match &mut table[idx] {
+        SocketSlot::Tcp(t) => Ok(t.read_nonblock(out)),
+        SocketSlot::Tls(t) => t.conn.read(out).map(Some).map_err(|_| "ERRO LEITURA TLS"),
+        SocketSlot::Empty | SocketSlot::Reserved => Err("SOCKET FECHADO"),
+    }
+}
+
+pub fn poll_readable(sock_id: i32) -> bool {
+    if sock_id < 10 {
+        return false;
+    }
+    let idx = (sock_id - 10) as usize;
+    if idx >= MAX_SOCKETS {
+        return false;
+    }
+    let mut table = SOCKETS.lock();
+    match &mut table[idx] {
+        SocketSlot::Tcp(t) => t.poll_readable(),
+        SocketSlot::Tls(_) => true,
+        SocketSlot::Empty | SocketSlot::Reserved => false,
+    }
+}
+
 pub fn close(sock_id: i32) {
     if sock_id < 10 {
         return;

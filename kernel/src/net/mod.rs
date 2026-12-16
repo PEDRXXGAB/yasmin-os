@@ -1016,6 +1016,32 @@ impl TcpStream {
     }
 }
 
+impl TcpStream {
+    pub fn poll_readable(&mut self) -> bool {
+        if self.rx_buf.is_empty() && !self.closed {
+            self.pump_rx(1);
+        }
+        !self.rx_buf.is_empty() || self.closed
+    }
+
+    pub fn read_nonblock(&mut self, buf: &mut [u8]) -> Option<usize> {
+        if buf.is_empty() {
+            return Some(0);
+        }
+        if self.rx_buf.is_empty() && !self.closed {
+            self.pump_rx(2);
+        }
+        if self.rx_buf.is_empty() {
+            return if self.closed { Some(0) } else { None };
+        }
+        let n = self.rx_buf.len().min(buf.len());
+        for slot in &mut buf[..n] {
+            *slot = self.rx_buf.pop_front().unwrap_or(0);
+        }
+        Some(n)
+    }
+}
+
 impl Read for TcpStream {
     fn read(&mut self, buf: &mut [u8]) -> Result<usize, Self::Error> {
         if buf.is_empty() {

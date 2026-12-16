@@ -646,8 +646,15 @@ pub fn handle_syscall(regs: &mut SyscallRegs) -> i64 {
                                 if *counter.lock()>0{revents|=events&1;}
                                 revents|=events&4;
                             }
-                            vfs::OpenFileKind::PosixTcpSocket { sock_id: Some(_) } => {
-                                revents |= events & 5;
+                            vfs::OpenFileKind::PosixTcpSocket { sock_id } => {
+                                if let Some(sid) = *sock_id {
+                                    if (events & 1) != 0 && crate::net::socket::poll_readable(sid) {
+                                        revents |= 1;
+                                    }
+                                    revents |= events & 4;
+                                } else {
+                                    revents |= 16; // POLLHUP
+                                }
                             }
                             vfs::OpenFileKind::PosixUdpSocket { rx_buf, .. } => {
                                 if !rx_buf.is_empty() { revents |= events & 1; }
@@ -1072,8 +1079,26 @@ pub fn handle_syscall(regs: &mut SyscallRegs) -> i64 {
             }
         }
 
-        // SYS_madvise(28) | SYS_umask(95) | SYS_prctl(157) | SYS_getpgrp(111) | SYS_getppid(110) | SYS_setsid(112) | SYS_getpeername(52)
-        28 | 157 | 112 => 0,
+        // SYS_madvise(addr, len, advice) — MADV_DONTNEED(4) zera paginas anonimas para SpiderMonkey/jemalloc!
+        28 => {
+            let addr = regs.rdi;
+            let len = regs.rsi as usize;
+            let advice = regs.rdx as i32;
+            if advice == 4 && addr >= 0x1000 && len > 0 && len <= 16 * 1024 * 1024 && vmm::user_range_ok(addr, len, true) {
+                let zeros = [0u8; 4096];
+                let mut off = 0usize;
+                while off < len {
+                    let chunk = (len - off).min(4096);
+                    if !uaccess::write_bytes(addr + off as u64, &zeros[..chunk]) {
+                        break;
+                    }
+                    off += chunk;
+                }
+            }
+            0
+        }
+        // SYS_prctl(157) | SYS_setsid(112) | SYS_umask(95) | SYS_getppid(110) | SYS_getpgrp(111)
+        157 | 112 => 0,
         95 => 0o022,
         110 | 111 => 1,
 
@@ -2386,6 +2411,97 @@ pub fn handle_syscall(regs: &mut SyscallRegs) -> i64 {
             // yasmin_audio_play_tone(freq_hz, duration_ms)
             crate::drivers::audio::play_tone(regs.rdi as u32, regs.rsi as u32);
             0
+        }
+
+        // SYS_flock(73) — SQLite / Firefox profile lock
+        73 => {
+            if sched::get_fd(regs.rdi as usize).is_some() { 0 } else { EBADF }
+        }
+        // SYS_symlink(88) | SYS_symlinkat(266) — Firefox lock symlink (~/.mozilla/lock)
+        88 | 266 => {
+            let link_ptr = if regs.rax == 88 { regs.rsi } else { regs.rdx };
+            if let Some(linkpath) = uaccess::read_cstr(link_ptr, 256) {
+                let cwd = sched::current_cwd();
+                let _ = vfs::open(&cwd, &linkpath, 0x41);
+            }
+            0
+        }
+        // SYS_chmod(90) | SYS_fchmod(91) | SYS_chown(92) | SYS_fchown(93) | SYS_lchown(94) | SYS_fchownat(260) | SYS_fchmodat(268)
+        90 | 91 | 92 | 93 | 94 | 260 | 268 => 0,
+        // SYS_getrusage(98)
+        98 => {
+            if regs.rsi != 0 {
+                let mut ru = [0u8; 144];
+                let ticks = idt::ticks();
+                let secs = (ticks / 100) as i64;
+                let usecs = ((ticks % 100) * 10_000) as i64;
+                ru[0..8].copy_from_slice(&secs.to_le_bytes());
+                ru[8..16].copy_from_slice(&usecs.to_le_bytes());
+                let rss_kb = pmm::current_stats()
+                    .map_or(65536i64, |m| ((m.total_usable_bytes.saturating_sub(m.free_bytes)) / 1024).min(262_144) as i64);
+                ru[32..40].copy_from_slice(&rss_kb.to_le_bytes()); // ru_maxrss (offset 32 em x86_64)
+                if !uaccess::write_bytes(regs.rsi, &ru) { return EFAULT; }
+            }
+            0
+        }
+        // SYS_sysinfo(99) — RAM real para Gecko/SpiderMonkey
+        99 => {
+            if regs.rdi == 0 { return EFAULT; }
+            let mut si = [0u8; 112];
+            let uptime = (idt::ticks() / 100) as i64;
+            let (total, free) = pmm::current_stats()
+                .map_or((512 * 1024 * 1024u64, 256 * 1024 * 1024u64), |m| (m.total_usable_bytes, m.free_bytes));
+            si[0..8].copy_from_slice(&uptime.to_le_bytes());
+            si[32..40].copy_from_slice(&total.to_le_bytes());
+            si[40..48].copy_from_slice(&free.to_le_bytes());
+            si[80..82].copy_from_slice(&16u16.to_le_bytes()); // procs
+            si[104..108].copy_from_slice(&1u32.to_le_bytes()); // mem_unit = 1
+            if uaccess::write_bytes(regs.rdi, &si) { 0 } else { EFAULT }
+        }
+        // SYS_sched_setparam(142) | SYS_sched_getparam(143) | SYS_sched_setscheduler(144) | SYS_sched_getscheduler(145)
+        142 | 144 | 145 => 0,
+        143 => {
+            if regs.rsi != 0 {
+                let _ = uaccess::write_u32(regs.rsi, 0);
+            }
+            0
+        }
+        // SYS_inotify_init(253) | SYS_inotify_init1(294) | SYS_inotify_add_watch(254) | SYS_inotify_rm_watch(255)
+        253 | 294 => {
+            let h = vfs::create_eventfd(0);
+            match sched::alloc_fd(h) {
+                Some(fd) => fd as i64,
+                None => EMFILE,
+            }
+        }
+        254 => 1,
+        255 => 0,
+        // SYS_statx(332)(dirfd, pathname, flags, mask, statxbuf)
+        332 => {
+            let dirfd = regs.rdi as i32;
+            let flags = regs.rdx as u32;
+            let statx_ptr = regs.r8;
+            let Some(path) = uaccess::read_cstr(regs.rsi, 256) else { return EFAULT; };
+            let st = if path.is_empty() && (flags & 0x1000) != 0 && dirfd >= 0 {
+                let Some(h) = sched::get_fd(dirfd as usize) else { return EBADF; };
+                vfs::fstat(&h)
+            } else {
+                let cwd = sched::current_cwd();
+                match vfs::stat(&cwd, &path) {
+                    Ok(s) => s,
+                    Err(e) => return e,
+                }
+            };
+            let mut sx = [0u8; 256];
+            let mode: u16 = if st.is_dir { 0o040755 } else if st.is_dev { 0o020666 } else { 0o100644 };
+            sx[0..4].copy_from_slice(&0x7ffu32.to_le_bytes()); // stx_mask = STATX_BASIC_STATS
+            sx[4..8].copy_from_slice(&4096u32.to_le_bytes());  // stx_blksize
+            sx[16..20].copy_from_slice(&1u32.to_le_bytes());   // stx_nlink
+            sx[28..30].copy_from_slice(&mode.to_le_bytes());   // stx_mode
+            sx[32..40].copy_from_slice(&st.ino.to_le_bytes()); // stx_ino
+            sx[40..48].copy_from_slice(&(st.size as u64).to_le_bytes()); // stx_size
+            sx[48..56].copy_from_slice(&(st.size.div_ceil(512) as u64).to_le_bytes()); // stx_blocks
+            if uaccess::write_bytes(statx_ptr, &sx) { 0 } else { EFAULT }
         }
 
         other => {

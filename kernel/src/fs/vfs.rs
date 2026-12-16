@@ -1237,8 +1237,9 @@ pub fn poll_read(handle: &FileHandle, dst: &mut [u8]) -> ReadPoll {
         }
         OpenFileKind::PosixTcpSocket { sock_id } => {
             let Some(sid) = *sock_id else { return ReadPoll::Ready(0); };
-            match crate::net::socket::recv(sid, dst) {
-                Ok(n) => ReadPoll::Ready(n),
+            match crate::net::socket::recv_nonblock(sid, dst) {
+                Ok(Some(n)) => ReadPoll::Ready(n),
+                Ok(None) => ReadPoll::WouldBlock,
                 Err(_) => ReadPoll::Ready(0),
             }
         }
