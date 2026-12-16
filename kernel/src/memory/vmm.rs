@@ -121,6 +121,7 @@ pub fn destroy_user_cr3(cr3_phys: u64) -> usize {
     }
 
     let _guard = VMM_LOCK.lock();
+    RESERVATIONS.lock().retain(|r| r.0 != cr3_phys);
     if current_cr3() == cr3_phys {
         unsafe { switch_cr3(k_cr3); }
     }
@@ -155,7 +156,10 @@ pub fn destroy_user_cr3(cr3_phys: u64) -> usize {
 
                 for m in 0..512 {
                     if l1[m].flags().contains(PageTableFlags::PRESENT) {
-                        pmm.free_frame(l1[m].addr().as_u64());
+                        // An alias is owned by the original mapping within this CR3.
+                        if !l1[m].flags().contains(PageTableFlags::BIT_9) {
+                            pmm.free_frame(l1[m].addr().as_u64());
+                        }
                         l1[m].set_unused();
                         leaf_pages += 1;
                     }
@@ -308,4 +312,80 @@ pub fn map_mmio_region(phys_addr: u64, size: usize) -> Option<u64> {
     }
 
     Some(virt_base + page_offset)
+}
+
+/// Contiguous, present user mappings for the active address space (/proc/self/maps).
+pub fn user_mappings()->alloc::vec::Vec<(u64,u64)>{
+    fn walk(table:u64,base:u64,shift:u32,out:&mut alloc::vec::Vec<(u64,u64)>){
+        let pt=unsafe{&*((table+hhdm_offset()) as *const PageTable)};
+        let limit=if shift==39 {256}else{512};
+        for i in 0..limit{
+            let flags=pt[i].flags();
+            if !flags.contains(PageTableFlags::PRESENT|PageTableFlags::USER_ACCESSIBLE){continue;}
+            let start=base+((i as u64)<<shift);
+            if shift>12&&!flags.contains(PageTableFlags::HUGE_PAGE){
+                walk(pt[i].addr().as_u64(),start,shift-9,out);
+            }else{
+                let end=start+(1<<shift);
+                if let Some(prev)=out.last_mut().filter(|p|p.1==start){prev.1=end;}
+                else if out.len()<4096{out.push((start,end));}
+            }
+        }
+    }
+    let mut out=alloc::vec::Vec::new();
+    walk(current_cr3(),0,39,&mut out);
+    out
+}
+
+// High anonymous PROT_NONE mappings reserve address space without consuming frames.
+static RESERVATIONS: spin::Mutex<alloc::vec::Vec<(u64,u64,u64)>> =
+    spin::Mutex::new(alloc::vec::Vec::new());
+
+pub fn reserve_high(hint: u64, size: u64) -> Option<u64> {
+    let id = current_cr3();
+    let mut ranges = RESERVATIONS.lock();
+    let mut start = hint & !4095;
+    if !(0x1_0000_0000..0x7000_0000_0000).contains(&start) {
+        start = 0x10_0000_0000;
+    }
+    loop {
+        let end = start.checked_add(size)?;
+        if end >= 0x7fff_ffff_f000 { return None; }
+        if let Some(r) = ranges.iter().find(|r| r.0 == id && r.1 < end && r.2 > start) {
+            start = r.2;
+        } else {
+            ranges.push((id, start, end));
+            return Some(start);
+        }
+    }
+}
+
+pub fn high_reserved(start: u64, len: u64) -> bool {
+    let id = current_cr3();
+    RESERVATIONS.lock().iter().any(|r| r.0 == id && r.1 <= start && start.saturating_add(len) <= r.2)
+}
+
+// MAP_SHARED views of an existing user mapping in the same address space.
+// The original pages remain allocated until destroy_user_cr3.
+pub fn alias_user_pages(src: u64, dst: u64, size: usize, writable: bool) -> Option<()> {
+    if (src | dst) & 4095 != 0 || !user_range_ok(src, size, writable)
+        || dst < 4096 || dst.checked_add(size as u64)? >= 0x7fff_ffff_f000 {
+        return None;
+    }
+    let _guard = VMM_LOCK.lock();
+    let hhdm = hhdm_offset();
+    let table = unsafe { &mut *((current_cr3() + hhdm) as *mut PageTable) };
+    let mut mapper = unsafe { OffsetPageTable::new(table, VirtAddr::new(hhdm)) };
+    let mut guard = PMM.lock();
+    let pmm = guard.as_mut()?;
+    let parent = PageTableFlags::PRESENT | PageTableFlags::USER_ACCESSIBLE | PageTableFlags::WRITABLE;
+    let mut flags = parent | PageTableFlags::BIT_9;
+    flags.set(PageTableFlags::WRITABLE, writable);
+    for i in (0..size).step_by(4096) {
+        let from = Page::<Size4KiB>::containing_address(VirtAddr::new(src+i as u64));
+        let to = Page::<Size4KiB>::containing_address(VirtAddr::new(dst+i as u64));
+        let frame = mapper.translate_page(from).ok()?;
+        unsafe { mapper.map_to_with_table_flags(to, frame, flags, parent, pmm).ok()?.flush(); }
+    }
+    Some(())
 }

@@ -44,9 +44,9 @@ pub const ESPIPE: i64 = -29;
 pub const EPIPE: i64 = -32;
 pub const ENOTEMPTY: i64 = -39;
 
-pub const MAX_FDS: usize = 64;
+pub const MAX_FDS: usize = 128;
 const MAX_VFS_FILE_SIZE: usize = 16 * 1024 * 1024; // 16 MB por arquivo em buffer VFS (suporta libcairo/libgtk-3!)
-const PIPE_CAPACITY: usize = 16 * 1024;
+pub const PIPE_CAPACITY: usize = 16 * 1024;
 
 #[derive(Clone, Debug)]
 pub struct VfsStat {
@@ -60,9 +60,16 @@ pub struct PipeState {
     pub buf: VecDeque<u8>,
     pub readers: usize,
     pub writers: usize,
+    pub nonblocking: [bool; 2],
 }
 
 const RAMDISK_CLUSTER: u32 = 0xFFFF_FFFE;
+static SHM_NAMES: Mutex<Vec<(String, FileHandle)>> = Mutex::new(Vec::new());
+static UNIX_DIRS: Mutex<Vec<String>> = Mutex::new(Vec::new());
+fn unix_dir(path:&str)->bool{
+    matches!(path,"/tmp"|"/home"|"/run"|"/run/user"|"/run/user/0"|"/var/tmp"|"/home/yasmin"|"/home/yasmin/firefox") ||
+        UNIX_DIRS.lock().iter().any(|n| n==path)
+}
 static RAMFS: Mutex<Vec<(String, Vec<u8>)>> = Mutex::new(Vec::new());
 
 fn ramfs_save(name: &str, data: &[u8]) {
@@ -106,6 +113,8 @@ pub enum OpenFileKind {
         size: usize,
         pos: usize,
         mapped_vaddr: u64,
+        mapped_cr3: u64,
+        mapped_len: usize,
     },
     PosixTcpSocket {
         sock_id: Option<i32>,
@@ -234,10 +243,26 @@ pub fn default_stdio_fds() -> [Option<FileHandle>; MAX_FDS] {
     table
 }
 
+pub fn pipe_flags(handle: &FileHandle, set: Option<bool>) -> i64 {
+    let file = handle.lock();
+    let (pipe, end) = match &file.kind {
+        OpenFileKind::PipeRead(p) => (p, 0),
+        OpenFileKind::PipeWrite(p) => (p, 1),
+        _ => return 0,
+    };
+    let mut state = pipe.lock();
+    if let Some(value) = set {
+        state.nonblocking[end] = value;
+        return 0;
+    }
+    end as i64 | if state.nonblocking[end] { 0x800 } else { 0 }
+}
+
 /// Cria um pipe unidirecional `(leitor, escritor)` compartilhado entre processos!
 pub fn create_pipe() -> (FileHandle, FileHandle) {
     let state = Arc::new(Mutex::new(PipeState {
         buf: VecDeque::with_capacity(1024),
+        nonblocking: [false; 2],
         readers: 1,
         writers: 1,
     }));
@@ -256,6 +281,7 @@ pub fn create_memory_input(bytes: &[u8]) -> FileHandle {
     q.extend(bytes.iter().copied());
     let state = Arc::new(Mutex::new(PipeState {
         buf: q,
+        nonblocking: [false; 2],
         readers: 1,
         writers: 0, // EOF imediato apos consumir todos os bytes!
     }));
@@ -271,6 +297,8 @@ pub fn create_memfd() -> FileHandle {
             size: 0,
             pos: 0,
             mapped_vaddr: 0,
+            mapped_cr3: 0,
+            mapped_len: 0,
         },
     }))
 }
@@ -408,6 +436,17 @@ fn resolve_parent_cluster(comps: &[String]) -> Result<(u32, Option<&str>), i64> 
 
 pub fn stat(cwd: &str, raw_path: &str) -> Result<VfsStat, i64> {
     let trimmed = raw_path.trim();
+    if is_writable_unix_overlay(trimmed) && !trimmed.starts_with("/run/user/0/wayland-") {
+        let trimmed=trimmed.trim_end_matches('/');
+        if unix_dir(trimmed) {
+            return Ok(VfsStat { is_dir: true, is_dev: false, size: 4096, ino: 9991 });
+        }
+        let fs = RAMFS.lock();
+        if let Some((idx, (_, d))) = fs.iter().enumerate().find(|(_, (n, _))| n == trimmed) {
+            return Ok(VfsStat { is_dir: false, is_dev: false, size: d.len() as u64, ino: 20000 + idx as u64 });
+        }
+        return Err(ENOENT);
+    }
     if crate::fs::ext2::is_mounted()
         && (trimmed.starts_with("/rootfs")
             || trimmed.starts_with("/lib64")
@@ -496,7 +535,24 @@ pub fn chdir(cwd: &str, raw_path: &str) -> Result<String, i64> {
     Ok(components_to_unix(&comps))
 }
 
+pub fn is_writable_unix_overlay(path: &str) -> bool {
+    let p = path.trim();
+    p == "/tmp" || p.starts_with("/tmp/")
+        || p == "/home" || p.starts_with("/home/")
+        || p == "/run" || p.starts_with("/run/")
+        || p == "/var/tmp" || p.starts_with("/var/tmp/")
+        || p.starts_with("/rootfs/.")
+}
+
 pub fn mkdir(cwd: &str, raw_path: &str) -> Result<(), i64> {
+    if is_writable_unix_overlay(raw_path) {
+        let name=raw_path.trim_end_matches('/');
+        if unix_dir(name) || RAMFS.lock().iter().any(|(n,_)|n==name){return Err(EEXIST);}
+        let mut dirs=UNIX_DIRS.lock();
+        if dirs.len()>=1024{return Err(ENOSPC);}
+        dirs.push(String::from(name));
+        return Ok(());
+    }
     let comps = normalize_components(cwd, raw_path);
     let (parent, Some(name)) = resolve_parent_cluster(&comps)? else {
         return Err(EEXIST);
@@ -509,6 +565,20 @@ pub fn mkdir(cwd: &str, raw_path: &str) -> Result<(), i64> {
 }
 
 pub fn unlink(cwd: &str, raw_path: &str) -> Result<(), i64> {
+    if let Some(name) = raw_path.strip_prefix("/dev/shm/") {
+        let mut names = SHM_NAMES.lock();
+        let index = names.iter().position(|(n, _)| n == name).ok_or(ENOENT)?;
+        names.swap_remove(index);
+        return Ok(());
+    }
+    let trimmed = raw_path.trim();
+    if is_writable_unix_overlay(trimmed) && !trimmed.starts_with("/run/user/0/wayland-") {
+        let trimmed=trimmed.trim_end_matches('/');
+        let mut fs = RAMFS.lock();
+        let before = fs.len();
+        fs.retain(|(n, _)| n != trimmed);
+        return if fs.len() < before { Ok(()) } else { Err(ENOENT) };
+    }
     let comps = normalize_components(cwd, raw_path);
     let (parent, Some(name)) = resolve_parent_cluster(&comps)? else {
         return Err(EISDIR);
@@ -534,7 +604,66 @@ pub fn rmdir(cwd: &str, raw_path: &str) -> Result<(), i64> {
 }
 
 pub fn open(cwd: &str, raw_path: &str, flags: u32) -> Result<FileHandle, i64> {
+    if let Some(fd) = raw_path.strip_prefix("/proc/self/fd/") {
+        let fd = fd.parse::<usize>().map_err(|_| ENOENT)?;
+        let file = crate::sched::get_fd(fd).ok_or(ENOENT)?;
+        if matches!(file.lock().kind, OpenFileKind::MemFd { .. }) { return Ok(file); }
+        return Err(ENOENT);
+    }
+    if raw_path=="/proc/self/maps"{
+        use core::fmt::Write;
+        let mut maps=String::new();
+        for (start,end) in crate::memory::vmm::user_mappings(){
+            let _=writeln!(maps,"{:012x}-{:012x} rwxp 00000000 00:00 0",start,end);
+        }
+        return Ok(Arc::new(Mutex::new(OpenFile{kind:OpenFileKind::Regular{
+            dir_cluster:0,filename:String::from(raw_path),data:maps.into_bytes(),pos:0,
+            readable:true,writable:false,append:false,dirty:false,
+        }})));
+    }
     let trimmed = raw_path.trim();
+    if is_writable_unix_overlay(trimmed) && !trimmed.starts_with("/run/user/0/wayland-") {
+        let trimmed=trimmed.trim_end_matches('/');
+        if unix_dir(trimmed) {
+            return Ok(Arc::new(Mutex::new(OpenFile {
+                kind: OpenFileKind::Directory { entries: Vec::new(), pos: 0 },
+            })));
+        }
+        let acc = flags & O_ACCMODE;
+        let readable = acc == O_RDONLY || acc == O_RDWR;
+        let writable = acc == O_WRONLY || acc == O_RDWR;
+        let create = (flags & O_CREAT) != 0;
+        let trunc = (flags & O_TRUNC) != 0;
+        let append = (flags & O_APPEND) != 0;
+        let existing = {
+            let fs = RAMFS.lock();
+            fs.iter().find(|(n, _)| n == trimmed).map(|(_, d)| d.clone())
+        };
+        let data = match existing {
+            Some(d) => if trunc && writable { Vec::new() } else { d },
+            None => {
+                if create || writable {
+                    ramfs_save(trimmed, &[]);
+                    Vec::new()
+                } else {
+                    return Err(ENOENT);
+                }
+            }
+        };
+        let pos = if append { data.len() } else { 0 };
+        return Ok(Arc::new(Mutex::new(OpenFile {
+            kind: OpenFileKind::Regular {
+                dir_cluster: RAMDISK_CLUSTER,
+                filename: String::from(trimmed),
+                data,
+                pos,
+                readable,
+                writable,
+                append,
+                dirty: create || trunc,
+            },
+        })));
+    }
     if crate::fs::ext2::is_mounted()
         && (trimmed.starts_with("/rootfs")
             || trimmed.starts_with("/lib64")
@@ -581,7 +710,16 @@ pub fn open(cwd: &str, raw_path: &str, flags: u32) -> Result<FileHandle, i64> {
 
     if comps.len() == 3 && comps[0] == "DEV" && comps[1] == "SHM" {
         // /dev/shm/<nome> (shm_open usado por GTK3 / Firefox / Wayland) -> MemFd!
-        return Ok(create_memfd());
+        let name = raw_path.rsplit('/').next().ok_or(EINVAL)?;
+        let mut names = SHM_NAMES.lock();
+        if let Some((_, handle)) = names.iter().find(|(n, _)| n == name) {
+            if flags & (O_CREAT | O_EXCL) == O_CREAT | O_EXCL { return Err(EEXIST); }
+            return Ok(handle.clone());
+        }
+        if flags & O_CREAT == 0 { return Err(ENOENT); }
+        let handle = create_memfd();
+        names.push((String::from(name), handle.clone()));
+        return Ok(handle);
     }
 
     if comps.len() == 2 && comps[0] == "PROC" {
@@ -622,11 +760,7 @@ pub fn open(cwd: &str, raw_path: &str, flags: u32) -> Result<FileHandle, i64> {
 
     if comps.len() == 2 && comps[0] == "DEV" && comps[1] == "URANDOM" {
         let mut rbytes = alloc::vec![0u8; 64];
-        let mut s = crate::arch::idt::ticks() ^ 0x9E37_79B9_7F4A_7C15u64;
-        for b in rbytes.iter_mut() {
-            s = s.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
-            *b = (s >> 33) as u8;
-        }
+        if !crate::arch::random_bytes(&mut rbytes) { return Err(-11); }
         return Ok(Arc::new(Mutex::new(OpenFile {
             kind: OpenFileKind::Regular {
                 dir_cluster: 0,
@@ -1085,7 +1219,7 @@ pub fn fstat(handle: &FileHandle) -> VfsStat {
             is_dir: false,
             is_dev: false,
             size: *size as u64,
-            ino: (*ino as u64).max(100),
+            ino: *ino as u64,
         },
         _ => VfsStat {
             is_dir: false,

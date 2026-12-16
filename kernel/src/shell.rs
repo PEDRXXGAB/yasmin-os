@@ -973,23 +973,10 @@ impl Shell {
                     Err(_) => self.push_line(&format!("Pasta nao encontrada: {}", dest)),
                 }
             }
-            "FIREFOX" => {
-                let target = if crate::fs::ext2::stat_path("/opt/firefox/firefox-bin").is_some() {
-                    "/opt/firefox/firefox-bin"
-                } else {
-                    "/opt/firefox/firefox"
-                };
-                if let Some(elf) = crate::fs::ext2::read_file(target, 16 * 1024 * 1024) {
-                    let args = [target, "--no-remote"];
-                    match crate::subsystems::linux::spawn_elf_with_env("firefox", &elf, &args, "/opt/firefox", None, true) {
-                        Ok(pid) => self.push_line(&format!("[FIREFOX ESR] {} iniciado em Ring 3 (PID={}, Wayland)!", target, pid)),
-                        Err(e) => self.push_line(&format!("[FIREFOX ESR] Erro ao iniciar: {}", e)),
-                    }
-                } else {
-                    self.push_line("[FIREFOX ESR] /opt/firefox/firefox nao encontrado na particao EXT2.");
-                    self.push_line("Dica: gere firefox_rootfs.img com scripts/build_firefox_rootfs.sh!");
-                }
-            }
+            "FIREFOX" => match crate::subsystems::linux::spawn_firefox(true) {
+                Ok(pid)=>self.push_line(&format!("[Firefox ESR] Iniciando PID {} via Wayland",pid)),
+                Err(e)=>self.push_line(&format!("[Firefox ESR] {}",e)),
+            },
             "RUN" | "START" => {
                 if arg.is_empty() {
                     self.push_line("Uso: run <app> [args...]");

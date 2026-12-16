@@ -409,6 +409,7 @@ impl Desktop {
             ("Yasmin Store (Loja de Apps)", "@STORE"),
             ("Teclado Virtual (OSK)", "@OSK"),
             ("Protetor de Tela (Bolhas)", "@SCREENSAVER"),
+            ("Mozilla Firefox ESR", "@FIREFOX"),
             ("Yasmin Explorer (Navegador)", "BROWSER.ELF"),
             ("Emulador CHIP-8 (Jogos)", "CHIP8.ELF"),
             ("Pong Windows (Win32 .EXE)", "PONGWIN.EXE"),
@@ -531,6 +532,14 @@ impl Desktop {
             return ClickAction::None;
         }
         match target {
+            "@FIREFOX" => {
+                match crate::subsystems::linux::spawn_firefox(false){
+                    Ok(_)=>self.show_toast("Firefox ESR","Iniciando pelo Wayland…"),
+                    Err(e)=>self.show_toast("Firefox ESR",e),
+                }
+                self.redraw_all(sh);
+                ClickAction::None
+            }
             "@ASSISTANT" => { self.open_or_focus(WindowId::Assistant, sh); ClickAction::None }
             "@FIREWALL" => { self.open_or_focus(WindowId::Firewall, sh); ClickAction::None }
             "@CODE" => { self.open_or_focus(WindowId::CodeEditor, sh); ClickAction::None }

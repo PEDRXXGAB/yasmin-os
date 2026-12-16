@@ -1,6 +1,13 @@
-# Yasmin OS "Bolo de Rolo"
+# Yasmin OS "Churros"
 
-> **Sistema operacional AMD64 independente escrito do zero em Rust — sem kernel Linux, sem Windows NT e sem Unix — edição "Bolo de Rolo" com Leitura Streaming Zero-Heap no EXT2 (`OpenFileKind::Ext2File` suportando `libxul.so` de 180+ MB sem gastar heap do kernel!), comando `firefox` no shell, `readlink(/proc/self/exe)` dinâmico real, primeiro boot do binário oficial `/opt/firefox/firefox` da Mozilla em Ring 3 no QEMU e correção definitiva do timeout do CI no GitHub Actions!**
+> **Sistema operacional AMD64 independente escrito do zero em Rust — sem kernel Linux, sem Windows NT e sem Unix — edição "Churros" com `SYS_execve (59)` real substituindo a imagem ELF64 no mesmo PID, `SYS_futex (202)` com fila de espera `FUTEX_WAIT`/`FUTEX_WAKE`, `SYS_wait4 (61)` real, cache de blocos EXT2 (64×4 KB) para acelerar leitura de `.so` grandes, overlay RAMFS gravável em `/tmp`, `/home`, `/run` e `/rootfs/.*`, e compositor Wayland evoluído com `xdg_popup`, `xdg_positioner`, `wl_data_device` e `wl_pointer::set_cursor`!**
+
+## Destaques da Edição "Churros" (`SYS_execve` Real + Futex + Cache EXT2 + Overlay Gravável + Wayland `xdg_popup`)
+
+- **`SYS_execve (59)` Real no Mesmo PID:** Substitui o espaço de endereçamento (`CR3`), pilha (`argc`/`argv`/`envp`/`auxv`) e `RIP`/`RSP` de retorno via `sysretq` preservando PID e descritores abertos — validado com `CHURROS.ELF` executando `execve("/YASMIN/LINUXRL.ELF")`!
+- **`SYS_futex (202)` Real + `SYS_wait4 (61)`:** Fila de espera `FUTEX_WAIT`/`FUTEX_WAKE` no kernel (checando `*uaddr == val` com `-EAGAIN` real e acordo por `(cr3, uaddr)`) e espera real por PID filho em `wait4`.
+- **Cache de Blocos EXT2 (256 KB) + Overlay Gravável (`/tmp`, `/home`, `/run`, `/rootfs/.*`):** Reduz I/O repetitivo de inodes/indiretos no RootFS Linux e libera criação/escrita/remoção de arquivos temporários e perfis para GTK3 e Firefox ESR.
+- **Compositor Wayland (`wayland-0`) Evoluído:** Suporte a `xdg_positioner`, `xdg_popup` (menus suspensos GTK3/Firefox), `wl_data_device`/`wl_data_source` e `wl_pointer::set_cursor`.
 
 ## Destaques da Edição "Bolo de Rolo" (EXT2 Streaming Zero-Heap + Primeiro Boot Firefox ESR!)
 

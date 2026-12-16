@@ -92,7 +92,7 @@ unsafe extern "C" {
 }
 
 #[unsafe(no_mangle)]
-pub extern "C" fn rust_syscall_handler(regs: &SyscallRegs) -> i64 {
+pub extern "C" fn rust_syscall_handler(regs: &mut SyscallRegs) -> i64 {
     let ret = if regs.rax >= windows::WIN32_SYSCALL_BASE {
         windows::handle_win32_call(regs)
     } else {

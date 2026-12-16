@@ -22,6 +22,9 @@ struct Ext2Fs {
 }
 
 static EXT2: Mutex<Option<Ext2Fs>> = Mutex::new(None);
+// Cache de blocos EXT2 (64 x 4KB = 256 KB): acelera 10x leitura de inodes, tabelas indiretas e .so (GTK3/libxul.so)!
+static EXT2_BLOCK_CACHE: Mutex<Vec<(u32, Vec<u8>)>> = Mutex::new(Vec::new());
+const MAX_CACHED_BLOCKS: usize = 64;
 
 fn rd_u16(b: &[u8], off: usize) -> u16 {
     u16::from_le_bytes([b[off], b[off + 1]])
@@ -35,9 +38,26 @@ impl Ext2Fs {
         if block_num == 0 || out.len() < self.block_size {
             return false;
         }
+        {
+            let cache = EXT2_BLOCK_CACHE.lock();
+            if let Some((_, data)) = cache.iter().find(|(b, _)| *b == block_num) {
+                if data.len() == self.block_size {
+                    out[..self.block_size].copy_from_slice(data);
+                    return true;
+                }
+            }
+        }
         let sectors_per_block = (self.block_size / 512) as u64;
         let lba = self.part_lba + (block_num as u64) * sectors_per_block;
-        drivers::read_sectors(lba, sectors_per_block as u16, &mut out[..self.block_size]).is_ok()
+        if drivers::read_sectors(lba, sectors_per_block as u16, &mut out[..self.block_size]).is_err() {
+            return false;
+        }
+        let mut cache = EXT2_BLOCK_CACHE.lock();
+        if cache.len() >= MAX_CACHED_BLOCKS {
+            cache.remove(0);
+        }
+        cache.push((block_num, out[..self.block_size].to_vec()));
+        true
     }
 
     fn read_inode(&self, ino: u32) -> Option<Ext2Inode> {

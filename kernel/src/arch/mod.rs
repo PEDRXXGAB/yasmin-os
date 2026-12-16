@@ -31,3 +31,15 @@ pub fn init_cpu_tables() {
     syscall::init();
     cpu_meter::init();
 }
+
+/// Use the CPU random source only when CPUID advertises it.
+pub fn random_bytes(dst: &mut [u8]) -> bool {
+    use core::arch::x86_64::{__cpuid, _rdrand64_step};
+    if __cpuid(1).ecx & (1 << 30) == 0 { return false; }
+    for part in dst.chunks_mut(8) {
+        let mut word = 0;
+        if !(0..10).any(|_| unsafe { _rdrand64_step(&mut word) == 1 }) { return false; }
+        part.copy_from_slice(&word.to_ne_bytes()[..part.len()]);
+    }
+    true
+}

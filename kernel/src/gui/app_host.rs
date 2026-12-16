@@ -397,3 +397,19 @@ pub fn resize_canvas(slot: usize, new_w: usize, new_h: usize) -> Option<u64> {
     mark_sync_needed();
     Some(s.pid)
 }
+
+pub fn blit_child(slot:usize,x:i32,y:i32,w:usize,h:usize,stride:usize,src:&[u8]){
+    if stride<w.saturating_mul(4)||stride==0{return;}
+    let mut wm=APP_WM.lock();
+    let Some(s)=wm.slots.get_mut(slot).filter(|s|s.active) else{return;};
+    for (dy,row) in src.chunks_exact(stride).take(h).enumerate(){
+        let py=(y as i64+dy as i64) as usize;
+        if py>=s.height{continue;}
+        for (dx,pixel) in row.chunks_exact(4).take(w).enumerate(){
+            let px=(x as i64+dx as i64)as usize;
+            if px<s.width{s.pixels[py*s.width+px]=pack_rgb24(pixel[2],pixel[1],pixel[0]);}
+        }
+    }
+    s.dirty=true;
+    mark_sync_needed();
+}

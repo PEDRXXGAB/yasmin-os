@@ -71,7 +71,8 @@ impl Desktop {
             "racing" => self.try_launch_system_app("RACING.ELF").unwrap_or(ClickAction::None),
             "solitaire" => self.try_launch_system_app("SOLITAIRE.ELF").unwrap_or(ClickAction::None),
             "photoedit" => self.try_launch_system_app("PHOTOEDIT.ELF").unwrap_or(ClickAction::None),
-            "wayland" | "firefox" => self.try_launch_system_app("WLCLIENT.ELF").unwrap_or(ClickAction::None),
+            "firefox" | "firefox-esr" => self.launch_search_target("@FIREFOX",sh),
+            "wayland" => self.try_launch_system_app("WLCLIENT.ELF").unwrap_or(ClickAction::None),
             other => {
                 let mut up = other.to_ascii_uppercase();
                 if !up.contains('.') { up.push_str(".ELF"); }

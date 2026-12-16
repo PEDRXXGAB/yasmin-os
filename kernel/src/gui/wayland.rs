@@ -23,6 +23,8 @@ enum WlObj {
     Display,
     Registry,
     Compositor,
+    Subcompositor,
+    Subsurface { child:u32, parent:u32, x:i32, y:i32 },
     Shm,
     XdgWmBase,
     Seat,
@@ -50,6 +52,14 @@ enum WlObj {
     XdgToplevel {
         surface_id: u32,
     },
+    XdgPopup {
+        surface_id: u32,
+    },
+    XdgPositioner,
+    DataDevice,
+    DataSource {
+        mime: String,
+    },
     Pointer,
     Keyboard,
 }
@@ -61,6 +71,7 @@ struct WlClient {
     objects: Vec<(u32, WlObj)>,
     rx_buf: Vec<u8>,
     tx_events: VecDeque<u8>,
+    callbacks: Vec<(u32,u32)>,
 }
 
 impl WlClient {
@@ -74,6 +85,7 @@ impl WlClient {
             objects,
             rx_buf: Vec::new(),
             tx_events: VecDeque::new(),
+            callbacks: Vec::new(),
         }
     }
 
@@ -114,13 +126,14 @@ impl WlClient {
     }
 
     fn emit_registry_globals(&mut self, reg_id: u32) {
-        let globals: [(u32, &str, u32); 6] = [
+        let globals: [(u32, &str, u32); 7] = [
             (1, "wl_compositor", 4),
             (2, "wl_shm", 1),
             (3, "xdg_wm_base", 3),
             (4, "wl_seat", 5),
             (5, "wl_output", 2),
             (6, "wl_data_device_manager", 3),
+            (7, "wl_subcompositor", 1),
         ];
         for (name, iface, ver) in globals {
             let mut p = Vec::new();
@@ -182,7 +195,7 @@ fn rd_str(b: &[u8], off: usize) -> (String, usize) {
 
 /// Processa mensagens binarias Wayland enviadas pelo cliente + FDs recebidos via SCM_RIGHTS.
 pub fn client_write(client_id: usize, data: &[u8], passed_fds: &mut VecDeque<FileHandle>) -> usize {
-    let mut commit_work: Option<(usize, usize, usize, usize, usize, FileHandle)> = None;
+    let mut commits = Vec::new();
 
     {
         let mut wl = WAYLAND.lock();
@@ -245,6 +258,7 @@ pub fn client_write(client_id: usize, data: &[u8], passed_fds: &mut VecDeque<Fil
                                 cli.push_event(new_id, 0, &p);
                             }
                         }
+                        (7, "wl_subcompositor") => cli.set_obj(new_id,WlObj::Subcompositor),
                         (3, _) | (_, "xdg_wm_base") => cli.set_obj(new_id, WlObj::XdgWmBase),
                         (4, _) | (_, "wl_seat") => {
                             cli.set_obj(new_id, WlObj::Seat);
@@ -278,14 +292,25 @@ pub fn client_write(client_id: usize, data: &[u8], passed_fds: &mut VecDeque<Fil
                     let new_id = rd_u32(&payload, 0);
                     cli.set_obj(new_id, WlObj::Keyboard);
                 }
+                (WlObj::Subcompositor,1)=>{
+                    let child=rd_u32(&payload,4);
+                    let parent=rd_u32(&payload,8);
+                    if child!=parent && matches!(cli.get_obj(parent),Some(WlObj::Surface{..})) && matches!(cli.get_obj(child),Some(WlObj::Surface{..})){
+                        cli.set_obj(rd_u32(&payload,0),WlObj::Subsurface{child,parent,x:0,y:0});
+                    }
+                }
+                (WlObj::Subsurface{child,parent,..},1)=>{
+                    cli.set_obj(obj_id,WlObj::Subsurface{child,parent,x:rd_u32(&payload,0) as i32,y:rd_u32(&payload,4) as i32});
+                }
+                (WlObj::Subsurface{..}|WlObj::Subcompositor|WlObj::Surface{..},0)=>{
+                    cli.objects.retain(|(id,_)|*id!=obj_id);
+                    cli.push_event(1,1,&obj_id.to_le_bytes());
+                }
                 // wl_compositor::create_surface(new_id)
                 (WlObj::Compositor, 0) => {
                     let new_id = rd_u32(&payload, 0);
-                    let pid = cli.pid;
-                    let slot = app_host::create_window_for_pid(pid, false, "Wayland Client (Aero)", 480, 320);
-                    if let Some(ws) = slot {
-                        sched::with_current_mut(|p| p.win_slot = Some(ws));
-                    }
+                    // A surface may be a cursor or a child. Open a window only on its first buffer.
+                    let slot=None;
                     cli.set_obj(new_id, WlObj::Surface {
                         win_slot: slot,
                         attached_buf: None,
@@ -314,6 +339,11 @@ pub fn client_write(client_id: usize, data: &[u8], passed_fds: &mut VecDeque<Fil
                         stride,
                     });
                 }
+                // xdg_wm_base::create_positioner(new_id)
+                (WlObj::XdgWmBase, 1) => {
+                    let new_id = rd_u32(&payload, 0);
+                    cli.set_obj(new_id, WlObj::XdgPositioner);
+                }
                 // xdg_wm_base::get_xdg_surface(new_id, surface_id)
                 (WlObj::XdgWmBase, 2) => {
                     let new_id = rd_u32(&payload, 0);
@@ -331,6 +361,37 @@ pub fn client_write(client_id: usize, data: &[u8], passed_fds: &mut VecDeque<Fil
                     let new_id = rd_u32(&payload, 0);
                     cli.set_obj(new_id, WlObj::XdgToplevel { surface_id });
                 }
+                // xdg_surface::get_popup(new_id, parent, positioner) — Menus suspensos GTK3/Firefox!
+                (WlObj::XdgSurface { surface_id }, 2) => {
+                    let new_id = rd_u32(&payload, 0);
+                    cli.set_obj(new_id, WlObj::XdgPopup { surface_id });
+                    let mut pc = Vec::new();
+                    WlClient::push_u32(&mut pc, 0);
+                    WlClient::push_u32(&mut pc, 0);
+                    WlClient::push_u32(&mut pc, 220);
+                    WlClient::push_u32(&mut pc, 180);
+                    cli.push_event(new_id, 0, &pc); // xdg_popup::configure
+                    let serial = cli.next_serial;
+                    cli.next_serial += 1;
+                    let mut ps = Vec::new();
+                    WlClient::push_u32(&mut ps, serial);
+                    cli.push_event(obj_id, 0, &ps); // xdg_surface::configure
+                }
+                // wl_data_device_manager::create_data_source(new_id) / get_data_device(new_id, seat)
+                (WlObj::DataDeviceManager, 0) => {
+                    let new_id = rd_u32(&payload, 0);
+                    cli.set_obj(new_id, WlObj::DataSource { mime: String::new() });
+                }
+                (WlObj::DataDeviceManager, 1) => {
+                    let new_id = rd_u32(&payload, 0);
+                    cli.set_obj(new_id, WlObj::DataDevice);
+                }
+                (WlObj::DataSource { .. }, 0) => {
+                    let (mime, _) = rd_str(&payload, 0);
+                    cli.set_obj(obj_id, WlObj::DataSource { mime });
+                }
+                // wl_pointer::set_cursor(serial, surface, hot_x, hot_y)
+                (WlObj::Pointer, 0) => {}
                 // xdg_toplevel::set_title(title)
                 (WlObj::XdgToplevel { surface_id }, 2) => {
                     let (title, _) = rd_str(&payload, 0);
@@ -350,12 +411,34 @@ pub fn client_write(client_id: usize, data: &[u8], passed_fds: &mut VecDeque<Fil
                         title,
                     });
                 }
-                // wl_surface::commit()
-                (WlObj::Surface { win_slot: Some(ws), attached_buf: Some(buf_id), .. }, 6) => {
-                    if let Some(WlObj::Buffer { pool_id, offset, width, height, stride }) = cli.get_obj(buf_id) {
-                        if let Some(WlObj::ShmPool { memfd: Some(handle), .. }) = cli.get_obj(pool_id) {
-                            commit_work = Some((ws, offset, width, height, stride, handle));
+                (WlObj::Surface{..},3)=>cli.callbacks.push((obj_id,rd_u32(&payload,0))),
+                (WlObj::Surface {win_slot,attached_buf,title},6)=>{
+                    let child=cli.objects.iter().find_map(|(_,obj)|match obj{
+                        WlObj::Subsurface{child,parent,x,y} if *child==obj_id=>Some((*parent,*x,*y)),
+                        _=>None,
+                    });
+                    if let Some(buf_id)=attached_buf {
+                        if let Some(WlObj::Buffer{pool_id,offset,width,height,stride})=cli.get_obj(buf_id){
+                            let slot=if let Some((parent,_,_))=child{
+                                match cli.get_obj(parent){Some(WlObj::Surface{win_slot,..})=>win_slot,_=>None}
+                            }else if win_slot.is_some(){win_slot}else{
+                                let slot=app_host::create_window_for_pid(cli.pid,false,&title,width,height);
+                                if let Some(ws)=slot{sched::with_current_mut(|p|p.win_slot=Some(ws));}
+                                slot
+                            };
+                            cli.set_obj(obj_id,WlObj::Surface{win_slot:slot,attached_buf:None,title});
+                            if let (Some(ws),Some(WlObj::ShmPool{memfd:Some(handle),..}))=(slot,cli.get_obj(pool_id)){
+                                commits.push((ws,offset,width,height,stride,handle,child));
+                            }
                         }
+                        cli.push_event(buf_id,0,&[]);
+                    }
+                    let callbacks=core::mem::take(&mut cli.callbacks);
+                    for (surface,id) in callbacks{
+                        if surface==obj_id{
+                            cli.push_event(id,0,&((crate::arch::idt::ticks()*10)as u32).to_le_bytes());
+                            cli.push_event(1,1,&id.to_le_bytes());
+                        }else{cli.callbacks.push((surface,id));}
                     }
                 }
                 _ => {}
@@ -364,7 +447,7 @@ pub fn client_write(client_id: usize, data: &[u8], passed_fds: &mut VecDeque<Fil
     }
 
     // Blita o buffer wl_shm fora do lock do WAYLAND (lendo direto do mmap do cliente ou Vec do MemFd!)
-    if let Some((ws, offset, width, height, stride, handle)) = commit_work {
+    for (ws, offset, width, height, stride, handle,child) in commits {
         let total = offset.saturating_add(stride.saturating_mul(height));
         let mapped_info = {
             let g = handle.lock();
@@ -384,10 +467,10 @@ pub fn client_write(client_id: usize, data: &[u8], passed_fds: &mut VecDeque<Fil
         if let (Some(vaddr), _) = mapped_info {
             let need = stride.saturating_mul(height).min(4 * 1264 * 740);
             if let Some(bytes) = uaccess::read_bytes(vaddr + offset as u64, need) {
-                app_host::blit_xrgb(ws, width, height, stride, &bytes);
+                if let Some((_,x,y))=child{app_host::blit_child(ws,x,y,width,height,stride,&bytes);}else{app_host::blit_xrgb(ws,width,height,stride,&bytes);}
             }
         } else if let (_, Some(bytes)) = mapped_info {
-            app_host::blit_xrgb(ws, width, height, stride, &bytes);
+            if let Some((_,x,y))=child{app_host::blit_child(ws,x,y,width,height,stride,&bytes);}else{app_host::blit_xrgb(ws,width,height,stride,&bytes);}
         }
     }
 

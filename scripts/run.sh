@@ -91,6 +91,9 @@ xorriso -as mkisofs \
 
 ./limine/limine bios-install yasmin-os.iso
 
+if [[ "${YASMIN_FIREFOX:-0}" == 1 && ( -f disk_firefox.img || -f disk_c.img ) ]]; then
+    echo "=== [3/4] Usando o disco dedicado do Firefox ESR ==="
+else
 echo "=== [3/4] Preparando disco SATA com tabela UEFI GPT real (EFI 33MB + C:\\ 64MB + RootFS EXT2 64MB) ==="
 # Particao GPT #1: LBA 2048..69631    (33 MB FAT32 YASMIN_EFI em @@1M)
 # Particao GPT #2: LBA 71680..202751  (64 MB FAT32 YASMIN_C em @@35M)
@@ -286,21 +289,31 @@ if mdir -i "$EFI_IMG" ::/BOOT/YASMIN.ELF >/dev/null 2>&1; then
     done
 fi
 
+fi
+
+VM_DISK=disk_c.img
+VM_RAM=512M
+if [[ "${YASMIN_FIREFOX:-0}" == 1 ]]; then
+    [[ -f disk_firefox.img ]] || ./scripts/prepare_firefox_disk.sh
+    VM_DISK=disk_firefox.img
+    VM_RAM=2G
+fi
+
 if [ "${YASMIN_BUILD_ONLY:-0}" = "1" ]; then
-    echo "=== [OK] Build Yasmin OS v1.1 concluido (yasmin-os.iso + disk_c.img GPT prontos)! ==="
+    echo "=== [OK] Build Yasmin OS v1.1 concluido (yasmin-os.iso + $VM_DISK GPT prontos)! ==="
     exit 0
 fi
 
 echo "=== [4/4] Iniciando Yasmin OS v1.1 no QEMU (UEFI + SATA GPT + VFS + Relogio Local RTC) ==="
-SATA_ARGS="-drive id=disk_c,file=disk_c.img,if=none,format=raw -device ide-hd,drive=disk_c,bus=ide.0"
+SATA_ARGS="-drive id=disk_c,file=$VM_DISK,if=none,format=raw -device ide-hd,drive=disk_c,bus=ide.0"
 
 NET_ARGS="-netdev user,id=net0,hostfwd=tcp::8080-:80,hostfwd=tcp::2121-:21,hostfwd=tcp::2100-:2100,hostfwd=tcp::2323-:2323,hostfwd=tcp::9000-:9000 -device e1000e,netdev=net0 -device AC97 -device qemu-xhci -device usb-tablet"
 if [ -f "/usr/share/OVMF/OVMF_CODE_4M.fd" ] && [ -f "/usr/share/OVMF/OVMF_VARS_4M.fd" ]; then
     [ -f target/OVMF_VARS_4M.fd ] || cp /usr/share/OVMF/OVMF_VARS_4M.fd target/OVMF_VARS_4M.fd
-    python3 scripts/wifi_bridge.py qemu-system-x86_64 -M q35 -smp 4 -m 512M -rtc base=localtime \
+    python3 scripts/wifi_bridge.py qemu-system-x86_64 -M q35 -cpu max -smp 4 -m "$VM_RAM" -boot order=d -rtc base=localtime \
         -drive if=pflash,unit=0,format=raw,readonly=on,file=/usr/share/OVMF/OVMF_CODE_4M.fd \
         -drive if=pflash,unit=1,format=raw,file=target/OVMF_VARS_4M.fd \
         -cdrom yasmin-os.iso $SATA_ARGS $NET_ARGS -serial stdio -no-reboot -no-shutdown
 else
-    python3 scripts/wifi_bridge.py qemu-system-x86_64 -M q35 -smp 4 -m 512M -rtc base=localtime -cdrom yasmin-os.iso $SATA_ARGS $NET_ARGS -serial stdio -no-reboot -no-shutdown
+    python3 scripts/wifi_bridge.py qemu-system-x86_64 -M q35 -cpu max -smp 4 -m "$VM_RAM" -boot order=d -rtc base=localtime -cdrom yasmin-os.iso $SATA_ARGS $NET_ARGS -serial stdio -no-reboot -no-shutdown
 fi

@@ -2,6 +2,7 @@ use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
 use core::sync::atomic::{AtomicU64, Ordering};
+use spin::Mutex;
 use x86_64::instructions::interrupts;
 
 use crate::arch::{cpu_meter, idt};
@@ -20,6 +21,8 @@ const USER_STACK_BASE: u64 = 0x0000_0000_7000_0000;
 const USER_STACK_SIZE: usize = 64 * 1024;
 
 static NEXT_PID: AtomicU64 = AtomicU64::new(1000);
+// Fila de espera real para SYS_futex(202): (cr3_phys, uaddr, pid)
+static FUTEX_WAITERS: Mutex<Vec<(u64, u64, u64)>> = Mutex::new(Vec::new());
 
 fn rd_u16(b: &[u8], off: usize) -> u16 {
     u16::from_le_bytes([b[off], b[off + 1]])
@@ -63,6 +66,12 @@ fn write_linux_stat(user_ptr: u64, st: &VfsStat) -> i64 {
     if uaccess::write_bytes(user_ptr, &buf) { 0 } else { EFAULT }
 }
 
+pub fn spawn_firefox(from_shell:bool)->Result<u64,&'static str>{
+    let exe="/opt/firefox/firefox-bin";
+    let elf=crate::fs::ext2::read_file(exe,16*1024*1024).ok_or("Firefox ESR ausente no disco EXT2")?;
+    spawn_elf_with_env("firefox",&elf,&[exe,"--no-remote","--profile","/home/yasmin/firefox","about:blank"],"/opt/firefox",None,from_shell)
+}
+
 pub fn spawn_elf(name: &str, elf: &[u8], launched_from_shell: bool) -> Result<u64, &'static str> {
     let args = [name];
     spawn_elf_with_env(name, elf, &args, "/", None, launched_from_shell)
@@ -70,14 +79,17 @@ pub fn spawn_elf(name: &str, elf: &[u8], launched_from_shell: bool) -> Result<u6
 
 /// Cria um processo Linux ELF64 em Ring 3 com CR3 isolado, `argc`/`argv` reais na pilha,
 /// diretorio de trabalho `cwd` e redirecionamentos/pipes opcionais (`stdio_override`)!
-pub fn spawn_elf_with_env(
-    name: &str,
-    elf: &[u8],
-    args: &[&str],
-    cwd: &str,
-    stdio_override: Option<[Option<FileHandle>; 3]>,
-    launched_from_shell: bool,
-) -> Result<u64, &'static str> {
+struct LoadedElfImage {
+    cr3_phys: u64,
+    entry_rip: u64,
+    user_rsp: u64,
+    initial_brk: u64,
+    pages_mapped: usize,
+    cmdline: String,
+    argc: usize,
+}
+
+fn load_elf_image(name: &str, elf: &[u8], args: &[&str]) -> Result<LoadedElfImage, &'static str> {
     if elf.len() < 64 || &elf[0..4] != b"\x7FELF" {
         return Err("NAO E UM EXECUTAVEL ELF VALIDO");
     }
@@ -185,7 +197,7 @@ pub fn spawn_elf_with_env(
             }
         }
         if let Some((used_path, ibuf)) = loaded_interp {
-            const INTERP_LOAD_BASE: u64 = 0x0000_0000_4000_0000;
+            const INTERP_LOAD_BASE: u64 = 0x0000_7fff_0000_0000;
             let i_type = rd_u16(&ibuf, 16);
             let i_bias = if i_type == 3 { INTERP_LOAD_BASE } else { 0 };
             let i_entry = rd_u64(&ibuf, 24) + i_bias;
@@ -218,13 +230,14 @@ pub fn spawn_elf_with_env(
         }
     }
 
-    let Some(stack_pages) = vmm::map_user_range_in_cr3(cr3_phys, USER_STACK_BASE, USER_STACK_SIZE) else {
+    let stack_size=if name=="firefox"{8*1024*1024}else{USER_STACK_SIZE};
+    let Some(stack_pages) = vmm::map_user_range_in_cr3(cr3_phys, USER_STACK_BASE, stack_size) else {
         vmm::destroy_user_cr3(cr3_phys);
         return Err("FALHA AO ALOCAR PILHA DE USUARIO");
     };
     pages_mapped += stack_pages;
 
-    let stack_top = USER_STACK_BASE + (USER_STACK_SIZE as u64);
+    let stack_top = USER_STACK_BASE + (stack_size as u64);
     let mut str_cursor = stack_top - 16;
     let mut arg_ptrs: Vec<u64> = Vec::new();
     let effective_args: Vec<&str> = if args.is_empty() { alloc::vec![name] } else { args.iter().take(16).copied().collect() };
@@ -258,7 +271,7 @@ pub fn spawn_elf_with_env(
             "GDK_BACKEND=wayland",
             "MOZ_ENABLE_WAYLAND=1",
             "NO_AT_BRIDGE=1",
-            "HOME=/rootfs",
+            if name=="firefox" {"HOME=/home/yasmin"}else{"HOME=/rootfs"},
             "LD_LIBRARY_PATH=/opt/firefox:/lib/x86_64-linux-gnu:/usr/lib/x86_64-linux-gnu",
         ];
         let mut env_ptrs: Vec<u64> = Vec::new();
@@ -324,41 +337,63 @@ pub fn spawn_elf_with_env(
         interrupts::enable();
     }
 
-    let pid = NEXT_PID.fetch_add(1, Ordering::Relaxed) + 1;
     let initial_brk = highest_end + 0x1000;
     let cmdline = effective_args.join(" ");
-
-    match sched::register_spawned_task(
-        pid,
-        name,
-        ProcKind::LinuxElf,
+    Ok(LoadedElfImage {
         cr3_phys,
         entry_rip,
         user_rsp,
         initial_brk,
         pages_mapped,
+        cmdline,
+        argc: effective_args.len(),
+    })
+}
+
+/// Cria um processo Linux ELF64 em Ring 3 com CR3 isolado, `argc`/`argv` reais na pilha,
+/// diretorio de trabalho `cwd` e redirecionamentos/pipes opcionais (`stdio_override`)!
+pub fn spawn_elf_with_env(
+    name: &str,
+    elf: &[u8],
+    args: &[&str],
+    cwd: &str,
+    stdio_override: Option<[Option<FileHandle>; 3]>,
+    launched_from_shell: bool,
+) -> Result<u64, &'static str> {
+    let img = load_elf_image(name, elf, args)?;
+    let pid = NEXT_PID.fetch_add(1, Ordering::Relaxed) + 1;
+
+    match sched::register_spawned_task(
+        pid,
+        name,
+        ProcKind::LinuxElf,
+        img.cr3_phys,
+        img.entry_rip,
+        img.user_rsp,
+        img.initial_brk,
+        img.pages_mapped,
         0,
         launched_from_shell,
         cwd,
-        &cmdline,
+        &img.cmdline,
         stdio_override,
     ) {
         Ok(id) => {
             serial_println!(
                 "[Linux ABI] Spawn '{}' (PID={}, CR3={:#x}, argc={}, cwd='{}') em Ring 3!",
-                name, id, cr3_phys, effective_args.len(), cwd
+                name, id, img.cr3_phys, img.argc, cwd
             );
             Ok(id)
         }
         Err(e) => {
-            vmm::destroy_user_cr3(cr3_phys);
+            vmm::destroy_user_cr3(img.cr3_phys);
             Err(e)
         }
     }
 }
 
 /// Dispatcher oficial de chamadas de sistema Linux x86_64 com VFS + Pipes + GUI!
-pub fn handle_syscall(regs: &SyscallRegs) -> i64 {
+pub fn handle_syscall(regs: &mut SyscallRegs) -> i64 {
     match regs.rax {
         // SYS_read(fd, buf, count)
         0 => {
@@ -385,6 +420,7 @@ pub fn handle_syscall(regs: &SyscallRegs) -> i64 {
                     }
                     ReadPoll::ConsoleOutErr => return EBADF,
                     ReadPoll::WouldBlock => {
+                        if vfs::pipe_flags(&handle, None) & 0x800 != 0 { return -11; }
                         sched::yield_current();
                     }
                 }
@@ -433,6 +469,7 @@ pub fn handle_syscall(regs: &SyscallRegs) -> i64 {
                         }
                     }
                     WritePoll::WouldBlock => {
+                        if vfs::pipe_flags(&handle, None) & 0x800 != 0 { return if written > 0 { written as i64 } else { -11 }; }
                         sched::yield_current();
                     }
                     WritePoll::BrokenPipe => {
@@ -512,6 +549,20 @@ pub fn handle_syscall(regs: &SyscallRegs) -> i64 {
                                 }
                                 if (events & 4) != 0 { revents |= 4; } // POLLOUT
                             }
+                            vfs::OpenFileKind::PipeRead(pipe) => {
+                                let state = pipe.lock();
+                                if !state.buf.is_empty() { revents |= events & 1; }
+                                if state.writers == 0 { revents |= 16; }
+                            }
+                            vfs::OpenFileKind::PipeWrite(pipe) => {
+                                let state = pipe.lock();
+                                if state.readers == 0 { revents |= 8; }
+                                else if state.buf.len() < vfs::PIPE_CAPACITY { revents |= events & 4; }
+                            }
+                            vfs::OpenFileKind::EventFd{counter}=>{
+                                if *counter.lock()>0{revents|=events&1;}
+                                revents|=events&4;
+                            }
                             vfs::OpenFileKind::PosixTcpSocket { sock_id: Some(_) } => {
                                 revents |= events & 5;
                             }
@@ -522,6 +573,7 @@ pub fn handle_syscall(regs: &SyscallRegs) -> i64 {
                 if revents != 0 { ready += 1; }
                 let _ = uaccess::write_bytes(entry_ptr + 6, &revents.to_le_bytes());
             }
+            if ready==0 && ((regs.rax==271 && regs.rdx==0)||(regs.rax==7 && regs.rdx!=0)){sched::yield_current();}
             ready
         }
 
@@ -689,6 +741,10 @@ pub fn handle_syscall(regs: &SyscallRegs) -> i64 {
             let sv_ptr = regs.r10;
             if !vmm::user_range_ok(sv_ptr, 8, true) { return EFAULT; }
             let (r_h, w_h) = vfs::create_pipe();
+            if regs.rsi & 0x800 != 0 {
+                vfs::pipe_flags(&r_h, Some(true));
+                vfs::pipe_flags(&w_h, Some(true));
+            }
             let Some(fd0) = sched::alloc_fd(r_h) else { return EMFILE; };
             let Some(fd1) = sched::alloc_fd(w_h) else {
                 let _ = sched::set_fd(fd0, None);
@@ -705,14 +761,19 @@ pub fn handle_syscall(regs: &SyscallRegs) -> i64 {
             let child_stack = regs.rsi;
             let ptid_ptr = regs.rdx;
             let ctid_ptr = regs.r10;
-            if (flags & 0x10000) != 0 && child_stack != 0 {
+            let vfork = flags == 0x4111; // CLONE_VM | CLONE_VFORK | SIGCHLD (posix_spawn)
+            if (vfork || flags & 0x10000 != 0) && child_stack != 0 {
                 // CLONE_THREAD: cria thread compartilhando CR3 no escalonador preemptivo!
                 let tid = NEXT_PID.fetch_add(1, Ordering::Relaxed) + 1;
                 let entry_rip = regs.rcx; // retoma logo apos syscall `clone` com RAX=0!
-                match sched::spawn_thread_for_current(tid, entry_rip, child_stack) {
+                let tls=if flags&0x80000!=0 {regs.r8} else {x86_64::registers::model_specific::FsBase::read().as_u64()};
+                if tls>=USER_ADDR_LIMIT{return EINVAL;}
+                let clear_tid=if flags&0x200000!=0 {ctid_ptr}else{0};
+                match sched::spawn_thread_for_current(tid, entry_rip, child_stack,tls,clear_tid,vfork) {
                     Ok(t) => {
-                        if ptid_ptr != 0 { let _ = uaccess::write_i32(ptid_ptr, t as i32); }
-                        if ctid_ptr != 0 { let _ = uaccess::write_i32(ctid_ptr, t as i32); }
+                        if flags&0x100000!=0 && ptid_ptr != 0 { let _ = uaccess::write_i32(ptid_ptr, t as i32); }
+                        if flags&0x1000000!=0 && ctid_ptr != 0 { let _ = uaccess::write_i32(ctid_ptr, t as i32); }
+                        if vfork { sched::wait_for_exec_or_exit(t); }
                         t as i64
                     }
                     Err(_) => -11,
@@ -857,10 +918,24 @@ pub fn handle_syscall(regs: &SyscallRegs) -> i64 {
         }
         286 => 0,
 
+        // fallocate on anonymous shared files. Their pages are backed at mmap.
+        285 => {
+            if regs.rsi != 0 { return -95; }
+            if regs.r10 == 0 || (regs.rdx as i64) < 0 || (regs.r10 as i64) < 0 { return EINVAL; }
+            let Some(end) = regs.rdx.checked_add(regs.r10) else { return -27; };
+            if end > 256 * 1024 * 1024 { return -27; }
+            let Some(h) = sched::get_fd(regs.rdi as usize) else { return EBADF; };
+            let mut file = h.lock();
+            let vfs::OpenFileKind::MemFd { size, .. } = &mut file.kind else { return -95; };
+            *size = (*size).max(end as usize);
+            0
+        }
+
         // SYS_ftruncate(fd, length) — Usado por memfd_create / wl_shm!
         77 => {
             let Some(h) = sched::get_fd(regs.rdi as usize) else { return EBADF; };
-            let new_len = (regs.rsi as usize).min(8 * 1024 * 1024);
+            if regs.rsi > 256 * 1024 * 1024 { return -27; }
+            let new_len = regs.rsi as usize;
             let mut g = h.lock();
             if let vfs::OpenFileKind::MemFd { ref mut size, .. } = g.kind {
                 *size = new_len;
@@ -875,7 +950,9 @@ pub fn handle_syscall(regs: &SyscallRegs) -> i64 {
             let fd = regs.rdi as usize;
             let cmd = regs.rsi as u32;
             let Some(h) = sched::get_fd(fd) else { return EBADF; };
-            if cmd == 0 || cmd == 1030 {
+            if cmd == 3 || cmd == 4 {
+                vfs::pipe_flags(&h, (cmd == 4).then_some(regs.rdx & 0x800 != 0))
+            } else if cmd == 0 || cmd == 1030 {
                 sched::alloc_fd(h).map_or(EMFILE, |nfd| nfd as i64)
             } else {
                 0
@@ -942,6 +1019,14 @@ pub fn handle_syscall(regs: &SyscallRegs) -> i64 {
                         vfs::OpenFileKind::UnixSocket { wl_client: Some(cid), .. } => {
                             ((ev_mask & 1) != 0 && crate::gui::wayland::client_has_events(*cid)) || (ev_mask & 4) != 0
                         }
+                        vfs::OpenFileKind::PipeRead(pipe) => {
+                            let p = pipe.lock();
+                            p.writers == 0 || (ev_mask & 1 != 0 && !p.buf.is_empty())
+                        }
+                        vfs::OpenFileKind::PipeWrite(pipe) => {
+                            let p = pipe.lock();
+                            p.readers == 0 || (ev_mask & 4 != 0 && p.buf.len() < vfs::PIPE_CAPACITY)
+                        }
                         vfs::OpenFileKind::EventFd { counter } => *counter.lock() > 0,
                         _ => true,
                     }
@@ -956,6 +1041,7 @@ pub fn handle_syscall(regs: &SyscallRegs) -> i64 {
                     count += 1;
                 }
             }
+            if count == 0 && regs.r10 as i32 != 0 { sched::yield_current(); }
             count as i64
         }
 
@@ -986,7 +1072,12 @@ pub fn handle_syscall(regs: &SyscallRegs) -> i64 {
             let flags = regs.r10;
             let fd = regs.r8 as i64;
             let off = regs.r9 as i64;
-            let len = (req_len.max(4096) + 0xFFF) & !0xFFF;
+            let Some(size) = req_len.checked_add(4095) else { return -12; };
+            let len = size & !4095;
+            if len == 0 { return EINVAL; }
+            if flags & 0x30 == 0x20 && regs.rdx == 0 && len > 256 * 1024 * 1024 {
+                return vmm::reserve_high(req_addr, len as u64).map_or(-12, |addr| addr as i64);
+            }
             if len > 256 * 1024 * 1024 {
                 return -12; // ENOMEM
             }
@@ -994,11 +1085,26 @@ pub fn handle_syscall(regs: &SyscallRegs) -> i64 {
                 return -12;
             };
             let is_fixed = (flags & 0x10) != 0;
-            let base = if (is_fixed || req_addr >= 0x0010_0000) && req_addr >= 0x1000 && req_addr + (len as u64) < USER_STACK_BASE - 0x10_0000 {
+            let base = if is_fixed && vmm::high_reserved(req_addr, len as u64) {
+                req_addr
+            } else if (is_fixed || req_addr >= cur_brk.max(0x0010_0000)) && req_addr >= 0x1000 && req_addr.saturating_add(len as u64) < USER_STACK_BASE - 0x10_0000 {
                 req_addr & !0xFFF
             } else {
                 cur_brk.max(0x1000_0000)
             };
+            if flags & 0x31 == 1 && fd >= 0 && off >= 0 {
+                if let Some(h) = sched::get_fd(fd as usize) {
+                    let file = h.lock();
+                    if let vfs::OpenFileKind::MemFd { mapped_vaddr, mapped_cr3, mapped_len, .. } = &file.kind {
+                        if *mapped_cr3 == cr3 && (off as usize).saturating_add(len) <= *mapped_len {
+                            let src = *mapped_vaddr + off as u64;
+                            if vmm::alias_user_pages(src, base, len, regs.rdx & 2 != 0).is_none() { return -12; }
+                            sched::publish_heap_end(base + len as u64);
+                            return base as i64;
+                        }
+                    }
+                }
+            }
             if let Some(added) = vmm::map_user_range_in_cr3(cr3, base, len) {
                 let end = (base + len as u64 + 0xFFF) & !0xFFF;
                 sched::with_current_mut(|p| {
@@ -1007,6 +1113,7 @@ pub fn handle_syscall(regs: &SyscallRegs) -> i64 {
                     }
                     p.pages_mapped += added;
                 });
+                if !is_fixed{sched::publish_heap_end(end);}
                 // Se for MAP_ANONYMOUS + MAP_FIXED (ex: .bss de libc.so.6 sobre regiao ja mapeada), zera!
                 if (flags & 0x20) != 0 && is_fixed {
                     let zeros = [0u8; 4096];
@@ -1022,8 +1129,12 @@ pub fn handle_syscall(regs: &SyscallRegs) -> i64 {
                     if let Some(h) = sched::get_fd(fd as usize) {
                         let is_memfd = {
                             let mut g = h.lock();
-                            if let vfs::OpenFileKind::MemFd { ref mut mapped_vaddr, ref mut size, .. } = g.kind {
-                                *mapped_vaddr = base;
+                            if let vfs::OpenFileKind::MemFd { ref mut mapped_vaddr, ref mut mapped_cr3, ref mut mapped_len, ref mut size, .. } = g.kind {
+                                if off == 0 && flags & 1 != 0 {
+                                    *mapped_vaddr = base;
+                                    *mapped_cr3 = cr3;
+                                    *mapped_len = len;
+                                }
                                 if req_len > *size { *size = req_len; }
                                 true
                             } else {
@@ -1065,6 +1176,12 @@ pub fn handle_syscall(regs: &SyscallRegs) -> i64 {
         }
 
         // SYS_mprotect(addr, len, prot) | SYS_munmap(addr, len)
+        10 if regs.rdx != 0 && vmm::high_reserved(regs.rdi, regs.rsi) => {
+            if regs.rsi > 256 * 1024 * 1024 { return -12; }
+            let Some(added) = vmm::map_user_range_in_cr3(vmm::current_cr3(), regs.rdi, regs.rsi as usize) else { return -12; };
+            sched::with_current_mut(|p| p.pages_mapped += added);
+            0
+        }
         10 | 11 => 0,
 
         // SYS_brk(addr)
@@ -1083,6 +1200,7 @@ pub fn handle_syscall(regs: &SyscallRegs) -> i64 {
                     p.brk_or_heap = new_brk;
                     p.pages_mapped += added;
                 });
+                sched::publish_heap_end(new_brk);
                 new_brk as i64
             } else {
                 cur_brk as i64
@@ -1130,6 +1248,10 @@ pub fn handle_syscall(regs: &SyscallRegs) -> i64 {
                 return EFAULT;
             }
             let (r_h, w_h) = vfs::create_pipe();
+            if regs.rax == 293 && regs.rsi & 0x800 != 0 {
+                vfs::pipe_flags(&r_h, Some(true));
+                vfs::pipe_flags(&w_h, Some(true));
+            }
             let Some(r_fd) = sched::alloc_fd(r_h) else {
                 return EMFILE;
             };
@@ -1188,12 +1310,11 @@ pub fn handle_syscall(regs: &SyscallRegs) -> i64 {
         }
 
         // SYS_getpid()
-        39 => sched::current_pid() as i64,
+        39 => sched::with_current_mut(|p|p.tgid as i64).unwrap_or(-1),
 
         // SYS_exit(code) e SYS_exit_group(code)
-        60 | 231 => {
-            sched::exit_current(regs.rdi as i64);
-        }
+        60 => sched::exit_current(regs.rdi as i64),
+        231 => sched::exit_group(regs.rdi as i64),
 
         // SYS_uname(struct utsname *buf) — release >= 3.2.0 obrigatorio para glibc moderna!
         63 => {
@@ -1276,52 +1397,6 @@ pub fn handle_syscall(regs: &SyscallRegs) -> i64 {
             vfs::unlink(&cwd, &path).map_or_else(|e| e, |_| 0)
         }
 
-        // SYS_clone(flags, child_stack, ptid, ctid, newtls) - Threads Ring 3 compartilhando CR3
-        56 => {
-            let flags = regs.rdi;
-            let child_stack = regs.rsi;
-            const CLONE_VM: u64 = 0x0000_0100;
-            if (flags & CLONE_VM) != 0 && child_stack != 0 {
-                if let Some((cr3, name)) = sched::with_current_mut(|p| (p.cr3_phys, alloc::format!("{}-thr", p.name))) {
-                    let pid = NEXT_PID.fetch_add(1, Ordering::Relaxed) + 1;
-                    if let Ok(tid) = sched::register_spawned_task(
-                        pid,
-                        &name,
-                        ProcKind::LinuxElf,
-                        cr3,
-                        regs.rcx,
-                        child_stack,
-                        0,
-                        0,
-                        0,
-                        false,
-                        "/",
-                        &name,
-                        None,
-                    ) {
-                        return tid as i64;
-                    }
-                }
-            }
-            -38 // ENOSYS para fork completo sem CLONE_VM
-        }
-
-        // SYS_rt_sigaction(13) | SYS_rt_sigprocmask(14) | SYS_fcntl(72)
-        13 | 14 | 72 => 0,
-
-        // SYS_ioctl(fd, req, argp) - TIOCGWINSZ para isatty()/printf() da glibc/musl!
-        16 => {
-            let fd = regs.rdi as usize;
-            let req = regs.rsi as u32;
-            if fd <= 2 && req == 0x5413 {
-                // struct winsize { u16 rows, cols, xpixel, ypixel }
-                let ws: [u8; 8] = [24, 0, 80, 0, 0, 0, 0, 0];
-                if uaccess::write_bytes(regs.rdx, &ws) { 0 } else { EFAULT }
-            } else {
-                -25 // ENOTTY
-            }
-        }
-
         // SYS_writev(fd, iov, iovcnt) - usado pelo printf/puts da glibc e musl!
         20 => {
             let fd = regs.rdi as usize;
@@ -1340,53 +1415,125 @@ pub fn handle_syscall(regs: &SyscallRegs) -> i64 {
                     return EFAULT;
                 };
                 match vfs::poll_write(&handle, &kbuf) {
-                    WritePoll::Ready(n) => total += n,
+                    WritePoll::ConsoleOut => {
+                        let pid=sched::with_current_mut(|p| {
+                            if p.stdout.len()+kbuf.len()<=32768 {p.stdout.extend_from_slice(&kbuf);}
+                            p.pid
+                        }).unwrap_or(0);
+                        serial_println!("[PID {} stdout] {}",pid,String::from_utf8_lossy(&kbuf).trim_end());
+                        total+=kbuf.len();
+                    }
+                    WritePoll::Ready(n) => {total += n; if n < ilen {break;}}
                     _ => break,
                 }
             }
             total as i64
         }
 
-        // SYS_execve(filename, argv, envp) -> executa outro binario ELF64 a partir do VFS!
+        // SYS_execve(filename, argv, envp) -> substitui a imagem ELF64 do processo atual (mesmo PID e FDs)!
         59 => {
             let Some(path) = uaccess::read_cstr(regs.rdi, 256) else { return EFAULT; };
-            let cwd = sched::current_cwd();
-            match vfs::open(&cwd, &path, vfs::O_RDONLY) {
-                Ok(h) => {
-                    let sz = (vfs::fstat(&h).size as usize).min(4 * 1024 * 1024);
-                    let mut buf = alloc::vec![0u8; sz];
-                    if let ReadPoll::Ready(n) = vfs::poll_read(&h, &mut buf) {
-                        buf.truncate(n);
-                        if let Ok(pid) = spawn_elf(&path, &buf, false) {
-                            return pid as i64;
-                        }
+            let mut arg_strings: Vec<String> = Vec::new();
+            if regs.rsi != 0 {
+                for i in 0..16u64 {
+                    let Some(ptr_bytes) = uaccess::read_bytes(regs.rsi + i * 8, 8) else { break; };
+                    let aptr = u64::from_le_bytes([
+                        ptr_bytes[0], ptr_bytes[1], ptr_bytes[2], ptr_bytes[3],
+                        ptr_bytes[4], ptr_bytes[5], ptr_bytes[6], ptr_bytes[7],
+                    ]);
+                    if aptr == 0 { break; }
+                    if let Some(s) = uaccess::read_cstr(aptr, 128) {
+                        arg_strings.push(s);
                     }
-                    -2 // ENOENT
                 }
-                Err(e) => e,
             }
+            if arg_strings.is_empty() {
+                arg_strings.push(path.clone());
+            }
+            let cwd = sched::current_cwd();
+            let h = match vfs::open(&cwd, &path, vfs::O_RDONLY) {
+                Ok(h) => h,
+                Err(e) => return e,
+            };
+            let sz = (vfs::fstat(&h).size as usize).min(16 * 1024 * 1024);
+            if sz < 64 { return -8; } // -ENOEXEC
+            let mut buf = alloc::vec![0u8; sz];
+            let mut got = 0usize;
+            while got < sz {
+                match vfs::poll_read(&h, &mut buf[got..]) {
+                    ReadPoll::Ready(n) if n > 0 => got += n,
+                    _ => break,
+                }
+            }
+            buf.truncate(got);
+            let arg_refs: Vec<&str> = arg_strings.iter().map(|s| s.as_str()).collect();
+            let img = match load_elf_image(&path, &buf, &arg_refs) {
+                Ok(im) => im,
+                Err(_) => return -8, // -ENOEXEC
+            };
+            let (old_cr3, old_shared, pid) = sched::with_current_mut(|p| {
+                let oc = p.cr3_phys;
+                let os = p.shared_cr3;
+                p.cr3_phys = img.cr3_phys;
+                p.shared_cr3 = false;
+                p.clear_tid = 0;
+                p.brk_or_heap = img.initial_brk;
+                p.pages_mapped = img.pages_mapped;
+                p.cmdline = img.cmdline.clone();
+                p.name = path.rsplit('/').next().unwrap_or(&path).into();
+                (oc, os, p.pid)
+            }).unwrap_or((0, true, 0));
+
+            let was_en = interrupts::are_enabled();
+            interrupts::disable();
+            unsafe { vmm::switch_cr3(img.cr3_phys); }
+            x86_64::registers::model_specific::FsBase::write(x86_64::VirtAddr::zero());
+            if old_cr3 != 0 && old_cr3 != img.cr3_phys && !old_shared {
+                vmm::destroy_user_cr3(old_cr3);
+            }
+            if was_en { interrupts::enable(); }
+
+            serial_println!(
+                "[Linux ABI] execve('{}') OK no PID={} -> novo CR3={:#x}, RIP={:#x}, RSP={:#x}",
+                path, pid, img.cr3_phys, img.entry_rip, img.user_rsp
+            );
+            regs.rcx = img.entry_rip;
+            regs.user_rsp = img.user_rsp;
+            regs.r11 = 0x202;
+            regs.rdi = 0;
+            regs.rsi = 0;
+            regs.rdx = 0;
+            regs.rbx = 0;
+            regs.rbp = 0;
+            0
         }
 
         // SYS_wait4(pid, wstatus, options, rusage)
         61 => {
-            sched::yield_current();
-            0
-        }
-
-        // SYS_uname(struct utsname *buf) - glibc exige kernel >= 3.2.0!
-        63 => {
-            let mut u = [0u8; 390];
-            let fields: [(usize, &[u8]); 5] = [
-                (0, b"Linux"),
-                (65, b"yasmin-os"),
-                (130, b"6.8.0-yasmin"),
-                (195, b"#1 SMP Yasmin OS v3.1"),
-                (260, b"x86_64"),
-            ];
-            for (off, val) in fields {
-                u[off..off + val.len()].copy_from_slice(val);
+            let target_pid = regs.rdi as i64;
+            let wstatus_ptr = regs.rsi;
+            let options = regs.rdx as u32;
+            let wnohang = (options & 1) != 0;
+            if target_pid > 0 {
+                let pid_u = target_pid as u64;
+                if wnohang && sched::is_pid_alive(pid_u) {
+                    return 0;
+                }
+                let mut waited = 0u32;
+                while sched::is_pid_alive(pid_u) && waited < 300 {
+                    sched::sleep_current_ms(10);
+                    waited += 1;
+                }
+                if wstatus_ptr != 0 {
+                    let _ = uaccess::write_u32(wstatus_ptr, 0);
+                }
+                return target_pid;
             }
-            if uaccess::write_bytes(regs.rdi, &u) { 0 } else { EFAULT }
+            sched::yield_current();
+            if wstatus_ptr != 0 {
+                let _ = uaccess::write_u32(wstatus_ptr, 0);
+            }
+            0
         }
 
         // SYS_getuid(102) | SYS_getgid(104) | SYS_geteuid(107) | SYS_getegid(108)
@@ -1398,6 +1545,7 @@ pub fn handle_syscall(regs: &SyscallRegs) -> i64 {
             let addr = regs.rsi;
             if code == 0x1002 {
                 // ARCH_SET_FS
+                if addr >= USER_ADDR_LIMIT { return EINVAL; }
                 x86_64::registers::model_specific::FsBase::write(x86_64::VirtAddr::new(addr));
                 0
             } else if code == 0x1003 {
@@ -1410,7 +1558,7 @@ pub fn handle_syscall(regs: &SyscallRegs) -> i64 {
         }
 
         // SYS_set_tid_address(tidptr)
-        218 => sched::current_pid() as i64,
+        218 => sched::with_current_mut(|p|{p.clear_tid=regs.rdi;p.pid as i64}).unwrap_or(-1),
 
         // SYS_set_robust_list(head, len)
         273 => 0,
@@ -1431,28 +1579,79 @@ pub fn handle_syscall(regs: &SyscallRegs) -> i64 {
         318 => {
             let len = (regs.rsi as usize).min(256);
             let mut out = alloc::vec![0u8; len];
-            let mut s = idt::ticks() ^ 0xCAFE_BABE_1234_5678u64;
-            for b in out.iter_mut() {
-                s = s.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
-                *b = (s >> 33) as u8;
-            }
+            if !crate::arch::random_bytes(&mut out) { return -11; }
             if uaccess::write_bytes(regs.rdi, &out) { len as i64 } else { EFAULT }
         }
 
         // SYS_rseq -> ENOSYS (fallback padrao da glibc)
         334 => -38,
 
-        // SYS_gettid()
-        186 => sched::current_pid() as i64,
-
-        // SYS_futex(uaddr, op, val, ...)
+        // SYS_futex(uaddr, op, val, timeout, ...) — Fila real FUTEX_WAIT / FUTEX_WAKE para pthreads/GTK/Gecko!
         202 => {
+            let uaddr = regs.rdi;
             let op = (regs.rsi as u32) & 0x7F;
-            if op == 0 {
-                // FUTEX_WAIT: cede fatia de CPU cooperativamente
-                sched::yield_current();
+            let val = regs.rdx as u32;
+            let cr3 = sched::with_current_mut(|p| p.cr3_phys).unwrap_or(0);
+            let pid = sched::current_pid();
+            match op {
+                // FUTEX_WAIT(0) | FUTEX_WAIT_BITSET(9)
+                0 | 9 => {
+                    let Some(bytes) = uaccess::read_bytes(uaddr, 4) else { return EFAULT; };
+                    let cur = u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]);
+                    if cur != val {
+                        return -11; // -EAGAIN
+                    }
+                    let mut max_ms: u64 = 150;
+                    if regs.r10 != 0 {
+                        if let Some(ts) = uaccess::read_bytes(regs.r10, 16) {
+                            let s = rd_u64(&ts, 0);
+                            let ns = rd_u64(&ts, 8);
+                            max_ms = s.saturating_mul(1000).saturating_add(ns / 1_000_000).clamp(5, 500);
+                        }
+                    }
+                    {
+                        let mut q = FUTEX_WAITERS.lock();
+                        if q.len() < 64 {
+                            q.push((cr3, uaddr, pid));
+                        }
+                    }
+                    let start = idt::ticks();
+                    let wait_ticks = (max_ms / 10).max(1);
+                    let mut woken = false;
+                    while idt::ticks().saturating_sub(start) < wait_ticks {
+                        {
+                            let q = FUTEX_WAITERS.lock();
+                            if !q.iter().any(|&(c, a, p)| c == cr3 && a == uaddr && p == pid) {
+                                woken = true;
+                                break;
+                            }
+                        }
+                        sched::sleep_current_ms(5);
+                    }
+                    if !woken {
+                        let mut q = FUTEX_WAITERS.lock();
+                        q.retain(|&(c, a, p)| !(c == cr3 && a == uaddr && p == pid));
+                        if regs.r10 != 0 { return -110; } // -ETIMEDOUT
+                    }
+                    0
+                }
+                // FUTEX_WAKE(1) | FUTEX_WAKE_BITSET(10)
+                1 | 10 => {
+                    let mut woken = 0i64;
+                    let max_wake = val.max(1) as i64;
+                    let mut q = FUTEX_WAITERS.lock();
+                    q.retain(|&(c, a, _)| {
+                        if woken < max_wake && c == cr3 && a == uaddr {
+                            woken += 1;
+                            false
+                        } else {
+                            true
+                        }
+                    });
+                    woken
+                }
+                _ => 0,
             }
-            0
         }
 
         // SYS_getdents64(fd, dirp, count)

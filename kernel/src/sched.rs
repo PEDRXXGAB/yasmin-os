@@ -1,4 +1,6 @@
 use alloc::format;
+use alloc::sync::Arc;
+type DescriptorTable = Arc<Mutex<[Option<FileHandle>; MAX_FDS]>>;
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 use core::arch::global_asm;
@@ -15,7 +17,7 @@ use crate::serial_println;
 use crate::subsystems::windows::WinMessageBox;
 
 /// Slot 0 = Compositor Desktop (Ring 0) | Slots 1..MAX_TASKS = Processos Ring 3 isolados!
-pub const MAX_TASKS: usize = 17;
+pub const MAX_TASKS: usize = 65;
 const KSTACK_PAGES: usize = 16; // 64 KB de pilha de kernel por processo Ring 3
 const QUANTUM_TICKS: u8 = 2;    // Fatia preemptiva de 20 ms (100 Hz)
 
@@ -89,7 +91,11 @@ pub struct TaskSlot {
     pub cwd: String,
     pub cmdline: String,
     pub shared_cr3: bool,
-    pub fds: [Option<FileHandle>; MAX_FDS],
+    helper_process: bool,
+    pub clear_tid: u64,
+    fs_base: u64,
+    pub tgid: u64,
+    fds: Option<DescriptorTable>,
 }
 
 impl TaskSlot {
@@ -117,8 +123,8 @@ impl TaskSlot {
             launched_from_shell: false,
             cwd: String::new(),
             cmdline: String::new(),
-            shared_cr3: false,
-            fds: [const { None }; MAX_FDS],
+            shared_cr3: false, helper_process: false, clear_tid:0, fs_base:0, tgid:0,
+            fds: None,
         }
     }
 }
@@ -346,8 +352,8 @@ pub fn register_spawned_task(
             launched_from_shell,
             cwd: norm_cwd,
             cmdline: cmdline.to_string(),
-            shared_cr3: false,
-            fds,
+            shared_cr3: false, helper_process: false, clear_tid:0, fs_base:0, tgid:pid,
+            fds: Some(Arc::new(Mutex::new(fds))),
         };
 
         ACTIVE_USER_PROCS.fetch_add(1, Ordering::Relaxed);
@@ -424,6 +430,9 @@ fn prepare_switch_locked(sched: &mut Scheduler, next_idx: usize) -> Option<Switc
         } else {
             (*next_ptr).cr3_phys
         };
+        use x86_64::registers::model_specific::FsBase;
+        (*cur_ptr).fs_base=FsBase::read().as_u64();
+        FsBase::write(x86_64::VirtAddr::new((*next_ptr).fs_base));
         Some(SwitchPlan {
             old_rsp_ptr: &raw mut (*cur_ptr).saved_krsp,
             new_rsp: (*next_ptr).saved_krsp,
@@ -600,9 +609,11 @@ pub fn exit_current(exit_code: i64) -> ! {
         let mut sched = SCHED.lock();
         let cur = sched.current;
         assert!(cur != 0, "Tentativa de encerrar Task 0!");
+        let tid_ptr=sched.tasks[cur].clear_tid;
+        if tid_ptr!=0 {let _=crate::memory::uaccess::write_i32(tid_ptr,0);}
         sched.tasks[cur].exit_code = exit_code;
         sched.tasks[cur].state = ProcState::Zombie;
-        let fds = core::mem::replace(&mut sched.tasks[cur].fds, [const { None }; MAX_FDS]);
+        let fds = sched.tasks[cur].fds.take();
         (sched.tasks[cur].pid, sched.tasks[cur].win_slot, fds)
     };
 
@@ -637,7 +648,24 @@ pub fn fault_exit_current(fault_name: &str, rip: u64, sig: i64) -> ! {
             sched.tasks[cur].stdout.extend_from_slice(msg.as_bytes());
         }
     }
-    exit_current(sig)
+    exit_group(sig)
+}
+
+pub fn exit_group(code: i64) -> ! {
+    interrupts::disable();
+    let siblings = {
+        let sched = SCHED.lock();
+        let current = &sched.tasks[sched.current];
+        assert!(current.tgid != 0);
+        sched.tasks.iter()
+            .filter(|task| task.tgid == current.tgid && task.pid != current.pid)
+            .map(|task| task.pid)
+            .collect::<Vec<_>>()
+    };
+    for pid in siblings {
+        kill_pid(pid);
+    }
+    exit_current(code)
 }
 
 /// Mata um processo externo pelo PID (comando `kill <pid>` ou fechar janela travada).
@@ -645,7 +673,7 @@ pub fn kill_pid(target_pid: u64) -> bool {
     if target_pid == 0 {
         return false;
     }
-    let mut dropped_fds: Option<[Option<FileHandle>; MAX_FDS]> = None;
+    let mut dropped_fds: Option<DescriptorTable> = None;
     let killed = interrupts::without_interrupts(|| {
         let mut sched = SCHED.lock();
         let mut found = false;
@@ -656,7 +684,7 @@ pub fn kill_pid(target_pid: u64) -> bool {
             {
                 sched.tasks[i].exit_code = -9;
                 sched.tasks[i].state = ProcState::Zombie;
-                dropped_fds = Some(core::mem::replace(&mut sched.tasks[i].fds, [const { None }; MAX_FDS]));
+                dropped_fds = sched.tasks[i].fds.take();
                 found = true;
                 break;
             }
@@ -679,11 +707,11 @@ pub fn reap_zombies() -> Vec<ReapedProc> {
             let idx = (1..MAX_TASKS).find(|&i| sched.tasks[i].state == ProcState::Zombie)?;
             let t = &mut sched.tasks[idx];
             let cr3 = t.cr3_phys;
-            let shared_cr3 = t.shared_cr3;
+            let suppress_report = t.shared_cr3 || t.helper_process;
             let kstack_phys = t.kstack_phys;
             let item = (
                 cr3,
-                shared_cr3,
+                suppress_report,
                 kstack_phys,
                 t.pid,
                 core::mem::take(&mut t.name),
@@ -703,8 +731,8 @@ pub fn reap_zombies() -> Vec<ReapedProc> {
             break;
         };
 
-        let ((cr3, shared_cr3, kstack_phys, pid, name, kind, exit_code, resolved_imports, output, message_box, had_gui_window, launched_from_shell), cr3_still_used) = zombie_data;
-        let pages_freed = if !shared_cr3 && !cr3_still_used { vmm::destroy_user_cr3(cr3) } else { 0 };
+        let ((cr3, suppress_report, kstack_phys, pid, name, kind, exit_code, resolved_imports, output, message_box, had_gui_window, launched_from_shell), cr3_still_used) = zombie_data;
+        let pages_freed = if !cr3_still_used { vmm::destroy_user_cr3(cr3) } else { 0 };
         if kstack_phys != 0 {
             if let Some(ref mut pmm) = *PMM.lock() {
                 for p in 0..KSTACK_PAGES {
@@ -718,7 +746,7 @@ pub fn reap_zombies() -> Vec<ReapedProc> {
             name, pid, cr3, exit_code, pages_freed
         );
 
-        if !shared_cr3 {
+        if !suppress_report {
             out.push(ReapedProc {
                 pid,
                 name,
@@ -799,13 +827,24 @@ pub fn set_current_cwd(new_cwd: String) {
     });
 }
 
+pub fn publish_heap_end(end:u64){
+    interrupts::without_interrupts(||{
+        let mut sched=SCHED.lock();
+        let cr3=sched.tasks[sched.current].cr3_phys;
+        for t in &mut sched.tasks{
+            if t.cr3_phys==cr3{t.brk_or_heap=t.brk_or_heap.max(end);}
+        }
+    })
+}
+
 pub fn get_fd(fd: usize) -> Option<FileHandle> {
     if fd >= MAX_FDS {
         return None;
     }
     interrupts::without_interrupts(|| {
         let sched = SCHED.lock();
-        sched.tasks[sched.current].fds[fd].clone()
+        let handle = sched.tasks[sched.current].fds.as_ref()?.lock()[fd].clone();
+        handle
     })
 }
 
@@ -816,8 +855,9 @@ pub fn alloc_fd(handle: FileHandle) -> Option<usize> {
         if cur == 0 {
             return None;
         }
-        let slot = (0..MAX_FDS).find(|&i| sched.tasks[cur].fds[i].is_none())?;
-        sched.tasks[cur].fds[slot] = Some(handle);
+        let mut table = sched.tasks[cur].fds.as_ref()?.lock();
+        let slot = table.iter().position(Option::is_none)?;
+        table[slot] = Some(handle);
         Some(slot)
     })
 }
@@ -832,13 +872,13 @@ pub fn set_fd(fd: usize, handle: Option<FileHandle>) -> Option<FileHandle> {
         if cur == 0 {
             None
         } else {
-            core::mem::replace(&mut sched.tasks[cur].fds[fd], handle)
+            core::mem::replace(&mut sched.tasks[cur].fds.as_ref()?.lock()[fd], handle)
         }
     })
 }
 
 /// Cria uma nova thread POSIX (`clone(CLONE_THREAD)`) compartilhando o mesmo CR3 e FDs do processo atual!
-pub fn spawn_thread_for_current(tid: u64, entry_rip: u64, child_rsp: u64) -> Result<u64, &'static str> {
+pub fn spawn_thread_for_current(tid: u64, entry_rip: u64, child_rsp: u64, fs_base:u64, clear_tid:u64, vfork:bool) -> Result<u64, &'static str> {
     let (kstack_phys, kstack_virt) = {
         let mut pmm_guard = PMM.lock();
         let pmm = pmm_guard.as_mut().ok_or("PMM INDISPONIVEL")?;
@@ -878,7 +918,13 @@ pub fn spawn_thread_for_current(tid: u64, entry_rip: u64, child_rsp: u64) -> Res
         let parent_brk = sched.tasks[cur].brk_or_heap;
         let parent_cwd = sched.tasks[cur].cwd.clone();
         let parent_name = format!("{}#t{}", sched.tasks[cur].name, tid);
-        let parent_fds = sched.tasks[cur].fds.clone();
+        let parent_fds = if vfork {
+            sched.tasks[cur].fds.as_ref().map(|fds| Arc::new(Mutex::new(fds.lock().clone())))
+        } else {
+            sched.tasks[cur].fds.clone()
+        };
+        let cmdline=sched.tasks[cur].cmdline.clone();
+        let tgid=sched.tasks[cur].tgid;
 
         let t = &mut sched.tasks[slot_idx];
         t.state = ProcState::Ready;
@@ -887,6 +933,11 @@ pub fn spawn_thread_for_current(tid: u64, entry_rip: u64, child_rsp: u64) -> Res
         t.name = parent_name;
         t.cr3_phys = parent_cr3;
         t.shared_cr3 = true;
+        t.helper_process = vfork;
+        t.cmdline=cmdline;
+        t.tgid = if vfork { tid } else { tgid };
+        t.fs_base=fs_base;
+        t.clear_tid=clear_tid;
         t.kstack_phys = kstack_phys;
         t.kstack_top = kstack_top;
         t.saved_krsp = init_krsp;
@@ -900,4 +951,25 @@ pub fn spawn_thread_for_current(tid: u64, entry_rip: u64, child_rsp: u64) -> Res
         ACTIVE_USER_PROCS.fetch_add(1, Ordering::Relaxed);
         Ok(tid)
     })
+}
+
+pub fn is_pid_alive(pid: u64) -> bool {
+    interrupts::without_interrupts(|| {
+        let sched = SCHED.lock();
+        sched.tasks.iter().any(|t| {
+            t.pid == pid && !matches!(t.state, ProcState::Unused | ProcState::Zombie)
+        })
+    })
+}
+
+pub fn wait_for_exec_or_exit(pid: u64) {
+    loop {
+        let pending = interrupts::without_interrupts(|| {
+            let sched = SCHED.lock();
+            sched.tasks.iter().any(|t| t.pid == pid && t.shared_cr3
+                && !matches!(t.state, ProcState::Unused | ProcState::Zombie))
+        });
+        if !pending { return; }
+        yield_current();
+    }
 }

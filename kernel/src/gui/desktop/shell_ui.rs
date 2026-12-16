@@ -59,23 +59,34 @@ impl Desktop {
         self.draw_desktop_marquee();
     }
 
-    // ---- BARRA DE TAREFAS PRETA PIANO BRILHANTE (30px) + ORB 3D SEM CORTE ----
+    // ---- BARRA DE TAREFAS ESTILO WINDOWS VISTA AERO ----
 
     fn draw_taskbar_glass(&mut self, x0: usize, x1: usize) {
         let xe = x1.min(self.width);
         self.restore_wallpaper_rect(x0, self.bar_y, xe.saturating_sub(x0), self.bar_h);
         self.blur_rect(x0,self.bar_y,xe.saturating_sub(x0),self.bar_h,self.aero.blur);
         let split=self.bar_h*46/100;
+        let (glass, glass_light) = self.glass_tint_colors();
         for dy in 0..self.bar_h {
             let top=dy<split;
             let (c,opacity)=match dy {
-                0=>((7,13,19),190),
-                1=>((233,248,255),134),
-                _ if top=>(gfx::lerp_rgb((153,167,183),(62,72,82),((dy-2)*255/split) as u32),self.glass_alpha(105)),
-                _=>(gfx::lerp_rgb((1,6,12),(15,23,31),((dy-split)*255/(self.bar_h-split)) as u32),self.glass_alpha(161)),
+                0=>((232,248,255),if self.aero.transparency>70{150}else{210}),
+                1=>((glass_light.0,glass_light.1,glass_light.2),self.glass_alpha(126)),
+                _ if top=>(gfx::lerp_rgb(
+                    (glass.0,glass.1,glass.2),
+                    (31,54,72),
+                    ((dy-2)*255/split) as u32,
+                ),self.glass_alpha(118)),
+                _=>(gfx::lerp_rgb(
+                    (18,31,43),
+                    (4,10,16),
+                    ((dy-split)*255/(self.bar_h-split.max(1))) as u32,
+                ),self.glass_alpha(178)),
             };
             self.fill_rect_alpha(x0,self.bar_y+dy,xe.saturating_sub(x0),1,c,opacity);
         }
+        self.fill_rect_alpha(x0,self.bar_y,xe.saturating_sub(x0),1,(246,252,255),166);
+        self.fill_rect_alpha(x0,self.bar_y+self.bar_h-1,xe.saturating_sub(x0),1,(0,5,10),180);
     }
 
     pub(super) fn glass_alpha(&self,base:u32)->u8{
@@ -140,6 +151,12 @@ impl Desktop {
                     };
                     self.blend_px(br.x + lx as usize, br.y + ly as usize, c.0, c.1, c.2, ((cov as u32 * ba) / 255) as u8);
                 }
+            }
+            if is_act {
+                self.fill_rect_alpha(br.x + 5, br.y + 1, br.w.saturating_sub(10), 1, (174, 226, 255), 220);
+                self.fill_rect_alpha(br.x + 8, br.y, br.w.saturating_sub(16), 1, (238, 250, 255), 180);
+            } else if is_min {
+                self.fill_rect_alpha(br.x + br.w / 2 - 10, br.y + br.h - 3, 20, 2, (102, 136, 158), 150);
             }
             if br.w<26{continue;}
             // Mini icone real dentro do botao da barra!
@@ -213,9 +230,16 @@ impl Desktop {
             self.fill_rect(nfx + 8, ny, 4, 4, (86, 214, 255));
         }
 
+        let mut date=StackStr::<12>::new();
+        let _=write!(date,"{:02}/{:02}",dt.day,dt.month);
+        let ds=date.as_str();
+
         let tw = self.font.measure_width(s, 12);
-        let text_x = self.width.saturating_sub(tw + 12);
-        self.draw_text_shadow(text_x, self.bar_y + 8, s, 12, (248, 253, 255), tray_w);
+        let dw = self.font.measure_width(ds, 10);
+        let text_x = self.width.saturating_sub(tw.max(dw) + 12);
+        self.fill_rect_alpha(text_x.saturating_sub(7), self.bar_y + 5, 1, self.bar_h - 10, (255,255,255), 72);
+        self.draw_text_shadow(text_x, self.bar_y + 4, s, 12, (248, 253, 255), tray_w);
+        self.draw_text_shadow(text_x + tw.saturating_sub(dw), self.bar_y + 17, ds, 10, (204, 222, 236), tray_w);
     }
 
 }
