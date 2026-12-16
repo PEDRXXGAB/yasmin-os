@@ -832,6 +832,7 @@ pub fn spawn_pe_with_env(
 
 fn write_win_msg(msg_ptr: u64, ev: AppEvent) -> i64 {
     let (msg_id, wparam, lparam, ret) = match ev {
+        AppEvent::Resize { w, h } => (0x0005u32, 0u64, ((h as u64) << 16) | w as u64, 1i64),
         AppEvent::Quit => (0x0012u32, 0u64, 0u64, 0i64),
         AppEvent::MouseDown { x, y } => (0x0201u32, 1u64, ((y as u64) << 16) | (x as u64), 1i64),
         AppEvent::MouseMove { x, y, left_down } => (

@@ -12,7 +12,12 @@ ram=${3:-4G}
 root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
 cd "$root"
 
-args=(-M q35 -cpu max -smp 4 -m "$ram" -boot order=d -rtc base=utc
+cpu_args=(-cpu max)
+if [[ -r /dev/kvm && -w /dev/kvm ]]; then
+    cpu_args=(-enable-kvm -cpu host)
+fi
+
+args=(-M q35 "${cpu_args[@]}" -smp 4 -m "$ram" -boot order=d -rtc base=utc
       -cdrom "$iso"
       -drive "id=disk_c,file=$disk,if=none,format=raw" -device ide-hd,drive=disk_c,bus=ide.0
       -netdev user,id=net0,hostfwd=tcp::8080-:80,hostfwd=tcp::2121-:21,hostfwd=tcp::2100-:2100,hostfwd=tcp::2323-:2323,hostfwd=tcp::9000-:9000

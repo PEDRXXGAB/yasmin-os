@@ -17,6 +17,7 @@ pub enum AppEvent {
     MouseMove { x: u16, y: u16, left_down: bool },
     KeyChar(u8),
     MouseWheel(i8),
+    Resize { w: u16, h: u16 },
 }
 
 pub struct AppWindowSlot {
@@ -358,6 +359,7 @@ pub fn blit_xrgb_rows(slot: usize, bw: usize, bh: usize, stride: usize, src: &[u
     if !s.active { return; }
     let cw = bw.clamp(220, 1264);
     let ch = bh.clamp(160, 740);
+    if y0 != 0 && (s.width != cw || s.height != ch) { return; }
     let mut resized = false;
     if s.width != cw || s.height != ch {
         s.width = cw;
@@ -370,12 +372,13 @@ pub fn blit_xrgb_rows(slot: usize, bw: usize, bh: usize, stride: usize, src: &[u
     let start_y = if resized { 0 } else { y0.min(copy_h) };
     let end_y = if resized { copy_h } else { y1.min(copy_h) };
     for y in start_y..end_y {
-        let srow = y * stride;
+        let srow = (y - start_y) * stride;
         if srow + copy_w * 4 > src.len() { break; }
         let drow = y * s.width;
-        for x in 0..copy_w {
-            let o = srow + x * 4;
-            s.pixels[drow + x] = pack_rgb24(src[o + 2], src[o + 1], src[o]);
+        let dst_line = &mut s.pixels[drow..drow + copy_w];
+        let src_line = &src[srow..srow + copy_w * 4];
+        for (dst_px, px) in dst_line.iter_mut().zip(src_line.chunks_exact(4)) {
+            *dst_px = u32::from_le_bytes([px[0], px[1], px[2], 0]);
         }
     }
     s.dirty = true;
@@ -400,7 +403,7 @@ pub fn resize_canvas(slot: usize, new_w: usize, new_h: usize) -> Option<u64> {
     s.pixels = vec![pack_rgb24(245, 248, 252); cw * ch];
     s.dirty = true;
     if s.events.len() < 64 {
-        s.events.push_back(AppEvent::KeyChar(0x1E)); // Evento de Resize para apps responsivos!
+        s.events.push_back(AppEvent::Resize { w: cw as u16, h: ch as u16 });
         EVENT_READY_MASK.fetch_or(1u32 << slot, Ordering::Release);
     }
     mark_sync_needed();

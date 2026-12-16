@@ -23,6 +23,29 @@ const USER_STACK_SIZE: usize = 64 * 1024;
 static NEXT_PID: AtomicU64 = AtomicU64::new(1000);
 // Fila de espera real para SYS_futex(202): (cr3_phys, uaddr, pid)
 static FUTEX_WAITERS: Mutex<Vec<(u64, u64, u64)>> = Mutex::new(Vec::new());
+static RAM_SYMLINKS: Mutex<Vec<(String, String)>> = Mutex::new(Vec::new());
+
+fn symlink_key(cwd: &str, path: &str) -> String {
+    if path.starts_with('/') {
+        String::from(path)
+    } else if cwd.ends_with('/') {
+        format!("{}{}", cwd, path)
+    } else {
+        format!("{}/{}", cwd, path)
+    }
+}
+
+fn write_linux_symlink_stat(user_ptr: u64, target_len: usize) -> i64 {
+    let mut buf = [0u8; 144];
+    let mode: u32 = 0o120777; // S_IFLNK | 0777
+    buf[0..8].copy_from_slice(&1u64.to_le_bytes());
+    buf[8..16].copy_from_slice(&0xDEAD_0001u64.to_le_bytes());
+    buf[16..24].copy_from_slice(&1u64.to_le_bytes());
+    buf[24..28].copy_from_slice(&mode.to_le_bytes());
+    buf[48..56].copy_from_slice(&(target_len as i64).to_le_bytes());
+    buf[56..64].copy_from_slice(&4096i64.to_le_bytes());
+    if uaccess::write_bytes(user_ptr, &buf) { 0 } else { EFAULT }
+}
 
 #[derive(Clone)]
 struct DemandExt2Map {
@@ -347,6 +370,7 @@ fn load_elf_image(name: &str, elf: &[u8], args: &[&str], env: Option<&[&str]>) -
             "XDG_RUNTIME_DIR=/run/user/0",
             "GDK_BACKEND=wayland",
             "MOZ_ENABLE_WAYLAND=1",
+            "MOZ_DISABLE_WAYLAND_PROXY=1",
             "NO_AT_BRIDGE=1",
             if name=="firefox" {"HOME=/home/yasmin"}else{"HOME=/rootfs"},
             "LD_LIBRARY_PATH=/opt/firefox:/lib/x86_64-linux-gnu:/usr/lib/x86_64-linux-gnu",
@@ -590,6 +614,12 @@ pub fn handle_syscall(regs: &mut SyscallRegs) -> i64 {
                 return EFAULT;
             };
             let cwd = sched::current_cwd();
+            if regs.rax == 6 {
+                let key = symlink_key(&cwd, &path);
+                if let Some(tlen) = RAM_SYMLINKS.lock().iter().find(|(k, _)| k == &key).map(|(_, v)| v.len()) {
+                    return write_linux_symlink_stat(regs.rsi, tlen);
+                }
+            }
             match vfs::stat(&cwd, &path) {
                 Ok(st) => write_linux_stat(regs.rsi, &st),
                 Err(e) => e,
@@ -1041,7 +1071,16 @@ pub fn handle_syscall(regs: &mut SyscallRegs) -> i64 {
                 !uaccess::write_i32(regs.r8, 4) { return EFAULT; }
             0
         }
-        54 | 55 => 0,
+        54 => 0,
+        55 => {
+            if regs.r10 != 0 {
+                let _ = uaccess::write_i32(regs.r10, 0);
+            }
+            if regs.r8 != 0 {
+                let _ = uaccess::write_i32(regs.r8, 4);
+            }
+            0
+        }
 
         // SYS_socketpair(domain, type, protocol, sv[2]) -> par de pipes/sockets IPC!
         53 => {
@@ -1153,7 +1192,16 @@ pub fn handle_syscall(regs: &mut SyscallRegs) -> i64 {
                 let n = target.len().min(bufsiz);
                 if uaccess::write_bytes(buf_ptr, &target[..n]) { n as i64 } else { EFAULT }
             } else {
-                -22 // -EINVAL (nao e symlink)
+                let cwd = sched::current_cwd();
+                let key = symlink_key(&cwd, &path);
+                let found = RAM_SYMLINKS.lock().iter().find(|(k, _)| k == &key).map(|(_, v)| v.clone());
+                if let Some(target_s) = found {
+                    let target = target_s.as_bytes();
+                    let n = target.len().min(bufsiz);
+                    if uaccess::write_bytes(buf_ptr, &target[..n]) { n as i64 } else { EFAULT }
+                } else {
+                    -22 // -EINVAL (nao e symlink)
+                }
             }
         }
 
@@ -1340,48 +1388,58 @@ pub fn handle_syscall(regs: &mut SyscallRegs) -> i64 {
                     return EINVAL;
                 }
             };
-            let mut count = 0usize;
-            for (fd, ev_mask, udata) in watches {
-                if count >= maxev { break; }
-                let mut reported = ev_mask & 5;
-                let ready = if let Some(fh) = sched::get_fd(fd as usize) {
-                    let g = fh.lock();
-                    match &g.kind {
-                        vfs::OpenFileKind::UnixSocket { wl_client: Some(cid), .. } => {
-                            ((ev_mask & 1) != 0 && crate::gui::wayland::client_has_events(*cid)) || (ev_mask & 4) != 0
+            let wait_ms = {
+                let t = regs.r10 as i32;
+                if t == 0 { 0u64 } else if t < 0 { 50u64 } else { (t as u64).min(50) }
+            };
+            let start_ticks = idt::ticks();
+            let wait_ticks = (wait_ms / 10).max(u64::from(wait_ms > 0));
+            loop {
+                let mut count = 0usize;
+                for &(fd, ev_mask, udata) in &watches {
+                    if count >= maxev { break; }
+                    let mut reported = ev_mask & 5;
+                    let ready = if let Some(fh) = sched::get_fd(fd as usize) {
+                        let g = fh.lock();
+                        match &g.kind {
+                            vfs::OpenFileKind::UnixSocket { wl_client: Some(cid), .. } => {
+                                ((ev_mask & 1) != 0 && crate::gui::wayland::client_has_events(*cid)) || (ev_mask & 4) != 0
+                            }
+                            vfs::OpenFileKind::UnixSocket { bound_path: Some(bp), .. } => {
+                                reported = 1;
+                                (ev_mask & 1) != 0 && vfs::unix_has_pending(bp)
+                            }
+                            vfs::OpenFileKind::SocketPair { rx, tx } => {
+                                reported = vfs::pair_events(rx, tx, ev_mask as i16) as u32;
+                                reported != 0
+                            }
+                            vfs::OpenFileKind::PipeRead(pipe) => {
+                                let p = pipe.lock();
+                                p.writers == 0 || (ev_mask & 1 != 0 && !p.buf.is_empty())
+                            }
+                            vfs::OpenFileKind::PipeWrite(pipe) => {
+                                let p = pipe.lock();
+                                p.readers == 0 || (ev_mask & 4 != 0 && p.buf.len() < vfs::PIPE_CAPACITY)
+                            }
+                            vfs::OpenFileKind::EventFd { counter } => *counter.lock() > 0,
+                            _ => true,
                         }
-                        vfs::OpenFileKind::UnixSocket { bound_path: Some(bp), .. } => {
-                            reported = 1;
-                            (ev_mask & 1) != 0 && vfs::unix_has_pending(bp)
-                        }
-                        vfs::OpenFileKind::SocketPair { rx, tx } => {
-                            reported = vfs::pair_events(rx, tx, ev_mask as i16) as u32;
-                            reported != 0
-                        }
-                        vfs::OpenFileKind::PipeRead(pipe) => {
-                            let p = pipe.lock();
-                            p.writers == 0 || (ev_mask & 1 != 0 && !p.buf.is_empty())
-                        }
-                        vfs::OpenFileKind::PipeWrite(pipe) => {
-                            let p = pipe.lock();
-                            p.readers == 0 || (ev_mask & 4 != 0 && p.buf.len() < vfs::PIPE_CAPACITY)
-                        }
-                        vfs::OpenFileKind::EventFd { counter } => *counter.lock() > 0,
-                        _ => true,
+                    } else {
+                        false
+                    };
+                    if ready {
+                        let mut rec = [0u8; 12];
+                        rec[0..4].copy_from_slice(&reported.to_le_bytes());
+                        rec[4..12].copy_from_slice(&udata.to_le_bytes());
+                        let _ = uaccess::write_bytes(out_ptr + (count as u64) * 12, &rec);
+                        count += 1;
                     }
-                } else {
-                    false
-                };
-                if ready {
-                    let mut rec = [0u8; 12];
-                    rec[0..4].copy_from_slice(&reported.to_le_bytes());
-                    rec[4..12].copy_from_slice(&udata.to_le_bytes());
-                    let _ = uaccess::write_bytes(out_ptr + (count as u64) * 12, &rec);
-                    count += 1;
                 }
+                if count > 0 || wait_ms == 0 || idt::ticks().saturating_sub(start_ticks) >= wait_ticks {
+                    return count as i64;
+                }
+                sched::sleep_current_ms(5);
             }
-            if count == 0 && regs.r10 as i32 != 0 { sched::yield_current(); }
-            count as i64
         }
 
         // SYS_memfd_create(name, flags) -> FD de memoria compartilhada para Wayland wl_shm!
@@ -1804,6 +1862,13 @@ pub fn handle_syscall(regs: &mut SyscallRegs) -> i64 {
                 return EFAULT;
             };
             let cwd = sched::current_cwd();
+            let key = symlink_key(&cwd, &path);
+            let mut syms = RAM_SYMLINKS.lock();
+            if let Some(pos) = syms.iter().position(|(k, _)| k == &key) {
+                syms.remove(pos);
+                return 0;
+            }
+            drop(syms);
             vfs::unlink(&cwd, &path).map_or_else(|e| e, |_| 0)
         }
 
@@ -2214,6 +2279,7 @@ pub fn handle_syscall(regs: &mut SyscallRegs) -> i64 {
             }
             let ev = sched::wait_window_event_for_current();
             let (ty, x, y) = match ev {
+                AppEvent::Resize { w, h } => (5u32, w as u32, h as u32),
                 AppEvent::Quit => (0u32, 0u32, 0u32),
                 AppEvent::MouseDown { x, y } => (1u32, x as u32, y as u32),
                 AppEvent::MouseMove { x, y, .. } => (2u32, x as u32, y as u32),
@@ -2257,6 +2323,7 @@ pub fn handle_syscall(regs: &mut SyscallRegs) -> i64 {
                 return 0;
             };
             let (ty, x, y, ret) = match ev {
+                AppEvent::Resize { w, h } => (5u32, w as u32, h as u32, 5i64),
                 AppEvent::Quit => (0u32, 0u32, 0u32, -1i64),
                 AppEvent::MouseDown { x, y } => (1u32, x as u32, y as u32, 1i64),
                 AppEvent::MouseMove { x, y, .. } => (2u32, x as u32, y as u32, 2i64),
@@ -2425,8 +2492,22 @@ pub fn handle_syscall(regs: &mut SyscallRegs) -> i64 {
         73 => {
             if sched::get_fd(regs.rdi as usize).is_some() { 0 } else { EBADF }
         }
-        // SYS_symlink(88) | SYS_symlinkat(266) -> -ENOSYS silencioso (Firefox usa fcntl lock)
-        88 | 266 => -38,
+        // SYS_symlink(target, linkpath) | SYS_symlinkat(target, newdirfd, linkpath)
+        88 | 266 => {
+            let (target_ptr, link_ptr) = if regs.rax == 88 { (regs.rdi, regs.rsi) } else { (regs.rdi, regs.rdx) };
+            let Some(target) = uaccess::read_cstr(target_ptr, 256) else { return EFAULT; };
+            let Some(linkpath) = uaccess::read_cstr(link_ptr, 256) else { return EFAULT; };
+            let cwd = sched::current_cwd();
+            let key = symlink_key(&cwd, &linkpath);
+            let mut syms = RAM_SYMLINKS.lock();
+            if syms.iter().any(|(k, _)| k == &key) {
+                return -17; // -EEXIST
+            }
+            if syms.len() < 64 {
+                syms.push((key, target));
+            }
+            0
+        }
         // SYS_chmod(90) | SYS_fchmod(91) | SYS_chown(92) | SYS_fchown(93) | SYS_lchown(94) | SYS_fchownat(260) | SYS_fchmodat(268)
         90 | 91 | 92 | 93 | 94 | 260 | 268 => 0,
         // SYS_getrusage(98)

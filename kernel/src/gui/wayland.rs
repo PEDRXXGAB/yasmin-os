@@ -77,7 +77,7 @@ struct WlClient {
     kbd_focus: Option<u32>,
     seat_version: u32,
     cursor: Option<u32>,
-    damage_rows: Option<(usize, usize)>,
+    damage_rows: alloc::collections::BTreeMap<u32, (usize, usize)>,
 }
 
 impl WlClient {
@@ -96,7 +96,7 @@ impl WlClient {
             kbd_focus: None,
             seat_version: 1,
             cursor: None,
-            damage_rows: None,
+            damage_rows: alloc::collections::BTreeMap::new(),
         }
     }
 
@@ -363,12 +363,6 @@ pub fn client_write(client_id: usize, data: &[u8], passed_fds: &mut VecDeque<Fil
                     let new_id = rd_u32(&payload, 0);
                     let surf_id = rd_u32(&payload, 4);
                     cli.set_obj(new_id, WlObj::XdgSurface { surface_id: surf_id });
-                    // Envia xdg_surface::configure(serial)
-                    let serial = cli.next_serial;
-                    cli.next_serial += 1;
-                    let mut p = Vec::new();
-                    WlClient::push_u32(&mut p, serial);
-                    cli.push_event(new_id, 0, &p);
                 }
                 // xdg_surface::get_toplevel(new_id)
                 (WlObj::XdgSurface { surface_id }, 1) => {
@@ -460,13 +454,12 @@ pub fn client_write(client_id: usize, data: &[u8], passed_fds: &mut VecDeque<Fil
                 (WlObj::Surface { .. }, 2 | 9) => {
                     let dy = rd_u32(&payload, 4) as i32;
                     let dh = rd_u32(&payload, 12) as i32;
-                    if dy >= 0 && dh > 0 {
-                        let y0 = dy as usize;
-                        let y1 = y0.saturating_add(dh as usize);
-                        cli.damage_rows = Some(match cli.damage_rows {
-                            Some((a, b)) => (a.min(y0), b.max(y1)),
-                            None => (y0, y1),
-                        });
+                    let y0 = dy.max(0) as usize;
+                    let y1 = dy.saturating_add(dh).max(0) as usize;
+                    if y1 > y0 {
+                        let rows = cli.damage_rows.entry(obj_id).or_insert((y0, y1));
+                        rows.0 = rows.0.min(y0);
+                        rows.1 = rows.1.max(y1);
                     }
                 }
                 (WlObj::Surface{..},3)=>cli.callbacks.push((obj_id,rd_u32(&payload,0))),
@@ -475,18 +468,26 @@ pub fn client_write(client_id: usize, data: &[u8], passed_fds: &mut VecDeque<Fil
                         WlObj::Subsurface{child,parent,x,y} if *child==obj_id=>Some((*parent,*x,*y)),
                         _=>None,
                     });
+                    let is_popup = cli.objects.iter().any(|(_, obj)| matches!(obj, WlObj::XdgPopup { surface_id } if *surface_id == obj_id));
+                    let damage = cli.damage_rows.remove(&obj_id);
                     if let Some(buf_id)=attached_buf {
                         if let Some(WlObj::Buffer{pool_id,offset,width,height,stride})=cli.get_obj(buf_id){
                             let slot=if cli.cursor == Some(obj_id) { None } else if let Some((parent,_,_))=child{
                                 match cli.get_obj(parent){Some(WlObj::Surface{win_slot,..})=>win_slot,_=>None}
+                            }else if is_popup {
+                                cli.objects.iter().find_map(|(_, o)| match o {
+                                    WlObj::Surface { win_slot: Some(ws), .. } => Some(*ws),
+                                    _ => None,
+                                })
                             }else if win_slot.is_some(){win_slot}else{
                                 let slot=app_host::create_window_for_pid(cli.pid,false,&title,width,height);
                                 if let Some(ws)=slot{sched::with_current_mut(|p|p.win_slot=Some(ws));}
                                 slot
                             };
+                            let eff_child = if is_popup && child.is_none() { Some((obj_id, 12, 36)) } else { child };
                             cli.set_obj(obj_id,WlObj::Surface{win_slot:slot,attached_buf:None,title});
                             if let (Some(ws),Some(WlObj::ShmPool{memfd:Some(handle),..}))=(slot,cli.get_obj(pool_id)){
-                                commits.push((ws,offset,width,height,stride,handle,child));
+                                commits.push((ws,offset,width,height,stride,handle,eff_child,damage));
                             }
                         }
                         cli.push_event(buf_id,0,&[]);
@@ -505,31 +506,34 @@ pub fn client_write(client_id: usize, data: &[u8], passed_fds: &mut VecDeque<Fil
     }
 
     // Blita o buffer wl_shm fora do lock do WAYLAND (lendo direto do mmap do cliente ou Vec do MemFd!)
-    for (ws, offset, width, height, stride, handle,child) in commits {
-        let total = offset.saturating_add(stride.saturating_mul(height));
-        let _dmg = WAYLAND.lock().clients.iter_mut().find(|c| c.id == client_id).and_then(|c| c.damage_rows.take());
-        let mapped_info = {
+    for (ws, offset, width, height, stride, handle, child, damage) in commits {
+        if width == 0 || height == 0 || stride < width * 4 { continue; }
+        let mut rows = (0, height.min(740));
+        if child.is_none() && app_host::slot_size(ws) == (width, height) {
+            if let Some((start, end)) = damage {
+                if start < height { rows = (start, end.min(height)); }
+            }
+        }
+        let start = offset.saturating_add(stride.saturating_mul(rows.0));
+        let end = offset.saturating_add(stride.saturating_mul(rows.1));
+        if end <= start || end - start > 16 * 1024 * 1024 { continue; }
+        let bytes = {
             let g = handle.lock();
-            if let OpenFileKind::MemFd { ref data, mapped_vaddr, mapped_cr3, size, .. } = g.kind {
-                if mapped_cr3 == crate::memory::vmm::current_cr3() && mapped_vaddr != 0 && total <= size {
-                    (Some(mapped_vaddr), None)
-                } else if total <= data.len() {
-                    (None, Some(data[offset..total].to_vec()))
-                } else {
-                    (None, None)
-                }
+            let OpenFileKind::MemFd { ref data, mapped_vaddr, mapped_cr3, size, .. } = g.kind else { continue; };
+            if mapped_cr3 == crate::memory::vmm::current_cr3() && mapped_vaddr != 0 && end <= size {
+                let Some(addr) = mapped_vaddr.checked_add(start as u64) else { continue; };
+                drop(g);
+                uaccess::read_bytes(addr, end - start)
             } else {
-                (None, None)
+                data.get(start..end).map(|slice| slice.to_vec())
             }
         };
-
-        if let (Some(vaddr), _) = mapped_info {
-            let need = stride.saturating_mul(height).min(4 * 1264 * 740);
-            if let Some(bytes) = uaccess::read_bytes(vaddr + offset as u64, need) {
-                if let Some((_,x,y))=child{app_host::blit_child(ws,x,y,width,height,stride,&bytes);}else{app_host::blit_xrgb(ws,width,height,stride,&bytes);}
+        if let Some(bytes) = bytes {
+            if let Some((_, x, y)) = child {
+                app_host::blit_child(ws, x, y, width, rows.1, stride, &bytes);
+            } else {
+                app_host::blit_xrgb_rows(ws, width, height, stride, &bytes, rows.0, rows.1);
             }
-        } else if let (_, Some(bytes)) = mapped_info {
-            if let Some((_,x,y))=child{app_host::blit_child(ws,x,y,width,height,stride,&bytes);}else{app_host::blit_xrgb(ws,width,height,stride,&bytes);}
         }
     }
 
@@ -546,7 +550,8 @@ pub fn client_read(client_id: usize, dst: &mut [u8]) -> usize {
     let ptr_id = cli.objects.iter().find(|(_, o)| matches!(o, WlObj::Pointer)).map(|(id, _)| *id);
     let kbd_id = cli.objects.iter().find(|(_, o)| matches!(o, WlObj::Keyboard)).map(|(id, _)| *id);
     let surf_slot = cli.objects.iter().find_map(|(id, o)| match o {
-        WlObj::Surface { win_slot: Some(ws), .. } => Some((*id, *ws)),
+        WlObj::Surface { win_slot: Some(ws), .. } if cli.objects.iter().any(|(_, role)|
+            matches!(role, WlObj::XdgToplevel { surface_id } if surface_id == id)) => Some((*id, *ws)),
         _ => None,
     });
     if let Some((surface, ws)) = surf_slot {
@@ -631,7 +636,35 @@ pub fn client_read(client_id: usize, dst: &mut [u8]) -> usize {
                         if cli.seat_version >= 5 { cli.push_event(pointer, 5, &[]); }
                     }
                 }
-                app_host::AppEvent::Quit => {}
+                app_host::AppEvent::Resize { w, h } => {
+                    let mut top = None;
+                    let mut xdg = None;
+                    for (id, role) in &cli.objects {
+                        match role {
+                            WlObj::XdgToplevel { surface_id } if *surface_id == surface => top = Some(*id),
+                            WlObj::XdgSurface { surface_id } if *surface_id == surface => xdg = Some(*id),
+                            _ => {}
+                        }
+                    }
+                    if let (Some(top), Some(xdg)) = (top, xdg) {
+                        let mut config = Vec::new();
+                        for value in [w as u32, h as u32, 4, 4] {
+                            WlClient::push_u32(&mut config, value);
+                        }
+                        cli.push_event(top, 0, &config);
+                        cli.push_event(xdg, 0, &cli.next_serial.to_le_bytes());
+                        cli.next_serial += 1;
+                    }
+                }
+                app_host::AppEvent::Quit => {
+                    let toplevel_id = cli.objects.iter().find_map(|(tid, o)| match o {
+                        WlObj::XdgToplevel { surface_id } if *surface_id == surface => Some(*tid),
+                        _ => None,
+                    });
+                    if let Some(tid) = toplevel_id {
+                        cli.push_event(tid, 1, &[]); // xdg_toplevel::close
+                    }
+                }
             }
         }
     }

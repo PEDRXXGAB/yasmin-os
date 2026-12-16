@@ -117,30 +117,33 @@ impl Ext2Fs {
         Some(inode)
     }
 
+    // Sequential faults in libxul repeatedly consult the same indirect blocks.
+    // Read just the pointer on a cache hit, without cloning the entire block.
+    fn indirect_pointer(&self, block: u32, index: usize) -> u32 {
+        if block == 0 || index >= self.block_size / 4 { return 0; }
+        {
+            let cache = EXT2_BLOCK_CACHE.lock();
+            if let Some((_, data)) = cache.iter().rev().find(|(id, _)| *id == block) {
+                if data.len() == self.block_size {
+                    return rd_u32(data, index * 4);
+                }
+            }
+        }
+        let mut data = vec![0u8; self.block_size];
+        if !self.read_block(block, &mut data) { return 0; }
+        rd_u32(&data, index * 4)
+    }
+
     fn get_block_num(&self, inode: &Ext2Inode, blk_idx: usize) -> u32 {
         let ptrs = self.block_size / 4;
-        if blk_idx < 12 {
-            return inode.i_block[blk_idx];
-        }
+        if blk_idx < 12 { return inode.i_block[blk_idx]; }
         let rem = blk_idx - 12;
         if rem < ptrs {
-            if inode.i_block[12] == 0 { return 0; }
-            let mut ind = vec![0u8; self.block_size];
-            if !self.read_block(inode.i_block[12], &mut ind) { return 0; }
-            return rd_u32(&ind, rem * 4);
+            return self.indirect_pointer(inode.i_block[12], rem);
         }
         let drem = rem - ptrs;
-        if drem < ptrs * ptrs {
-            if inode.i_block[13] == 0 { return 0; }
-            let mut dind = vec![0u8; self.block_size];
-            if !self.read_block(inode.i_block[13], &mut dind) { return 0; }
-            let ib = rd_u32(&dind, (drem / ptrs) * 4);
-            if ib == 0 { return 0; }
-            let mut ind = vec![0u8; self.block_size];
-            if !self.read_block(ib, &mut ind) { return 0; }
-            return rd_u32(&ind, (drem % ptrs) * 4);
-        }
-        0
+        let indirect = self.indirect_pointer(inode.i_block[13], drem / ptrs);
+        self.indirect_pointer(indirect, drem % ptrs)
     }
 
     fn read_inode_range(&self, inode: &Ext2Inode, offset: usize, dst: &mut [u8]) -> usize {

@@ -432,7 +432,9 @@ pub unsafe extern "C" fn kmain() -> ! {
                 if let Some((id, _, _)) = dragging.take() {
                     desktop.finish_drag_snap(id, &sh);
                 }
-                resizing = None;
+                if let Some((WindowId::App(slot), ..)) = resizing.take() {
+                    desktop.sync_app_size(slot);
+                }
             }
 
             if ms.right_pressed {

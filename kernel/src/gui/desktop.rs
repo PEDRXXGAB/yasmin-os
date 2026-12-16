@@ -1717,12 +1717,16 @@ impl Desktop {
             self.maximized[idx] = true;
         }
         if let WindowId::App(slot) = id {
-            let r = self.rects[idx];
-            if let Some(pid) = app_host::resize_canvas(slot, r.w.saturating_sub(18), r.h.saturating_sub(39)) {
-                crate::sched::wake_pid(pid);
-            }
+            self.sync_app_size(slot);
         }
         self.redraw_all(sh);
+    }
+
+    pub fn sync_app_size(&self, slot: usize) {
+        let r = self.rects[WindowId::App(slot).index()];
+        if let Some(pid) = app_host::resize_canvas(slot, r.w.saturating_sub(18), r.h.saturating_sub(39)) {
+            crate::sched::wake_pid(pid);
+        }
     }
 
     pub fn move_window(&mut self, id: WindowId, new_x: usize, new_y: usize, sh: &Shell) {
