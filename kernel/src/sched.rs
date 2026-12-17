@@ -746,10 +746,12 @@ pub fn reap_zombies() -> Vec<ReapedProc> {
             }
         }
 
-        serial_println!(
-            "[SCHED] Processo '{}' (PID={}, CR3={:#x}) recolhido: exit={} | {} paginas liberadas.",
-            name, pid, cr3, exit_code, pages_freed
-        );
+        if !name.contains("#t") {
+            serial_println!(
+                "[SCHED] Processo '{}' (PID={}, CR3={:#x}) recolhido: exit={} | {} paginas liberadas.",
+                name, pid, cr3, exit_code, pages_freed
+            );
+        }
 
         if !suppress_report {
             out.push(ReapedProc {

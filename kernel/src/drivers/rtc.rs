@@ -58,7 +58,7 @@ fn read_raw() -> (u8, u8, u8, u8, u8, u8, u8) {
 }
 
 /// Le data e hora reais do chip CMOS RTC da placa-mae (com dupla leitura anti-glitches)
-pub fn read_datetime() -> DateTime {
+fn read_utc() -> DateTime {
     let mut a = read_raw();
     for _ in 0..8 {
         let b = read_raw();
@@ -99,6 +99,30 @@ pub fn read_datetime() -> DateTime {
         second: sec % 60,
     };
     date.day = date.day.min(days_in_month(date.year, date.month));
+    date
+}
+
+// The virtual RTC runs in UTC. Keep local display offsets out of Linux wall time.
+pub fn unix_seconds(ticks: u64) -> u64 {
+    static BOOT_EPOCH: spin::Once<u64> = spin::Once::new();
+    let epoch = BOOT_EPOCH.call_once(|| {
+        let date = read_utc();
+        let mut days = u64::from(date.day - 1);
+        for year in 1970..date.year {
+            days += 337 + u64::from(days_in_month(year, 2));
+        }
+        for month in 1..date.month {
+            days += u64::from(days_in_month(date.year, month));
+        }
+        let seconds = days * 86400 + u64::from(date.hour) * 3600
+            + u64::from(date.minute) * 60 + u64::from(date.second);
+        seconds.saturating_sub(ticks / 100)
+    });
+    *epoch + ticks / 100
+}
+
+pub fn read_datetime() -> DateTime {
+    let mut date = read_utc();
     let minute = i16::from(date.hour) * 60 + i16::from(date.minute) + OFFSET_MINUTES.load(Ordering::Relaxed);
     let day_delta = minute.div_euclid(1440);
     let local = minute.rem_euclid(1440);

@@ -133,9 +133,7 @@ impl Desktop {
                 } else {
                     self.tray_popup = None;
                     self.redraw_all(sh);
-                    return self
-                        .try_launch_system_app("BROWSER.ELF")
-                        .or(Some(ClickAction::None));
+                    return Some(self.launch_internet(sh));
                 }
             }
         } else if (94..FIRST).contains(&y) {

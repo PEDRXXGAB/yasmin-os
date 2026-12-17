@@ -5,6 +5,10 @@ echo "=== [1/4] Compilando Yasmin OS v1.1 (VFS + Pipes + GPT) + Utilitarios Ring
 python3 -B scripts/build_theme.py
 cargo build --release
 
+# Prefer the Firefox installation when its dedicated disk is available.
+if [[ -z ${YASMIN_FIREFOX+x} && -f disk_firefox.img ]]; then
+    YASMIN_FIREFOX=1
+fi
 VM_ISO=yasmin-os.iso
 if [[ "${YASMIN_FIREFOX:-0}" == 1 ]]; then
     VM_ISO=yasmin-firefox.iso

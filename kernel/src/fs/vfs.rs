@@ -82,6 +82,36 @@ fn ramfs_save(name: &str, data: &[u8]) {
     }
 }
 
+pub fn ramfs_mkdir_p(path: &str) {
+    let mut dirs = UNIX_DIRS.lock();
+    let mut cur = String::new();
+    for seg in path.split('/').filter(|s| !s.is_empty()) {
+        cur.push('/');
+        cur.push_str(seg);
+        if !dirs.iter().any(|d| d == &cur) && dirs.len() < 128 {
+            dirs.push(cur.clone());
+        }
+    }
+}
+
+pub fn ramfs_install_file(name: &str, data: &[u8]) {
+    if let Some((parent, _)) = name.rsplit_once('/') {
+        if !parent.is_empty() {
+            ramfs_mkdir_p(parent);
+        }
+    }
+    let mut fs = RAMFS.lock();
+    if let Some(e) = fs.iter_mut().find(|(n, _)| n == name) {
+        e.1 = data.to_vec();
+    } else if fs.len() < 256 {
+        fs.push((String::from(name), data.to_vec()));
+    }
+}
+
+pub fn ramfs_read_file(name: &str) -> Option<Vec<u8>> {
+    RAMFS.lock().iter().find(|(n, _)| n == name).map(|(_, d)| d.clone())
+}
+
 // Keep startup animations short on the software compositor.
 pub fn init_firefox_profile() {
     let prefs_path = "/home/yasmin/firefox/prefs.js";
@@ -100,6 +130,11 @@ pub fn init_firefox_profile() {
     if files.iter().any(|(name, _)| name == path) { return; }
     let prefs = br#"user_pref("ui.prefersReducedMotion", 1);
 user_pref("browser.shell.checkDefaultBrowser", false);
+user_pref("browser.startup.page", 0);
+user_pref("browser.newtabpage.enabled", false);
+user_pref("browser.newtab.preload", false);
+user_pref("dom.ipc.processPrelaunch.enabled", false);
+user_pref("layout.frame_rate", 30);
 user_pref("browser.startup.homepage_override.mstone", "ignore");
 user_pref("trailhead.firstrun.didSeeAboutWelcome", true);
 user_pref("datareporting.policy.dataSubmissionPolicyBypassNotification", true);
@@ -111,6 +146,9 @@ user_pref("dom.ipc.processCount", 1);
 user_pref("browser.tabs.remote.autostart", false);
 user_pref("security.sandbox.content.level", 0);
 user_pref("media.hardware-video-decoding.enabled", false);
+user_pref("accessibility.force_disabled", 1);
+user_pref("network.dns.disableIPv6", true);
+user_pref("browser.tabs.remote.autostart.2", false);
 "#;
     files.push((String::from(path), prefs.to_vec()));
 }

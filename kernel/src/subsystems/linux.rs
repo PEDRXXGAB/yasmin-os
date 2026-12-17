@@ -25,6 +25,15 @@ static NEXT_PID: AtomicU64 = AtomicU64::new(1000);
 static FUTEX_WAITERS: Mutex<Vec<(u64, u64, u64)>> = Mutex::new(Vec::new());
 static RAM_SYMLINKS: Mutex<Vec<(String, String)>> = Mutex::new(Vec::new());
 
+pub fn register_ram_symlink(linkpath: &str, target: &str) {
+    let mut syms = RAM_SYMLINKS.lock();
+    if let Some((_, v)) = syms.iter_mut().find(|(k, _)| k == linkpath) {
+        *v = String::from(target);
+    } else if syms.len() < 128 {
+        syms.push((String::from(linkpath), String::from(target)));
+    }
+}
+
 fn symlink_key(cwd: &str, path: &str) -> String {
     if path.starts_with('/') {
         String::from(path)
@@ -149,6 +158,15 @@ fn write_linux_stat(user_ptr: u64, st: &VfsStat) -> i64 {
     if uaccess::write_bytes(user_ptr, &buf) { 0 } else { EFAULT }
 }
 
+fn clock_ms(realtime: bool) -> u64 {
+    let ticks = idt::ticks();
+    if realtime {
+        crate::drivers::rtc::unix_seconds(ticks) * 1000 + (ticks % 100) * 10
+    } else {
+        ticks * 10
+    }
+}
+
 pub fn spawn_firefox(from_shell:bool)->Result<u64,&'static str>{
     if sched::has_running_name("firefox") {
         return Err("Mozilla Firefox ja esta abrindo/em execucao!");
@@ -156,12 +174,20 @@ pub fn spawn_firefox(from_shell:bool)->Result<u64,&'static str>{
     let exe="/opt/firefox/firefox-bin";
     let elf=crate::fs::ext2::read_file(exe,16*1024*1024).ok_or("Firefox ESR ausente no disco EXT2")?;
     vfs::init_firefox_profile();
-    spawn_elf_with_env("firefox",&elf,&[exe,"--no-remote","--profile","/home/yasmin/firefox","about:blank"],"/opt/firefox",None,from_shell)
+    spawn_elf_with_env("firefox",&elf,&[exe,"--no-remote","--width","1000","--height","620","--profile","/home/yasmin/firefox","about:blank"],"/opt/firefox",None,from_shell)
 }
 
 pub fn spawn_elf(name: &str, elf: &[u8], launched_from_shell: bool) -> Result<u64, &'static str> {
     let args = [name];
     spawn_elf_with_env(name, elf, &args, "/", None, launched_from_shell)
+}
+
+pub fn spawn_linux_path(path: &str, from_shell: bool) -> Result<u64, &'static str> {
+    let bytes = vfs::ramfs_read_file(path)
+        .or_else(|| crate::fs::ext2::read_file(path, 16 * 1024 * 1024))
+        .ok_or("Binario Linux nao encontrado em /usr ou /rootfs")?;
+    let name = path.rsplit('/').next().unwrap_or(path);
+    spawn_elf_with_env(name, &bytes, &[path], "/", None, from_shell)
 }
 
 /// Cria um processo Linux ELF64 em Ring 3 com CR3 isolado, `argc`/`argv` reais na pilha,
@@ -369,11 +395,18 @@ fn load_elf_image(name: &str, elf: &[u8], args: &[&str], env: Option<&[&str]>) -
             "WAYLAND_DISPLAY=wayland-0",
             "XDG_RUNTIME_DIR=/run/user/0",
             "GDK_BACKEND=wayland",
+            "GTK_A11Y=none",
+            "DBUS_SESSION_BUS_ADDRESS=unix:path=/nonexistent",
             "MOZ_ENABLE_WAYLAND=1",
             "MOZ_DISABLE_WAYLAND_PROXY=1",
+            "MOZ_DISABLE_CONTENT_SANDBOX=1",
+            "MOZ_DISABLE_GMP_SANDBOX=1",
+            "MOZ_DISABLE_RDD_SANDBOX=1",
+            "MOZ_DISABLE_SOCKET_PROCESS_SANDBOX=1",
+            "MOZ_FORCE_DISABLE_E10S=1",
             "NO_AT_BRIDGE=1",
             if name=="firefox" {"HOME=/home/yasmin"}else{"HOME=/rootfs"},
-            "LD_LIBRARY_PATH=/opt/firefox:/lib/x86_64-linux-gnu:/usr/lib/x86_64-linux-gnu",
+            "LD_LIBRARY_PATH=/opt/firefox:/lib/x86_64-linux-gnu:/usr/lib/x86_64-linux-gnu:/usr/lib:/usr/local/lib",
         ];
         let mut env_ptrs: Vec<u64> = Vec::new();
         for &env_s in env.unwrap_or(&default_env) {
@@ -1145,7 +1178,7 @@ pub fn handle_syscall(regs: &mut SyscallRegs) -> i64 {
         96 => {
             if regs.rdi != 0 {
                 let ticks = idt::ticks();
-                let secs = (ticks / 100) as u64;
+                let secs = crate::drivers::rtc::unix_seconds(ticks);
                 let usecs = ((ticks % 100) * 10_000) as u64;
                 let mut tv = [0u8; 16];
                 tv[0..8].copy_from_slice(&secs.to_le_bytes());
@@ -1231,7 +1264,7 @@ pub fn handle_syscall(regs: &mut SyscallRegs) -> i64 {
 
         // SYS_time(tloc)
         201 => {
-            let secs = (idt::ticks() / 100) as i64;
+            let secs = crate::drivers::rtc::unix_seconds(idt::ticks()) as i64;
             if regs.rdi != 0 {
                 let _ = uaccess::write_bytes(regs.rdi, &secs.to_le_bytes());
             }
@@ -1340,7 +1373,7 @@ pub fn handle_syscall(regs: &mut SyscallRegs) -> i64 {
                 let req_ms = sec.saturating_mul(1000).saturating_add(nsec / 1_000_000);
                 if (flags & 1) != 0 {
                     // TIMER_ABSTIME: calcula delta em relacao ao uptime atual
-                    let now_ms = idt::ticks().saturating_mul(10);
+                    let now_ms = clock_ms(regs.rdi == 0);
                     ms = req_ms.saturating_sub(now_ms).clamp(1, 500);
                 } else {
                     ms = req_ms.clamp(1, 5000);
@@ -1421,7 +1454,24 @@ pub fn handle_syscall(regs: &mut SyscallRegs) -> i64 {
                                 let p = pipe.lock();
                                 p.readers == 0 || (ev_mask & 4 != 0 && p.buf.len() < vfs::PIPE_CAPACITY)
                             }
-                            vfs::OpenFileKind::EventFd { counter } => *counter.lock() > 0,
+                            vfs::OpenFileKind::EventFd { counter } => {
+                                if *counter.lock() == 0 { reported &= !1; }
+                                reported != 0
+                            }
+                            vfs::OpenFileKind::PosixTcpSocket { sock_id } => {
+                                if let Some(sid) = *sock_id {
+                                    if reported & 1 != 0 && !net::socket::poll_readable(sid) {
+                                        reported &= !1;
+                                    }
+                                } else {
+                                    reported = 16;
+                                }
+                                reported != 0
+                            }
+                            vfs::OpenFileKind::PosixUdpSocket { rx_buf, .. } => {
+                                if rx_buf.is_empty() { reported &= !1; }
+                                reported != 0
+                            }
                             _ => true,
                         }
                     } else {
@@ -2124,8 +2174,9 @@ pub fn handle_syscall(regs: &mut SyscallRegs) -> i64 {
                     let mut woken = 0i64;
                     let max_wake = val.max(1) as i64;
                     let mut q = FUTEX_WAITERS.lock();
-                    q.retain(|&(c, a, _)| {
+                    q.retain(|&(c, a, waiter)| {
                         if woken < max_wake && c == cr3 && a == uaddr {
+                            sched::wake_pid(waiter);
                             woken += 1;
                             false
                         } else {
@@ -2163,7 +2214,10 @@ pub fn handle_syscall(regs: &mut SyscallRegs) -> i64 {
         // SYS_clock_gettime(clk_id, struct timespec *tp)
         228 => {
             let ticks = idt::ticks();
-            let secs = (ticks / 100) as i64;
+            let secs = match regs.rdi {
+                0 | 5 => crate::drivers::rtc::unix_seconds(ticks),
+                _ => ticks / 100,
+            } as i64;
             let nsecs = ((ticks % 100) * 10_000_000) as i64;
             let mut out = [0u8; 16];
             out[0..8].copy_from_slice(&secs.to_le_bytes());

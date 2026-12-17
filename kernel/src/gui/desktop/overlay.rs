@@ -470,11 +470,7 @@ impl Desktop {
             ContextAction::OpenPersonalize => {
                 self.open_or_focus(WindowId::Personalize, sh);
             }
-            ContextAction::OpenBrowser => {
-                if let Some(act) = self.try_launch_system_app("BROWSER.ELF") {
-                    return act;
-                }
-            }
+            ContextAction::OpenBrowser => return self.launch_internet(sh),
             ContextAction::OpenCalcWin => {
                 if let Some(act) = self.try_launch_system_app("CALCWIN.EXE") {
                     return act;

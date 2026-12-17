@@ -156,6 +156,26 @@ impl Desktop {
                 self.open_photo_viewer(path, &bytes, sh)
             }
             "WAV" => self.play_audio_file(&entry.name, &bytes, sh),
+            "DEB" => {
+                match crate::fs::deb::install_deb(&bytes) {
+                    Ok(rep) => {
+                        let msg = crate::fs::deb::format_report(&rep);
+                        if let Some(first_bin) = rep.executables.first() {
+                            let _ = crate::subsystems::linux::spawn_linux_path(first_bin, false);
+                        }
+                        self.dialog = Some(super::WinMessageBox {
+                            title: format!("Instalador .deb - {}", rep.package),
+                            text: msg,
+                            flags: 0,
+                        });
+                        self.redraw_all(sh);
+                    }
+                    Err(e) => {
+                        self.show_toast("Instalador .deb", e);
+                        self.redraw_all(sh);
+                    }
+                }
+            }
             "ELF" | "EXE" => {
                 return ClickAction::RunApp {
                     name: entry.name.clone(),

@@ -51,9 +51,9 @@ impl Desktop {
         for slot in 0..MAX_APP_WINDOWS {
             if opened_slots[slot] {
                 let (cw, ch) = dims[slot];
-                let win_w = cw + 18;
-                let win_h = ch + 39;
                 let work_w = self.width.saturating_sub(self.sidebar_w);
+                let win_w = (cw + 18).min(work_w.saturating_sub(20));
+                let win_h = (ch + 40).min(self.bar_y.saturating_sub(20));
                 // Posicionamento inteligente lado-a-lado estilo Windows Vista Aero!
                 let (base_x, base_y) = match slot {
                     0 => (work_w.saturating_sub(win_w + 14), 16),
@@ -71,6 +71,9 @@ impl Desktop {
                 self.win_workspace[idx]=self.active_workspace;
                 self.rects[idx] = WindowRect { x: wx, y: wy, w: win_w, h: win_h };
                 self.saved_rects[idx] = self.rects[idx];
+                if win_w < cw + 18 || win_h < ch + 40 {
+                    self.sync_app_size(slot);
+                }
                 self.minimized[idx] = false;
                 self.maximized[idx] = false;
                 self.z_order.retain(|&w| w != wid);
@@ -170,7 +173,9 @@ impl Desktop {
         let cx0 = r.x + 9;
         let cy0 = r.y + 31;
         let (cw, ch) = app_host::with_slot_mut(slot, |s| (s.width, s.height))?;
-        if mx >= cx0 && mx < cx0 + cw && my >= cy0 && my < cy0 + ch {
+        let visible_w = cw.min(r.w.saturating_sub(18));
+        let visible_h = ch.min(r.h.saturating_sub(40));
+        if mx >= cx0 && mx < cx0 + visible_w && my >= cy0 && my < cy0 + visible_h {
             Some(((mx - cx0) as u16, (my - cy0) as u16))
         } else {
             None

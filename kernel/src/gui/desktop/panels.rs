@@ -430,20 +430,12 @@ impl Desktop {
     }
 
     pub(super) fn launch_internet(&mut self, sh: &Shell) -> ClickAction {
-        if crate::fs::ext2::is_mounted() && crate::fs::ext2::stat_path("/opt/firefox/firefox-bin").is_some() {
-            match crate::subsystems::linux::spawn_firefox(false) {
-                Ok(_) => {
-                    let free_mb = crate::memory::pmm::current_stats()
-                        .map_or(0, |m| m.free_bytes / (1024 * 1024));
-                    let msg = alloc::format!("Carregando Firefox ESR (RAM livre: {} MB)...", free_mb);
-                    self.show_toast("Mozilla Firefox", &msg);
-                }
-                Err(e) => self.show_toast("Mozilla Firefox", e),
-            }
-            self.redraw_all(sh);
-            return ClickAction::None;
+        match crate::subsystems::linux::spawn_firefox(false) {
+            Ok(_) => self.show_toast("Mozilla Firefox", "Carregando Firefox ESR…"),
+            Err(e) => self.show_toast("Mozilla Firefox", e),
         }
-        self.try_launch_system_app("BROWSER.ELF").unwrap_or(ClickAction::None)
+        self.redraw_all(sh);
+        ClickAction::None
     }
 
     pub(super) fn launch_search_target(&mut self, target: &str, sh: &Shell) -> ClickAction {
@@ -465,15 +457,7 @@ impl Desktop {
             return ClickAction::None;
         }
         match target {
-            "@INTERNET" => self.launch_internet(sh),
-            "@FIREFOX" => {
-                match crate::subsystems::linux::spawn_firefox(false){
-                    Ok(_)=>self.show_toast("Firefox ESR","Iniciando pelo Wayland…"),
-                    Err(e)=>self.show_toast("Firefox ESR",e),
-                }
-                self.redraw_all(sh);
-                ClickAction::None
-            }
+            "@INTERNET" | "@FIREFOX" => self.launch_internet(sh),
             "@ASSISTANT" => { self.open_or_focus(WindowId::Assistant, sh); ClickAction::None }
             "@FIREWALL" => { self.open_or_focus(WindowId::Firewall, sh); ClickAction::None }
             "@CODE" => { self.open_or_focus(WindowId::CodeEditor, sh); ClickAction::None }

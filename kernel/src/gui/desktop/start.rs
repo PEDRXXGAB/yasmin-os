@@ -331,11 +331,7 @@ impl Desktop {
             }
         }
         let icon = match i {
-            0 => if crate::fs::ext2::stat_path("/opt/firefox/firefox-bin").is_some() {
-                &self.theme.firefox
-            } else {
-                &self.theme.browser
-            },
+            0 => &self.theme.firefox,
             1 | 7 => &self.theme.notepad,
             2 => &self.theme.computer,
             3 => &self.theme.winapp,
@@ -399,11 +395,7 @@ impl Desktop {
                         r.x + 41,
                         ty,
                         if i == 0 {
-                            if crate::fs::ext2::stat_path("/opt/firefox/firefox-bin").is_some() {
-                                "Mozilla Firefox"
-                            } else {
-                                "Yasmin Explorer"
-                            }
+                            "Mozilla Firefox"
                         } else {
                             "Yasmin Mail"
                         },

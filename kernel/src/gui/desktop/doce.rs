@@ -67,7 +67,7 @@ impl Desktop {
             "slides" => { self.open_or_focus(WindowId::SlidesApp, sh); ClickAction::None }
             "news" => { self.refresh_news_rss(); self.open_or_focus(WindowId::NewsApp, sh); ClickAction::None }
             "users" => { self.open_or_focus(WindowId::UsersApp, sh); ClickAction::None }
-            "browser" | "chrome" => self.try_launch_system_app("BROWSER.ELF").unwrap_or(ClickAction::None),
+            "browser" | "chrome" => self.launch_internet(sh),
             "chess" | "xadrez" => self.try_launch_system_app("CHESS.ELF").unwrap_or(ClickAction::None),
             "radio" => self.try_launch_system_app("RADIO.ELF").unwrap_or(ClickAction::None),
             "draw" => self.try_launch_system_app("DRAW.ELF").unwrap_or(ClickAction::None),

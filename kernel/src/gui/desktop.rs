@@ -1724,7 +1724,7 @@ impl Desktop {
 
     pub fn sync_app_size(&self, slot: usize) {
         let r = self.rects[WindowId::App(slot).index()];
-        if let Some(pid) = app_host::resize_canvas(slot, r.w.saturating_sub(18), r.h.saturating_sub(39)) {
+        if let Some(pid) = app_host::resize_canvas(slot, r.w.saturating_sub(18), r.h.saturating_sub(40)) {
             crate::sched::wake_pid(pid);
         }
     }
@@ -1978,8 +1978,7 @@ impl Desktop {
             if mx >= 50 && mx <= 74 { self.explorer.refresh(); self.open_or_focus(WindowId::Explorer, sh); return ClickAction::None; }
             if mx >= 75 && mx <= 97 { self.open_or_focus(WindowId::Console, sh); return ClickAction::None; }
             if mx >= 98 && mx <= 120 {
-                if let Some(act) = self.try_launch_system_app("BROWSER.ELF") { return act; }
-                return ClickAction::None;
+                return self.launch_internet(sh);
             }
             if mx >= 121 && mx <= 144 { self.step_flip3d(sh); return ClickAction::None; }
             // Seletor de Areas de Trabalho Virtuais [1][2][3][4] (antes da bandeja)

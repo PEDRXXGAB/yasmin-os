@@ -1062,6 +1062,30 @@ impl Shell {
                 let result = (|| -> Result<(), &'static str> {
                     let mask = packages::installed()?;
                     let describe = |i: usize| if mask & (1 << i) != 0 { "instalado" } else { "disponivel" };
+                    if operation == "deb" {
+                        if id.is_empty() { return Err("Use: ypkg deb <arquivo.deb>"); }
+                        let bytes = if let Ok((dir, fname)) = fat32::file_location(id) {
+                            let ent = fat32::find_entry(dir, fname).ok_or("Arquivo .deb nao encontrado em C:\\")?;
+                            fat32::read_complete(&ent, 16 * 1024 * 1024)?
+                        } else if let Some(b) = crate::fs::vfs::ramfs_read_file(id) {
+                            b
+                        } else if let Some(b) = crate::fs::ext2::read_file(id, 16 * 1024 * 1024) {
+                            b
+                        } else {
+                            return Err("Arquivo .deb nao encontrado (tente C:\\NOME.DEB ou /rootfs/...)");
+                        };
+                        let rep = crate::fs::deb::install_deb(&bytes)?;
+                        for line in crate::fs::deb::format_report(&rep).lines() {
+                            self.push_line(line);
+                        }
+                        return Ok(());
+                    }
+                    if operation == "run" {
+                        if id.is_empty() { return Err("Use: ypkg run </usr/bin/app>"); }
+                        let pid = crate::subsystems::linux::spawn_linux_path(id, true)?;
+                        self.push_line(&format!("[ypkg] Executando '{}' (PID={})...", id, pid));
+                        return Ok(());
+                    }
                     if operation.is_empty() || operation == "list" {
                         for (i, (id, _, desc)) in CATALOG.iter().enumerate() {
                             self.push_line(&format!("{} [{}] {}", id, describe(i), desc));
