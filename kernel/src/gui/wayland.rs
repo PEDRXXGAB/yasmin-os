@@ -166,6 +166,13 @@ static WAYLAND: Mutex<WaylandCompositor> = Mutex::new(WaylandCompositor {
     clients: Vec::new(),
 });
 
+static ACTIVE_CURSOR: Mutex<Option<(usize, usize, Vec<u32>)>> = Mutex::new(None);
+
+#[allow(dead_code)]
+pub fn active_cursor() -> Option<(usize, usize, Vec<u32>)> {
+    ACTIVE_CURSOR.lock().clone()
+}
+
 pub fn is_wayland_socket_path(path: &str) -> bool {
     let p = path.trim_end_matches('\0');
     p.ends_with("wayland-0") || p == "/run/user/0/wayland-0" || p == "/tmp/wayland-0"
@@ -488,6 +495,35 @@ pub fn client_write(client_id: usize, data: &[u8], passed_fds: &mut VecDeque<Fil
                             cli.set_obj(obj_id,WlObj::Surface{win_slot:slot,attached_buf:None,title});
                             if let (Some(ws),Some(WlObj::ShmPool{memfd:Some(handle),..}))=(slot,cli.get_obj(pool_id)){
                                 commits.push((ws,offset,width,height,stride,handle,eff_child,damage));
+                            } else if cli.cursor == Some(obj_id) && width > 0 && width <= 48 && height > 0 && height <= 48 && stride >= width * 4 {
+                                if let Some(WlObj::ShmPool { memfd: Some(handle), .. }) = cli.get_obj(pool_id) {
+                                    let need = stride.saturating_mul(height);
+                                    let total = offset.saturating_add(need);
+                                    let g = handle.lock();
+                                    let raw = if let OpenFileKind::MemFd { ref data, mapped_vaddr, mapped_cr3, size, .. } = g.kind {
+                                        if mapped_cr3 == crate::memory::vmm::current_cr3() && mapped_vaddr != 0 && total <= size {
+                                            uaccess::read_bytes(mapped_vaddr + offset as u64, need)
+                                        } else if total <= data.len() {
+                                            Some(data[offset..total].to_vec())
+                                        } else {
+                                            None
+                                        }
+                                    } else {
+                                        None
+                                    };
+                                    if let Some(bytes) = raw {
+                                        let mut px = alloc::vec![0u32; width * height];
+                                        for y in 0..height {
+                                            let row = y * stride;
+                                            if row + width * 4 > bytes.len() { break; }
+                                            for x in 0..width {
+                                                let o = row + x * 4;
+                                                px[y * width + x] = u32::from_le_bytes([bytes[o], bytes[o + 1], bytes[o + 2], bytes[o + 3]]);
+                                            }
+                                        }
+                                        *ACTIVE_CURSOR.lock() = Some((width, height, px));
+                                    }
+                                }
                             }
                         }
                         cli.push_event(buf_id,0,&[]);

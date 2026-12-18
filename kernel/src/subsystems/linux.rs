@@ -66,7 +66,38 @@ struct DemandExt2Map {
     file_bytes: usize,
 }
 static DEMAND_EXT2_MAPS: Mutex<Vec<DemandExt2Map>> = Mutex::new(Vec::new());
-static SIG_HANDLERS: Mutex<Vec<(u64, [u64; 32])>> = Mutex::new(Vec::new());
+// (cr3, [(sa_handler, sa_flags, sa_restorer); 32])
+static SIG_HANDLERS: Mutex<Vec<(u64, [(u64, u64, u64); 32])>> = Mutex::new(Vec::new());
+
+/// Monta um frame minimalista `ucontext_t` + `siginfo_t` em Ring 3 para entrega de `SIGSEGV`/`SIGFPE` (base HotSpot JVM).
+#[allow(dead_code)]
+pub fn build_sig_ucontext_frame(sig: usize, fault_addr: u64, rip: u64, rsp: u64) -> Option<(u64, u64)> {
+    if sig == 0 || sig >= 32 { return None; }
+    let cr3 = vmm::current_cr3();
+    let (handler, _flags, restorer) = SIG_HANDLERS
+        .lock()
+        .iter()
+        .find(|(c, _)| *c == cr3)
+        .map(|(_, arr)| arr[sig])?;
+    if handler == 0 || handler == 1 || restorer == 0 {
+        return None;
+    }
+    let frame_size = 512u64;
+    let new_rsp = (rsp.saturating_sub(frame_size)) & !0xF;
+    if new_rsp < 0x1000 || !vmm::user_range_ok(new_rsp, frame_size as usize, true) {
+        return None;
+    }
+    let mut frame = [0u8; 512];
+    frame[0..8].copy_from_slice(&restorer.to_le_bytes());     // endereco de retorno -> rt_sigreturn
+    frame[8..12].copy_from_slice(&(sig as i32).to_le_bytes()); // siginfo.si_signo
+    frame[24..32].copy_from_slice(&fault_addr.to_le_bytes());  // siginfo.si_addr
+    frame[208..216].copy_from_slice(&rsp.to_le_bytes());       // ucontext.uc_mcontext.gregs[RSP]
+    frame[216..224].copy_from_slice(&rip.to_le_bytes());       // ucontext.uc_mcontext.gregs[RIP]
+    if !uaccess::write_bytes(new_rsp, &frame) {
+        return None;
+    }
+    Some((handler, new_rsp))
+}
 
 pub fn demand_maps_for_cr3(cr3: u64) -> Vec<(u64, u64)> {
     DEMAND_EXT2_MAPS
@@ -1360,17 +1391,19 @@ pub fn handle_syscall(regs: &mut SyscallRegs) -> i64 {
             let cr3 = vmm::current_cr3();
             let mut table = SIG_HANDLERS.lock();
             if !table.iter().any(|(c, _)| *c == cr3) && table.len() < 64 {
-                table.push((cr3, [0u64; 32]));
+                table.push((cr3, [(0u64, 0u64, 0u64); 32]));
             }
             if let Some((_, arr)) = table.iter_mut().find(|(c, _)| *c == cr3) {
                 if regs.rdx != 0 {
                     let mut old = [0u8; 32];
-                    old[0..8].copy_from_slice(&arr[sig].to_le_bytes());
+                    old[0..8].copy_from_slice(&arr[sig].0.to_le_bytes());
+                    old[8..16].copy_from_slice(&arr[sig].1.to_le_bytes());
+                    old[16..24].copy_from_slice(&arr[sig].2.to_le_bytes());
                     let _ = uaccess::write_bytes(regs.rdx, &old);
                 }
                 if regs.rsi != 0 {
-                    if let Some(hbytes) = uaccess::read_bytes(regs.rsi, 8) {
-                        arr[sig] = rd_u64(&hbytes, 0);
+                    if let Some(ab) = uaccess::read_bytes(regs.rsi, 24) {
+                        arr[sig] = (rd_u64(&ab, 0), rd_u64(&ab, 8), rd_u64(&ab, 16));
                     }
                 }
             }

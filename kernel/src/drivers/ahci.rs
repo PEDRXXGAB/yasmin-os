@@ -262,12 +262,79 @@ pub fn init() -> Option<usize> {
     None
 }
 
+const CACHE_SLOTS: usize = 128; // 64 KB direct-mapped sector read-ahead cache
+
+struct SectorCache {
+    tags: [u64; CACHE_SLOTS],
+    data: alloc::vec::Vec<[u8; 512]>,
+}
+
+static SECTOR_CACHE: Mutex<Option<SectorCache>> = Mutex::new(None);
+
+fn ensure_cache(guard: &mut Option<SectorCache>) -> &mut SectorCache {
+    if guard.is_none() {
+        *guard = Some(SectorCache {
+            tags: [u64::MAX; CACHE_SLOTS],
+            data: alloc::vec![[0u8; 512]; CACHE_SLOTS],
+        });
+    }
+    guard.as_mut().unwrap()
+}
+
 pub fn read_sectors(lba: u64, count: u16, out: &mut [u8]) -> Result<(), &'static str> {
-    AHCI_DRIVE.lock().as_ref().ok_or("SEM DISCO SATA AHCI")?.read_sectors(lba, count, out)
+    let total_bytes = (count as usize) * 512;
+    if count == 0 || out.len() < total_bytes {
+        return AHCI_DRIVE.lock().as_ref().ok_or("SEM DISCO SATA AHCI")?.read_sectors(lba, count, out);
+    }
+    if count <= 16 {
+        let mut cache_g = SECTOR_CACHE.lock();
+        let cache = ensure_cache(&mut cache_g);
+        let mut all_hit = true;
+        for i in 0..(count as usize) {
+            let cur = lba + i as u64;
+            let slot = (cur as usize) & (CACHE_SLOTS - 1);
+            if cache.tags[slot] != cur {
+                all_hit = false;
+                break;
+            }
+        }
+        if all_hit {
+            for i in 0..(count as usize) {
+                let slot = ((lba + i as u64) as usize) & (CACHE_SLOTS - 1);
+                out[i * 512..(i + 1) * 512].copy_from_slice(&cache.data[slot]);
+            }
+            return Ok(());
+        }
+    }
+    let res = AHCI_DRIVE.lock().as_ref().ok_or("SEM DISCO SATA AHCI")?.read_sectors(lba, count, out);
+    if res.is_ok() {
+        let mut cache_g = SECTOR_CACHE.lock();
+        let cache = ensure_cache(&mut cache_g);
+        let fill = (count as usize).min(CACHE_SLOTS);
+        for i in 0..fill {
+            let cur = lba + i as u64;
+            let slot = (cur as usize) & (CACHE_SLOTS - 1);
+            cache.tags[slot] = cur;
+            cache.data[slot].copy_from_slice(&out[i * 512..(i + 1) * 512]);
+        }
+    }
+    res
 }
 
 pub fn write_sectors(lba: u64, count: u16, data: &[u8]) -> Result<(), &'static str> {
-    AHCI_DRIVE.lock().as_ref().ok_or("SEM DISCO SATA AHCI")?.write_sectors(lba, count, data)
+    let res = AHCI_DRIVE.lock().as_ref().ok_or("SEM DISCO SATA AHCI")?.write_sectors(lba, count, data);
+    if res.is_ok() {
+        if let Some(ref mut cache) = *SECTOR_CACHE.lock() {
+            for i in 0..(count as usize) {
+                let cur = lba + i as u64;
+                let slot = (cur as usize) & (CACHE_SLOTS - 1);
+                if cache.tags[slot] == cur {
+                    cache.tags[slot] = u64::MAX;
+                }
+            }
+        }
+    }
+    res
 }
 
 pub fn active_port() -> Option<usize> {
