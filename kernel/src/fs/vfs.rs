@@ -177,6 +177,14 @@ user_pref("network.dns.disableIPv6", true);
 user_pref("browser.tabs.remote.autostart.2", false);
 user_pref("media.rdd-process.enabled", false);
 user_pref("network.process.enabled", false);
+user_pref("browser.tabs.inTitlebar", 0);
+user_pref("browser.tabs.drawInTitlebar", false);
+user_pref("widget.gtk.rounded-bottom-corners.enabled", false);
+user_pref("nglayout.initialpaint.delay", 0);
+user_pref("browser.cache.disk.enable", false);
+user_pref("browser.sessionstore.enabled", false);
+user_pref("widget.wayland.vsync.enabled", false);
+user_pref("gfx.webrender.compositor", false);
 "#;
     files.push((String::from(path), prefs.to_vec()));
 }

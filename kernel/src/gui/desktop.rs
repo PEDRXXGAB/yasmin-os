@@ -67,7 +67,7 @@ const CURSOR_SHAPE: [&[u8; CURSOR_W]; CURSOR_H] = [
 
 const SIN15: [i32; 16] = [0, 10, 21, 31, 41, 50, 59, 67, 74, 81, 87, 91, 95, 98, 99, 100];
 
-pub(super) const DESKTOP_ICONS: [&str; 7] = [
+pub(super) const DESKTOP_ICONS: [&str; 8] = [
     "Computador",
     "Boas-Vindas",
     "Yasmin Explorer",
@@ -75,6 +75,7 @@ pub(super) const DESKTOP_ICONS: [&str; 7] = [
     "Console",
     "Lixeira",
     "Mozilla Firefox",
+    "LibreOffice",
 ];
 
 const NOTEPAD_TABS: [(&str, usize, usize); 5] = [
@@ -533,7 +534,7 @@ pub struct Desktop {
     pub toast: Option<(String, String, u64)>,
     pub screensaver_active: bool,
     pub last_activity_sec: u64,
-    pub icon_positions: [(usize, usize); 7],
+    pub icon_positions: [(usize, usize); DESKTOP_ICONS.len()],
     pub agenda_note: String,
     snipping: bool,
     snip_anchor: Option<(usize,usize)>,
@@ -2412,6 +2413,7 @@ impl Desktop {
                         self.open_or_focus(WindowId::Explorer, sh);
                     }
                     6 => return self.launch_internet(sh),
+                    7 => return self.launch_search_target("@LIBREOFFICE", sh),
                     _ => {}
                 }
                 return ClickAction::None;

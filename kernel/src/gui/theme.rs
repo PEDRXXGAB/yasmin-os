@@ -17,6 +17,7 @@ static ICON_CONSOLE_QOI: &[u8] = include_bytes!("../../assets/theme/icon_console
 static ICON_CONSOLE_MINI_QOI: &[u8] = include_bytes!("../../assets/theme/icon_console_mini.qoi");
 static ICON_BROWSER_QOI: &[u8] = include_bytes!("../../assets/theme/icon_browser.qoi");
 static ICON_BROWSER_MINI_QOI: &[u8] = include_bytes!("../../assets/theme/icon_browser_mini.qoi");
+static ICON_WRITER_QOI: &[u8] = include_bytes!("../../assets/theme/icon_writer.qoi");
 static ICON_FIREFOX_QOI: &[u8] = include_bytes!("../../assets/theme/icon_firefox.qoi");
 static ICON_CONTROL_QOI: &[u8] = include_bytes!("../../assets/theme/icon_control.qoi");
 static ICON_CONTROL_MINI_QOI: &[u8] = include_bytes!("../../assets/theme/icon_control_mini.qoi");
@@ -54,6 +55,7 @@ pub struct ThemeAssets {
     pub browser: RgbaImage,
     pub browser_mini: RgbaImage,
     pub firefox: RgbaImage,
+    pub writer: RgbaImage,
     pub control: RgbaImage,
     pub control_mini: RgbaImage,
     pub winapp: RgbaImage,
@@ -93,6 +95,7 @@ impl ThemeAssets {
             browser: qoi::decode_rgba(ICON_BROWSER_QOI)?,
             browser_mini: qoi::decode_rgba(ICON_BROWSER_MINI_QOI)?,
             firefox: qoi::decode_rgba(ICON_FIREFOX_QOI)?,
+            writer: qoi::decode_rgba(ICON_WRITER_QOI)?,
             control: qoi::decode_rgba(ICON_CONTROL_QOI)?,
             control_mini: qoi::decode_rgba(ICON_CONTROL_MINI_QOI)?,
             winapp: qoi::decode_rgba(ICON_WINAPP_QOI)?,

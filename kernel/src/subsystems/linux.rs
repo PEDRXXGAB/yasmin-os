@@ -264,7 +264,8 @@ pub fn spawn_libreoffice(from_shell: bool) -> Result<u64, &'static str> {
             return spawn_elf_with_env(
                 "soffice.bin",
                 &elf,
-                &[exe, "--writer", "--norestore", "--nologo"],
+                &[exe, "--writer", "--norestore", "--nologo", "--nofirststartwizard",
+                  "-env:UserInstallation=file:///home/yasmin/office"],
                 "/usr/lib/libreoffice/program",
                 None,
                 from_shell,
@@ -493,7 +494,15 @@ fn load_elf_image(name: &str, elf: &[u8], args: &[&str], env: Option<&[&str]>) -
             "LD_LIBRARY_PATH=/opt/firefox:/lib/x86_64-linux-gnu:/usr/lib/x86_64-linux-gnu:/usr/lib:/usr/local/lib",
         ];
         let mut env_ptrs: Vec<u64> = Vec::new();
-        for &env_s in env.unwrap_or(&default_env) {
+        let office_env = [
+            crate::locale(), "HOME=/home/yasmin", "USER=yasmin", "TMPDIR=/tmp",
+            "SAL_USE_VCLPLUGIN=gtk3", "GDK_BACKEND=wayland", "WAYLAND_DISPLAY=wayland-0",
+            "XDG_RUNTIME_DIR=/run/user/0", "XDG_SESSION_TYPE=wayland", "GSETTINGS_BACKEND=memory",
+            "NO_AT_BRIDGE=1", "DBUS_SESSION_BUS_ADDRESS=unix:path=/nonexistent",
+            "LD_LIBRARY_PATH=/usr/lib/libreoffice/program:/lib/x86_64-linux-gnu:/usr/lib/x86_64-linux-gnu:/usr/lib",
+        ];
+        let defaults: &[&str] = if name == "soffice.bin" { &office_env } else { &default_env };
+        for &env_s in env.unwrap_or(defaults) {
             let b = env_s.as_bytes();
             str_cursor -= (b.len() as u64) + 1;
             core::ptr::copy_nonoverlapping(b.as_ptr(), str_cursor as *mut u8, b.len());

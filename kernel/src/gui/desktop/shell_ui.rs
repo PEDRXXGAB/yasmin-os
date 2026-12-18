@@ -38,7 +38,8 @@ impl Desktop {
             }
             let icon=match i {
                 0=>&self.theme.computer,1=>&self.theme.logo_orb,2=>&self.theme.browser,
-                3=>&self.theme.winapp,4=>&self.theme.console,5=>&self.theme.recycle,_=>&self.theme.firefox,
+                3=>&self.theme.winapp,4=>&self.theme.console,5=>&self.theme.recycle,6=>&self.theme.firefox,
+                _=>&self.theme.writer,
             };
             qoi::blit_fit(self.back_buf,self.width,self.height,icon,r.x+(r.w-size)/2,r.y+4,size,size);
             let tw = self.font.measure_width(label, 11);
@@ -68,22 +69,43 @@ impl Desktop {
         if width == 0 { return; }
         let y = self.bar_y;
         let h = self.bar_h;
-        self.restore_wallpaper_rect(x,y,width,h);
-        self.blur_rect(x,y,width,h,self.aero.blur.min(10));
+        self.restore_wallpaper_rect(x, y, width, h);
+        self.blur_rect(x, y, width, h, self.aero.blur.min(10));
         let glass = self.glass_tint_colors().0;
-        let split = h * 44 / 100;
-        for row in 1..h-1 {
-            let (color,alpha) = if row < split {
-                let light = gfx::lerp_rgb((119,137,151),glass,49);
-                (gfx::lerp_rgb(light,(47,58,69),(row * 255 / split) as u32),146)
+        let split = h * 46 / 100;
+        // Faixa superior espelhada estilo Windows Vista Aero Ultimate (vidro obsidian brilhante)
+        for row in 2..h.saturating_sub(1) {
+            let (color, alpha) = if row < split {
+                let top_sheen = gfx::lerp_rgb((98, 112, 120), glass, 24);
+                (gfx::lerp_rgb(top_sheen, (44, 52, 58), ((row - 2) * 255 / split.max(1)) as u32), 175)
             } else {
-                (gfx::lerp_rgb((19,28,39),(5,10,16),((row-split)*255/(h-split)) as u32),193)
+                (gfx::lerp_rgb((12, 16, 20), (2, 4, 6), ((row - split) * 255 / (h - split).max(1)) as u32), 228)
             };
-            self.fill_rect_alpha(x,y+row,width,1,color,self.glass_alpha(alpha));
+            self.fill_rect_alpha(x, y + row, width, 1, color, self.glass_alpha(alpha));
         }
-        self.fill_rect_alpha(x,y,width,1,(220,236,247),156);
-        self.fill_rect_alpha(x,y+split,width,1,(5,11,18),91);
-        self.fill_rect_alpha(x,y+h-1,width,1,(1,5,9),204);
+        // Reflexos superiores e divisor central do vidro
+        self.fill_rect_alpha(x, y, width, 1, (165, 178, 188), 190);
+        self.fill_rect_alpha(x, y + 1, width, 1, (228, 240, 248), 115);
+        self.fill_rect_alpha(x, y + split, width, 1, (4, 7, 10), 165);
+        self.fill_rect_alpha(x, y + h - 1, width, 1, (28, 36, 44), 180);
+        // Area da bandeja do sistema (notification area) levemente mais destacada com brilho azul-vidro
+        let tray_x = self.width.saturating_sub(Self::TRAY_W);
+        if end > tray_x {
+            let tx = x.max(tray_x);
+            let tw = end.min(self.width).saturating_sub(tx);
+            if tw > 0 {
+                for row in 2..split {
+                    self.fill_rect_alpha(tx, y + row, tw, 1, (112, 148, 168), 38);
+                }
+                for row in split..h.saturating_sub(1) {
+                    self.fill_rect_alpha(tx, y + row, tw, 1, (20, 34, 42), 52);
+                }
+                if tx == tray_x {
+                    self.fill_rect_alpha(tray_x, y + 2, 1, h.saturating_sub(4), (4, 8, 12), 180);
+                    self.fill_rect_alpha(tray_x + 1, y + 2, 1, h.saturating_sub(4), (190, 218, 232), 68);
+                }
+            }
+        }
     }
 
     pub(super) fn glass_alpha(&self, base:u32)->u8 {
@@ -152,23 +174,29 @@ impl Desktop {
                     if cov == 0 { continue; }
                     let edge = lx == 0 || lx == wi - 1 || ly == 0 || ly == hi - 1;
                     let (c,ba)=if edge {
-                        ((3,7,12),if is_act {229u32}else{154})
+                        ((4,10,16),if is_act {238u32}else{170})
                     }else if ly==1 || lx==1 || lx==wi-2 || ly==hi-2 {
-                        ((216,235,253),if hovered {151}else if is_act{119}else{57})
+                        ((220,244,255),if hovered {175}else if is_act{155}else{62})
                     }else if hovered {
                         let f=lx.abs_diff(wi/2)*255/(wi/2) as u32;
-                        (gfx::lerp_rgb(if top{(157,202,236)}else{(62,135,199)},(30,52,73),f),186)
+                        (gfx::lerp_rgb(if top{(162,214,244)}else{(56,128,188)},(28,50,68),f),198)
+                    }else if is_act {
+                        if top {
+                            (gfx::lerp_rgb((146,198,218),(86,142,168),(ly*255/split.max(1)) as u32),125)
+                        } else {
+                            (gfx::lerp_rgb((42,86,108),(18,46,62),((ly-split)*255/(hi-split).max(1)) as u32),175)
+                        }
                     }else if top{
-                        ((211,230,243),if is_act{48}else if is_min{22}else{58})
+                        ((110,124,134),if is_min{24}else{52})
                     }else{
-                        ((4,9,19),if is_act{145}else if is_min{76}else{44})
+                        ((12,18,24),if is_min{82}else{118})
                     };
                     self.blend_px(br.x + lx as usize, br.y + ly as usize, c.0, c.1, c.2, ((cov as u32 * ba) / 255) as u8);
                 }
             }
             if is_act {
-                self.fill_rect_alpha(br.x + 4, br.y + 1, br.w.saturating_sub(8), 1, (185, 226, 251), 176);
-                self.fill_rect_alpha(br.x + 3, br.y + br.h - 3, br.w.saturating_sub(6), 1, (93, 162, 218), 96);
+                self.fill_rect_alpha(br.x + 3, br.y + 1, br.w.saturating_sub(6), 1, (226, 246, 255), 200);
+                self.fill_rect_alpha(br.x + 3, br.y + br.h - 2, br.w.saturating_sub(6), 1, (115, 196, 232), 125);
             }
             if br.w<26{continue;}
             // Mini icone real dentro do botao da barra!

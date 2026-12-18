@@ -15,6 +15,20 @@ trap 'rm -rf -- "$stage"' EXIT
 
 mkdir -p "$stage"/{bin,etc,lib/x86_64-linux-gnu,lib64,usr/lib/x86_64-linux-gnu,usr/lib/libreoffice,usr/share/fonts,tmp,home/yasmin}
 cp -a "$lo_dir/." "$stage/usr/lib/libreoffice/"
+# The generic VCL backend only speaks X11. Use the matching GTK3 package.
+gtk=libvclplug_gtk3lo.so
+if [[ ! -f "$lo_dir/program/$gtk" ]]; then
+    version=$(dpkg-query -W -f='${Version}' libreoffice-core)
+    (cd "$stage" && apt-get download "libreoffice-gtk3=$version" && dpkg-deb -x libreoffice-gtk3_*.deb .)
+    unlink "$stage"/libreoffice-gtk3_*.deb
+fi
+# Include the registry, fonts and theme files referenced by Ubuntu symlinks.
+for dir in etc/libreoffice usr/share/libreoffice etc/fonts usr/share/fontconfig usr/share/glib-2.0/schemas usr/share/icons/Adwaita usr/share/icons/hicolor usr/share/mime var/lib/libreoffice; do
+    if [[ -d /$dir ]]; then
+        mkdir -p "$stage/$dir"
+        cp -a "/$dir/." "$stage/$dir/"
+    fi
+done
 cp -L /lib64/ld-linux-x86-64.so.2 "$stage/lib64/"
 
 copy_deps() {
@@ -27,6 +41,8 @@ copy_deps() {
     done
 }
 
+export LD_LIBRARY_PATH="$lo_dir/program"
+copy_deps "$stage/usr/lib/libreoffice/program/$gtk"
 copy_deps "$lo_dir/program/soffice.bin"
 for so in "$lo_dir/program/"*.so; do
     [[ -f "$so" ]] && copy_deps "$so"

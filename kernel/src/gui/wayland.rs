@@ -63,6 +63,8 @@ enum WlObj {
     },
     Pointer,
     Keyboard,
+    DecorationManager,
+    ToplevelDecoration,
 }
 
 struct WlClient {
@@ -137,7 +139,7 @@ impl WlClient {
     }
 
     fn emit_registry_globals(&mut self, reg_id: u32) {
-        let globals: [(u32, &str, u32); 7] = [
+        let globals: [(u32, &str, u32); 8] = [
             (1, "wl_compositor", 4),
             (2, "wl_shm", 1),
             (3, "xdg_wm_base", 3),
@@ -145,6 +147,7 @@ impl WlClient {
             (5, "wl_output", 2),
             (6, "wl_data_device_manager", 3),
             (7, "wl_subcompositor", 1),
+            (8, "zxdg_decoration_manager_v1", 1),
         ];
         for (name, iface, ver) in globals {
             let mut p = Vec::new();
@@ -277,6 +280,7 @@ pub fn client_write(client_id: usize, data: &[u8], passed_fds: &mut VecDeque<Fil
                             }
                         }
                         (7, "wl_subcompositor") => cli.set_obj(new_id,WlObj::Subcompositor),
+                        (8, _) | (_, "zxdg_decoration_manager_v1") => cli.set_obj(new_id, WlObj::DecorationManager),
                         (3, _) | (_, "xdg_wm_base") => cli.set_obj(new_id, WlObj::XdgWmBase),
                         (4, _) | (_, "wl_seat") => {
                             cli.seat_version = _ver;
@@ -378,11 +382,26 @@ pub fn client_write(client_id: usize, data: &[u8], passed_fds: &mut VecDeque<Fil
                     let mut config = Vec::new();
                     WlClient::push_u32(&mut config, 1000);
                     WlClient::push_u32(&mut config, 620);
-                    WlClient::push_u32(&mut config, 4); // one state
-                    WlClient::push_u32(&mut config, 4); // activated
+                    WlClient::push_u32(&mut config, 8); // two states: maximized + activated (remove moldura CSD interna!)
+                    WlClient::push_u32(&mut config, 1); // XDG_TOPLEVEL_STATE_MAXIMIZED
+                    WlClient::push_u32(&mut config, 4); // XDG_TOPLEVEL_STATE_ACTIVATED
                     cli.push_event(new_id, 0, &config);
                     cli.push_event(obj_id, 0, &cli.next_serial.to_le_bytes());
                     cli.next_serial += 1;
+                }
+                // zxdg_decoration_manager_v1::get_toplevel_decoration(new_id, toplevel) -> SERVER_SIDE (2)
+                (WlObj::DecorationManager, 1) => {
+                    let new_id = rd_u32(&payload, 0);
+                    cli.set_obj(new_id, WlObj::ToplevelDecoration);
+                    let mut p = Vec::new();
+                    WlClient::push_u32(&mut p, 2); // MODE_SERVER_SIDE
+                    cli.push_event(new_id, 0, &p);
+                }
+                // zxdg_toplevel_decoration_v1::set_mode(1) | unset_mode(2) -> sempre SERVER_SIDE (2)
+                (WlObj::ToplevelDecoration, 1 | 2) => {
+                    let mut p = Vec::new();
+                    WlClient::push_u32(&mut p, 2);
+                    cli.push_event(obj_id, 0, &p);
                 }
                 // xdg_surface::get_popup(new_id, parent, positioner) — Menus suspensos GTK3/Firefox!
                 (WlObj::XdgSurface { surface_id }, 2) => {
