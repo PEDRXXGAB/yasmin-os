@@ -326,6 +326,7 @@ impl Desktop {
             ("Teclado Virtual (OSK)", "@OSK"),
             ("Protetor de Tela (Bolhas)", "@SCREENSAVER"),
             ("Mozilla Firefox ESR", "@FIREFOX"),
+            ("LibreOffice Writer", "@LIBREOFFICE"),
             ("Yasmin Explorer (Navegador)", "BROWSER.ELF"),
             ("Emulador CHIP-8 (Jogos)", "CHIP8.ELF"),
             ("Pong Windows (Win32 .EXE)", "PONGWIN.EXE"),
@@ -458,6 +459,14 @@ impl Desktop {
         }
         match target {
             "@INTERNET" | "@FIREFOX" => self.launch_internet(sh),
+            "@LIBREOFFICE" => {
+                match crate::subsystems::linux::spawn_libreoffice(false) {
+                    Ok(_) => self.show_toast("LibreOffice", "Iniciando Writer via Wayland..."),
+                    Err(e) => self.show_toast("LibreOffice", e),
+                }
+                self.redraw_all(sh);
+                ClickAction::None
+            }
             "@ASSISTANT" => { self.open_or_focus(WindowId::Assistant, sh); ClickAction::None }
             "@FIREWALL" => { self.open_or_focus(WindowId::Firewall, sh); ClickAction::None }
             "@CODE" => { self.open_or_focus(WindowId::CodeEditor, sh); ClickAction::None }

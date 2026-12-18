@@ -152,6 +152,12 @@ user_pref("network.http.max-connections", 24);
 user_pref("network.http.max-persistent-connections-per-server", 4);
 user_pref("network.http.speculative-parallel-limit", 0);
 user_pref("network.prefetch-next", false);
+user_pref("browser.search.suggest.enabled", false);
+user_pref("browser.urlbar.suggest.searches", false);
+user_pref("network.captive-portal-service.enabled", false);
+user_pref("network.connectivity-service.enabled", false);
+user_pref("browser.urlbar.speculativeConnect.enabled", false);
+user_pref("network.http.http3.enable", false);
 user_pref("browser.cache.disk.enable", false);
 user_pref("browser.cache.memory.capacity", 16384);
 user_pref("browser.sessionstore.interval", 60000);
@@ -719,7 +725,10 @@ pub fn stat(cwd: &str, raw_path: &str) -> Result<VfsStat, i64> {
             ino: 9999,
         });
     }
-    if (comps.len() == 2 && comps[0] == "PROC") || (comps.len() == 2 && comps[0] == "DEV" && comps[1] == "URANDOM") {
+    if (comps.len() == 2 && comps[0] == "PROC")
+        || (comps.len() == 3 && comps[0] == "PROC" && comps[1] == "SELF" && comps[2] == "MAPS")
+        || (comps.len() == 2 && comps[0] == "DEV" && comps[1] == "URANDOM")
+    {
         return Ok(VfsStat {
             is_dir: false,
             is_dev: true,
@@ -1017,6 +1026,26 @@ pub fn open(cwd: &str, raw_path: &str, flags: u32) -> Result<FileHandle, i64> {
         return Ok(handle);
     }
 
+    if comps.len() == 3 && comps[0] == "PROC" && comps[1] == "SELF" && comps[2] == "MAPS" {
+        let cr3 = crate::memory::vmm::current_cr3();
+        let mut text = String::from("00400000-00800000 r-xp 00000000 00:00 0 [image]\n70000000-70800000 rw-p 00000000 00:00 0 [stack]\n");
+        for (start, end) in crate::subsystems::linux::demand_maps_for_cr3(cr3) {
+            text.push_str(&format!("{:08x}-{:08x} r--p 00000000 08:03 0 [ext2-map]\n", start, end));
+        }
+        return Ok(Arc::new(Mutex::new(OpenFile {
+            kind: OpenFileKind::Regular {
+                dir_cluster: 0,
+                filename: String::from("maps"),
+                data: text.into_bytes(),
+                pos: 0,
+                readable: true,
+                writable: false,
+                append: false,
+                dirty: false,
+            },
+        })));
+    }
+
     if comps.len() == 2 && comps[0] == "PROC" {
         let content = match comps[1].as_str() {
             "CPUINFO" => {
@@ -1027,10 +1056,10 @@ pub fn open(cwd: &str, raw_path: &str, flags: u32) -> Result<FileHandle, i64> {
                 )
             }
             "MEMINFO" => {
-                let (tot, used) = crate::memory::pmm::current_stats()
-                    .map(|m| (m.total_usable_bytes / 1024, m.allocated_by_kernel_bytes / 1024))
-                    .unwrap_or((524288, 16384));
-                format!("MemTotal:       {} kB\nMemFree:        {} kB\nMemAvailable:   {} kB\n", tot, tot.saturating_sub(used), tot.saturating_sub(used))
+                let (tot, free) = crate::memory::pmm::current_stats()
+                    .map(|m| (m.total_usable_bytes / 1024, m.free_bytes / 1024))
+                    .unwrap_or((524288, 262144));
+                format!("MemTotal:       {} kB\nMemFree:        {} kB\nMemAvailable:   {} kB\n", tot, free, free)
             }
             "UPTIME" => {
                 let s = crate::arch::idt::uptime_seconds();

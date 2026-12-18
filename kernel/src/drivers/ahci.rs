@@ -6,6 +6,8 @@ use crate::memory::pmm::{PAGE_SIZE, PMM};
 use crate::memory::vmm;
 use crate::serial_println;
 
+// A single transfer covers the EXT2 read-ahead window when contiguous.
+const DMA_PAGES: usize = 16;
 const SATA_SIG_ATA: u32 = 0x0000_0101;
 const ATA_CMD_READ_DMA_EX: u8 = 0x25;
 const ATA_CMD_WRITE_DMA_EX: u8 = 0x35;
@@ -19,6 +21,7 @@ pub struct AhciDrive {
     ctba_virt: u64,
     dma_phys: u64,
     dma_virt: u64,
+    dma_sectors: u16,
 }
 
 impl AhciDrive {
@@ -71,7 +74,7 @@ impl AhciDrive {
         }
         let mut off = 0usize;
         while count > 0 {
-            let chunk = count.min(8);
+            let chunk = count.min(self.dma_sectors);
             let bytes = (chunk as usize) * 512;
             self.dma_transfer(lba, chunk, false)?;
             unsafe {
@@ -167,12 +170,12 @@ impl AhciDrive {
 
 static AHCI_DRIVE: Mutex<Option<AhciDrive>> = Mutex::new(None);
 
-fn alloc_zeroed_dma_page() -> Option<(u64, u64)> {
+fn alloc_zeroed_dma(pages: usize) -> Option<(u64, u64)> {
     let mut guard = PMM.lock();
     let pmm = guard.as_mut()?;
-    let phys = pmm.alloc_frame()?;
+    let phys = if pages == 1 { pmm.alloc_frame()? } else { pmm.alloc_contiguous(pages)? };
     let virt = pmm.phys_to_virt(phys);
-    unsafe { core::ptr::write_bytes(virt as *mut u8, 0, PAGE_SIZE as usize); }
+    unsafe { core::ptr::write_bytes(virt as *mut u8, 0, pages * PAGE_SIZE as usize); }
     Some((phys, virt))
 }
 
@@ -230,10 +233,14 @@ pub fn init() -> Option<usize> {
         let sig = unsafe { core::ptr::read_volatile((port_base + 0x24) as *const u32) };
         if sig == SATA_SIG_ATA {
             stop_port_cmd(port_base);
-            let (clb_phys, clb_virt) = alloc_zeroed_dma_page()?;
-            let (fb_phys, _) = alloc_zeroed_dma_page()?;
-            let (ctba_phys, ctba_virt) = alloc_zeroed_dma_page()?;
-            let (dma_phys, dma_virt) = alloc_zeroed_dma_page()?;
+            let (clb_phys, clb_virt) = alloc_zeroed_dma(1)?;
+            let (fb_phys, _) = alloc_zeroed_dma(1)?;
+            let (ctba_phys, ctba_virt) = alloc_zeroed_dma(1)?;
+            let ((dma_phys, dma_virt), pages) = match alloc_zeroed_dma(DMA_PAGES) {
+                Some(buffer) => (buffer, DMA_PAGES),
+                None => (alloc_zeroed_dma(1)?, 1),
+            };
+            let dma_sectors = (pages * PAGE_SIZE as usize / 512) as u16;
 
             unsafe {
                 core::ptr::write_volatile((port_base + 0x00) as *mut u32, (clb_phys & 0xFFFF_FFFF) as u32);
@@ -246,7 +253,7 @@ pub fn init() -> Option<usize> {
 
             start_port_cmd(port_base);
             *AHCI_DRIVE.lock() = Some(AhciDrive {
-                port_num: port, port_base, clb_virt, ctba_phys, ctba_virt, dma_phys, dma_virt,
+                port_num: port, port_base, clb_virt, ctba_phys, ctba_virt, dma_phys, dma_virt, dma_sectors,
             });
             serial_println!("[AHCI] Disco SATA (Leitura + Escrita DMA) montado na Porta {}!", port);
             return Some(port);

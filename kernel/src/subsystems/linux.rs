@@ -66,9 +66,20 @@ struct DemandExt2Map {
     file_bytes: usize,
 }
 static DEMAND_EXT2_MAPS: Mutex<Vec<DemandExt2Map>> = Mutex::new(Vec::new());
+static SIG_HANDLERS: Mutex<Vec<(u64, [u64; 32])>> = Mutex::new(Vec::new());
+
+pub fn demand_maps_for_cr3(cr3: u64) -> Vec<(u64, u64)> {
+    DEMAND_EXT2_MAPS
+        .lock()
+        .iter()
+        .filter(|m| m.cr3 == cr3)
+        .map(|m| (m.start, m.end))
+        .collect()
+}
 
 pub fn cleanup_demand_maps(cr3: u64) {
     DEMAND_EXT2_MAPS.lock().retain(|m| m.cr3 != cr3);
+    SIG_HANDLERS.lock().retain(|(c, _)| *c != cr3);
 }
 
 pub fn clone_demand_maps(parent_cr3: u64, child_cr3: u64) {
@@ -179,7 +190,7 @@ pub fn spawn_firefox(from_shell:bool)->Result<u64,&'static str>{
     let exe="/opt/firefox/firefox-bin";
     let elf=crate::fs::ext2::read_file(exe,16*1024*1024).ok_or("Firefox ESR ausente no disco EXT2")?;
     vfs::init_firefox_profile();
-    spawn_elf_with_env("firefox",&elf,&[exe,"--no-remote","--width","1000","--height","620","--profile","/home/yasmin/firefox","about:blank"],"/opt/firefox",None,from_shell)
+    spawn_elf_with_env("firefox",&elf,&[exe,"--no-remote","--width","1000","--height","620","--profile","/home/yasmin/firefox","https://www.google.com/"],"/opt/firefox",None,from_shell)
 }
 
 pub fn spawn_elf(name: &str, elf: &[u8], launched_from_shell: bool) -> Result<u64, &'static str> {
@@ -1342,7 +1353,31 @@ pub fn handle_syscall(regs: &mut SyscallRegs) -> i64 {
         }
 
         // SYS_rt_sigaction(13) | SYS_rt_sigprocmask(14) | SYS_tgkill(234)
-        13 | 14 | 234 => 0,
+        // SYS_rt_sigaction(signum, act, oldact, sigsetsize)
+        13 => {
+            let sig = regs.rdi as usize;
+            if sig == 0 || sig >= 32 { return EINVAL; }
+            let cr3 = vmm::current_cr3();
+            let mut table = SIG_HANDLERS.lock();
+            if !table.iter().any(|(c, _)| *c == cr3) && table.len() < 64 {
+                table.push((cr3, [0u64; 32]));
+            }
+            if let Some((_, arr)) = table.iter_mut().find(|(c, _)| *c == cr3) {
+                if regs.rdx != 0 {
+                    let mut old = [0u8; 32];
+                    old[0..8].copy_from_slice(&arr[sig].to_le_bytes());
+                    let _ = uaccess::write_bytes(regs.rdx, &old);
+                }
+                if regs.rsi != 0 {
+                    if let Some(hbytes) = uaccess::read_bytes(regs.rsi, 8) {
+                        arr[sig] = rd_u64(&hbytes, 0);
+                    }
+                }
+            }
+            0
+        }
+        // SYS_rt_sigprocmask(14) | SYS_rt_sigreturn(15) | SYS_tgkill(234)
+        14 | 15 | 234 => 0,
 
         // SYS_gettid(186)
         186 => sched::current_pid() as i64,

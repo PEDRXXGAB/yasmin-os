@@ -115,6 +115,13 @@ pub fn init(rsdp_addr: u64, hhdm: u64) -> AcpiInfo {
                         madt_cpus += 1;
                     }
                 }
+                // Tipo 9: Processor Local x2APIC (usado em KVM/OVMF modernos)
+                9 if rec_len >= 16 => {
+                    let flags = rd_u32(madt, pos + 8);
+                    if (flags & 0x03) != 0 {
+                        madt_cpus += 1;
+                    }
+                }
                 // Tipo 1: I/O APIC (descobre endereco fisico real!)
                 1 if rec_len >= 12 => {
                     let addr = rd_u32(madt, pos + 4) as u64;

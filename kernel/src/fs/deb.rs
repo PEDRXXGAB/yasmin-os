@@ -1,9 +1,59 @@
 use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
+use spin::Mutex;
 
-use crate::fs::vfs;
+use crate::fs::{fat32, vfs};
 use crate::subsystems::linux;
+
+static DESKTOP_ENTRIES: Mutex<Vec<(String, String)>> = Mutex::new(Vec::new());
+
+pub fn list_desktop_entries() -> Vec<(String, String)> {
+    DESKTOP_ENTRIES.lock().clone()
+}
+
+fn parse_desktop_file(bytes: &[u8]) {
+    let Ok(txt) = core::str::from_utf8(bytes) else { return; };
+    let mut name = None;
+    let mut exec = None;
+    for line in txt.lines() {
+        if name.is_none() {
+            if let Some(v) = line.strip_prefix("Name=") {
+                name = Some(String::from(v.trim()));
+            }
+        }
+        if exec.is_none() {
+            if let Some(v) = line.strip_prefix("Exec=") {
+                let first = v.trim().split_whitespace().next().unwrap_or("");
+                if !first.is_empty() {
+                    exec = Some(String::from(first));
+                }
+            }
+        }
+    }
+    if let (Some(n), Some(e)) = (name, exec) {
+        let mut entries = DESKTOP_ENTRIES.lock();
+        if !entries.iter().any(|(en, _)| en == &n) && entries.len() < 64 {
+            entries.push((n, e));
+        }
+    }
+}
+
+fn persist_deb_metadata(r: &DebReport) {
+    let ydir = fat32::find_entry(fat32::root_cluster(), "YASMIN")
+        .filter(|e| e.is_dir)
+        .map(|e| e.first_cluster)
+        .unwrap_or_else(fat32::root_cluster);
+    let mut cur = fat32::find_entry(ydir, "DEB_PKGS.INI")
+        .and_then(|e| fat32::read_complete(&e, 16 * 1024).ok())
+        .and_then(|b| String::from_utf8(b).ok())
+        .unwrap_or_default();
+    let line = format!("{}|{}|{}|{}\n", r.package, r.version, r.arch, r.executables.join(","));
+    if !cur.contains(&format!("{}|{}|", r.package, r.version)) {
+        cur.push_str(&line);
+        let _ = fat32::save_file_exact(ydir, "DEB_PKGS.INI", cur.as_bytes());
+    }
+}
 
 pub struct DebReport {
     pub package: String,
@@ -172,6 +222,9 @@ fn extract_tar_data(tar: &[u8], report: &mut DebReport) {
             let payload = &tar[off..off + size];
             vfs::ramfs_install_file(&path, payload);
             report.files_installed += 1;
+            if path.ends_with(".desktop") {
+                parse_desktop_file(payload);
+            }
             let is_elf = payload.len() >= 4 && &payload[..4] == b"\x7fELF";
             let is_shebang = payload.starts_with(b"#!");
             if (is_elf || is_shebang)
@@ -215,13 +268,14 @@ pub fn install_deb(bytes: &[u8]) -> Result<DebReport, &'static str> {
             extract_tar_data(payload, &mut report);
             found_data = true;
         } else if name == "data.tar.xz" || name == "data.tar.zst" {
-            return Err("Payload .tar.xz/.tar.zst ainda nao suportado; converta para .tar.gz");
+            return Err("Payload .tar.xz/.tar.zst: converta no host com scripts/repack_deb_gz.sh");
         }
     }
 
     if !found_data {
         return Err("Pacote .deb nao contem data.tar.gz nem data.tar");
     }
+    persist_deb_metadata(&report);
     Ok(report)
 }
 

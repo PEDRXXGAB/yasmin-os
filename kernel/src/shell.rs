@@ -1084,6 +1084,17 @@ impl Shell {
                         }
                         return Ok(());
                     }
+                    if operation == "apps" {
+                        let apps = crate::fs::deb::list_desktop_entries();
+                        if apps.is_empty() {
+                            self.push_line("[ypkg] Nenhum app .desktop instalado via .deb ainda.");
+                        } else {
+                            for (name, exec) in apps {
+                                self.push_line(&format!("  {} -> {}", name, exec));
+                            }
+                        }
+                        return Ok(());
+                    }
                     if operation == "run" {
                         if id.is_empty() { return Err("Use: ypkg run </usr/bin/app>"); }
                         let pid = crate::subsystems::linux::spawn_linux_path(id, true)?;
