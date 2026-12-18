@@ -22,6 +22,14 @@ if [[ ! -f "$lo_dir/program/$gtk" ]]; then
     (cd "$stage" && apt-get download "libreoffice-gtk3=$version" && dpkg-deb -x libreoffice-gtk3_*.deb .)
     unlink "$stage"/libreoffice-gtk3_*.deb
 fi
+# Install the translation matching the Writer binaries, without changing WSL.
+if [[ ! -f "$stage$lo_dir/share/registry/Langpack-pt-BR.xcd" ]]; then
+    version=$(dpkg-query -W -f='${Version}' libreoffice-core)
+    (cd "$stage" && apt-get download "libreoffice-l10n-pt-br=$version" && dpkg-deb -x libreoffice-l10n-pt-br_*.deb .)
+    unlink "$stage"/libreoffice-l10n-pt-br_*.deb
+fi
+mkdir -p "$stage/usr/lib/locale/pt_BR.utf8"
+localedef --no-archive -i pt_BR -f UTF-8 "$stage/usr/lib/locale/pt_BR.utf8"
 # Include the registry, fonts and theme files referenced by Ubuntu symlinks.
 for dir in usr/share/liblangtag usr/share/X11/xkb usr/share/X11/locale etc/libreoffice usr/share/libreoffice etc/fonts usr/share/fontconfig usr/share/glib-2.0/schemas usr/share/icons/Adwaita usr/share/icons/hicolor usr/share/mime var/lib/libreoffice; do
     if [[ -d /$dir ]]; then

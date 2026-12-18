@@ -236,7 +236,7 @@ pub unsafe extern "C" fn kmain() -> ! {
         // 1. Roteamento de Teclado (Atalhos Globais Aero + Console, Bloco de Notas ou Janela Ring 3)
         let mut dirty_console = false;
         let mut dirty_notepad = false;
-        while let Some(ev) = drivers::keyboard::pop_event() {
+        while let Some((ev,scan,mods)) = drivers::keyboard::pop_event() {
             if desktop.screensaver_active {
                 desktop.dismiss_screensaver(&sh);
                 continue;
@@ -259,6 +259,16 @@ pub unsafe extern "C" fn kmain() -> ! {
             if matches!(ev, KeyEvent::Escape) && desktop.dismiss_workspace_overview(&sh) {
                 continue;
             }
+            if !desktop.menu_open && (mods & 4 != 0 || (102..=111).contains(&scan))
+                && !matches!(ev, KeyEvent::CtrlShiftEsc) && scan != 0 && scan < 128
+                && let Some(slot) = desktop.active_app_slot()
+                && gui::wayland::owns_slot(slot) {
+                if let Some(pid) = app_host::push_event(slot, AppEvent::WaylandKey {code:scan,mods}) {
+                    sched::wake_pid(pid);
+                }
+                continue;
+            }
+            if matches!(ev, KeyEvent::Char('\0')) { continue; }
             if desktop.sidebar_key(ev,&sh) || desktop.handle_tray_popup_key(ev,&sh) || desktop.files_key(ev,&mut sh){continue;}
             if desktop.screen_mode == gui::desktop::ScreenMode::Desktop {
                 match ev {

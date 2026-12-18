@@ -58,7 +58,8 @@ struct KeyboardState {
     e0: bool,
     abnt2: bool,
     dead: Option<char>,
-    buf: [Option<KeyEvent>; 64],
+    scan: u8,
+    buf: [Option<(KeyEvent,u8,u8)>; 64],
     head: usize,
     tail: usize,
 }
@@ -75,6 +76,7 @@ impl KeyboardState {
             e0: false,
             abnt2: true,
             dead: None,
+            scan: 0,
             buf: [None; 64],
             head: 0,
             tail: 0,
@@ -84,12 +86,12 @@ impl KeyboardState {
     fn push(&mut self, ev: KeyEvent) {
         let next = (self.head + 1) % self.buf.len();
         if next != self.tail {
-            self.buf[self.head] = Some(ev);
+            self.buf[self.head] = Some((ev,self.scan,self.shift as u8 | ((self.ctrl as u8)<<2) | ((self.alt as u8)<<3)));
             self.head = next;
         }
     }
 
-    fn pop(&mut self) -> Option<KeyEvent> {
+    fn pop(&mut self) -> Option<(KeyEvent,u8,u8)> {
         if self.head == self.tail {
             None
         } else {
@@ -112,6 +114,9 @@ pub fn handle_scancode(sc: u8) {
         kb.e0 = true;
         return;
     }
+    kb.scan = if kb.e0 { match sc {
+        0x47=>102,0x48=>103,0x49=>104,0x4b=>105,0x4d=>106,0x4f=>107,0x50=>108,0x51=>109,0x52=>110,0x53=>111,_=>0
+    }} else { sc };
     let extended = kb.e0;
     kb.e0 = false;
 
@@ -140,6 +145,7 @@ pub fn handle_scancode(sc: u8) {
             }
             0x1C => kb.push(KeyEvent::Enter),
             0x37 => kb.push(KeyEvent::PrintScreen),
+            0x47 | 0x49 | 0x4b | 0x4d | 0x4f | 0x51..=0x53 => kb.push(KeyEvent::Char(0 as char)),
             0x48 => kb.push(KeyEvent::Up),
             0x50 => kb.push(KeyEvent::Down),
             0x1D => kb.ctrl = true,
@@ -288,7 +294,7 @@ fn scancode_to_char_abnt2(sc: u8, shift: bool, upper: bool) -> Option<char> {
     scancode_to_char(sc, shift, upper)
 }
 
-pub fn pop_event() -> Option<KeyEvent> {
+pub fn pop_event() -> Option<(KeyEvent,u8,u8)> {
     interrupts::without_interrupts(|| KEYBOARD.lock().pop())
 }
 

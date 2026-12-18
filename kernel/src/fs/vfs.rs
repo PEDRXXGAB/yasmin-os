@@ -195,6 +195,8 @@ pub fn rename_overlay(from: &str, to: &str) -> Result<(), i64> {
     let mut files = RAMFS.lock();
     let index = files.iter().position(|(path, _)| path == from).ok_or(ENOENT)?;
     if from != to {
+        super::documents::store(to, &files[index].1)?;
+        super::documents::remove(from)?;
         let (_, data) = files.swap_remove(index);
         files.retain(|(path, _)| path != to);
         files.push((String::from(to), data));
@@ -301,6 +303,7 @@ impl OpenFile {
         {
             if dirty && writable {
                 if dir_cluster == RAMDISK_CLUSTER {
+                    super::documents::store(filename, data)?;
                     ramfs_save(filename, data);
                 } else {
                     fat32::save_file_exact(dir_cluster, filename, data).map_err(|_| ENOSPC)?;
@@ -327,6 +330,7 @@ impl Drop for OpenFile {
             } => {
                 if *dirty && *writable {
                     if *dir_cluster == RAMDISK_CLUSTER {
+                        let _ = super::documents::store(filename, data);
                         ramfs_save(filename, data);
                         if filename == "/home/yasmin/firefox/prefs.js" && data.len() <= 256 * 1024 {
                             if let Ok(dir) = fat32::directory("C:/YASMIN") {
@@ -700,6 +704,7 @@ fn resolve_parent_cluster(comps: &[String]) -> Result<(u32, Option<&str>), i64> 
 }
 
 pub fn stat(cwd: &str, raw_path: &str) -> Result<VfsStat, i64> {
+    if raw_path.contains("Documentos") || raw_path.ends_with(".odt") {crate::serial_println!("[STAT] {}",raw_path);}
     let trimmed = raw_path.trim();
     if is_writable_unix_overlay(trimmed) && !trimmed.starts_with("/run/user/0/wayland-") {
         let trimmed=trimmed.trim_end_matches('/');
@@ -843,6 +848,7 @@ pub fn unlink(cwd: &str, raw_path: &str) -> Result<(), i64> {
     if is_writable_unix_overlay(trimmed) && !trimmed.starts_with("/run/user/0/wayland-") {
         let trimmed=trimmed.trim_end_matches('/');
         let mut fs = RAMFS.lock();
+        if fs.iter().any(|(n,_)| n == trimmed) { super::documents::remove(trimmed)?; }
         let before = fs.len();
         fs.retain(|(n, _)| n != trimmed);
         return if fs.len() < before { Ok(()) } else { Err(ENOENT) };
@@ -883,6 +889,7 @@ pub fn rmdir(cwd: &str, raw_path: &str) -> Result<(), i64> {
 }
 
 pub fn open(cwd: &str, raw_path: &str, flags: u32) -> Result<FileHandle, i64> {
+    if raw_path.contains("Documentos") || raw_path.ends_with(".odt") {crate::serial_println!("[DOC] {} {:x}",raw_path,flags);}
     if let Some(fd) = raw_path.strip_prefix("/proc/self/fd/") {
         let fd = fd.parse::<usize>().map_err(|_| ENOENT)?;
         let file = crate::sched::get_fd(fd).ok_or(ENOENT)?;

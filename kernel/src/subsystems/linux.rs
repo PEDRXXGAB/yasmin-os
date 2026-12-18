@@ -264,12 +264,24 @@ pub fn spawn_libreoffice(from_shell: bool) -> Result<u64, &'static str> {
             for path in ["sharedcache/uno_packages", "user/uno_packages/cache/uno_packages", "user/extensions/shared", "user/extensions/bundled", "user/extensions/tmp"] {
                 vfs::ramfs_mkdir_p(&alloc::format!("/home/yasmin/office/{}", path));
             }
+            crate::fs::documents::load();
+            vfs::ramfs_install_file("/home/yasmin/.config/user-dirs.dirs", b"XDG_DOCUMENTS_DIR=\"$HOME/Documentos\"\n");
+            if let Some(version) = crate::fs::ext2::read_file("/usr/lib/libreoffice/program/versionrc", 65536) {
+                if let Some(id) = core::str::from_utf8(&version).ok().and_then(|s| s.lines().find_map(|l| l.strip_prefix("buildid="))) {
+                    vfs::ramfs_install_file("/home/yasmin/office/user/extensions/buildid",id.as_bytes());
+                    for repo in ["bundled","shared"] {
+                        vfs::ramfs_install_file(&alloc::format!("/home/yasmin/office/user/extensions/{}/lastsynchronized",repo), b"1");
+                    }
+                }
+            }
             let profile = "/home/yasmin/office/user/registrymodifications.xcu";
             if vfs::ramfs_read_file(profile).is_none() {
                 vfs::ramfs_install_file(profile, br#"<?xml version="1.0" encoding="UTF-8"?>
 <oor:items xmlns:oor="http://openoffice.org/2001/registry" xmlns:xs="http://www.w3.org/2001/XMLSchema" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance">
-<item oor:path="/org.openoffice.Setup/L10N"><prop oor:name="ooLocale" oor:op="fuse"><value>en-US</value></prop></item>
+<item oor:path="/org.openoffice.Setup/L10N"><prop oor:name="ooLocale" oor:op="fuse"><value>pt-BR</value></prop></item>
 <item oor:path="/org.openoffice.Setup/Office"><prop oor:name="ooSetupInstCompleted" oor:op="fuse"><value>true</value></prop></item>
+<item oor:path="/org.openoffice.Office.Common/Misc"><prop oor:name="UseSystemFileDialog" oor:op="fuse"><value>false</value></prop></item>
+<item oor:path="/org.openoffice.Office.Paths/Paths/org.openoffice.Office.Paths:NamedPath['Work']"><prop oor:name="WritePath" oor:op="fuse"><value>file:///home/yasmin/Documentos</value></prop></item>
 </oor:items>
 "#);
             }
@@ -279,7 +291,7 @@ pub fn spawn_libreoffice(from_shell: bool) -> Result<u64, &'static str> {
                 &[exe, "--writer", "--norestore", "--nologo", "--nofirststartwizard",
                   "-env:UserInstallation=file:///home/yasmin/office",
                   "-env:UNO_SHARED_PACKAGES_CACHE=file:///home/yasmin/office/sharedcache"],
-                "/usr/lib/libreoffice/program",
+                "/home/yasmin/Documentos",
                 None,
                 from_shell,
             );
@@ -508,7 +520,7 @@ fn load_elf_image(name: &str, elf: &[u8], args: &[&str], env: Option<&[&str]>) -
         ];
         let mut env_ptrs: Vec<u64> = Vec::new();
         let office_env = [
-            crate::locale(), "HOME=/home/yasmin", "USER=yasmin", "TMPDIR=/tmp",
+            "LANG=pt_BR.UTF-8", "LANGUAGE=pt_BR:pt", "HOME=/home/yasmin", "USER=yasmin", "TMPDIR=/home/yasmin/Documentos",
             "SAL_USE_VCLPLUGIN=gtk3", "GDK_BACKEND=wayland", "WAYLAND_DISPLAY=wayland-0",
             "XDG_RUNTIME_DIR=/run/user/0", "XDG_SESSION_TYPE=wayland", "GSETTINGS_BACKEND=memory",
             "NO_AT_BRIDGE=1", "DBUS_SESSION_BUS_ADDRESS=unix:path=/nonexistent",
@@ -739,9 +751,9 @@ pub fn handle_syscall(regs: &mut SyscallRegs) -> i64 {
             let fd = regs.rdi as usize;
             match sched::set_fd(fd, None) {
                 Some(h) => {
-                    let _ = h.lock().flush();
+                    let result = h.lock().flush();
                     drop(h);
-                    0
+                    result.map_or_else(|e| e, |_| 0)
                 }
                 None => EBADF,
             }
@@ -1454,7 +1466,21 @@ pub fn handle_syscall(regs: &mut SyscallRegs) -> i64 {
                 None => EMFILE,
             }
         }
-        286 => 0,
+        // SYS_timerfd_settime(fd, flags, new_value, old_value)
+        286 => {
+            if let Some(h) = sched::get_fd(regs.rdi as usize) {
+                if let Some(ts) = uaccess::read_bytes(regs.rdx, 32) {
+                    let val_sec = rd_u64(&ts, 16);
+                    let val_nsec = rd_u64(&ts, 24);
+                    if val_sec > 0 || val_nsec > 0 {
+                        if let vfs::OpenFileKind::EventFd { ref counter } = h.lock().kind {
+                            *counter.lock() = 1;
+                        }
+                    }
+                }
+            }
+            0
+        }
 
         // fallocate on anonymous shared files. Their pages are backed at mmap.
         285 => {
@@ -2490,7 +2516,7 @@ pub fn handle_syscall(regs: &mut SyscallRegs) -> i64 {
                 AppEvent::Quit => (0u32, 0u32, 0u32),
                 AppEvent::MouseDown { x, y } => (1u32, x as u32, y as u32),
                 AppEvent::MouseMove { x, y, .. } => (2u32, x as u32, y as u32),
-                AppEvent::KeyChar(c) => (3u32, c as u32, 0u32),
+                AppEvent::KeyChar(c) | AppEvent::WaylandKey {code:c,..} => (3u32, c as u32, 0u32),
                 AppEvent::MouseWheel(d) => (4u32, d as i32 as u32, 0u32),
             };
             let _ = uaccess::write_u32(out, ty);
@@ -2534,7 +2560,7 @@ pub fn handle_syscall(regs: &mut SyscallRegs) -> i64 {
                 AppEvent::Quit => (0u32, 0u32, 0u32, -1i64),
                 AppEvent::MouseDown { x, y } => (1u32, x as u32, y as u32, 1i64),
                 AppEvent::MouseMove { x, y, .. } => (2u32, x as u32, y as u32, 2i64),
-                AppEvent::KeyChar(c) => (3u32, c as u32, 0u32, 3i64),
+                AppEvent::KeyChar(c) | AppEvent::WaylandKey {code:c,..} => (3u32, c as u32, 0u32, 3i64),
                 AppEvent::MouseWheel(d) => (4u32, d as i32 as u32, 0u32, 4i64),
             };
             let _ = uaccess::write_u32(out, ty);

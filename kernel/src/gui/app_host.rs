@@ -16,6 +16,7 @@ pub enum AppEvent {
     MouseDown { x: u16, y: u16 },
     MouseMove { x: u16, y: u16, left_down: bool },
     KeyChar(u8),
+    WaylandKey { code: u8, mods: u8 },
     MouseWheel(i8),
     Resize { w: u16, h: u16 },
 }
@@ -86,13 +87,21 @@ pub fn mark_sync_needed() {
 }
 
 pub fn create_window_for_pid(pid: u64, is_windows: bool, title: &str, w: usize, h: usize) -> Option<usize> {
+    allocate_window(pid,is_windows,title,w,h,true)
+}
+
+pub fn create_wayland_window(pid:u64,title:&str,w:usize,h:usize) -> Option<usize> {
+    allocate_window(pid,false,title,w,h,false)
+}
+
+fn allocate_window(pid:u64,is_windows:bool,title:&str,w:usize,h:usize,reuse:bool)->Option<usize> {
     let cw = w.clamp(220, 1264);
     let ch = h.clamp(160, 740);
     let mut wm = APP_WM.lock();
 
     // Reaproveita slot se o mesmo PID ja possuia janela ou pega o primeiro slot livre
     let slot_idx = (0..MAX_APP_WINDOWS)
-        .find(|&i| wm.slots[i].active && wm.slots[i].pid == pid)
+        .find(|&i| reuse && wm.slots[i].active && wm.slots[i].pid == pid)
         .or_else(|| (0..MAX_APP_WINDOWS).find(|&i| !wm.slots[i].active && !wm.slots[i].pending_close))?;
 
     let s = &mut wm.slots[slot_idx];
@@ -115,10 +124,18 @@ pub fn create_window_for_pid(pid: u64, is_windows: bool, title: &str, w: usize, 
     Some(slot_idx)
 }
 
+pub fn close_wayland_window(pid:u64,slot:usize) {
+    close_matching(pid,Some(slot));
+}
+
 pub fn close_windows_for_pid(pid: u64) {
+    close_matching(pid,None);
+}
+
+fn close_matching(pid:u64, slot:Option<usize>) {
     let mut wm = APP_WM.lock();
     for (idx, s) in wm.slots.iter_mut().enumerate() {
-        if s.active && s.pid == pid {
+        if s.active && s.pid == pid && slot.is_none_or(|i| i == idx) {
             s.active = false;
             s.pending_open = false;
             s.pending_close = true;

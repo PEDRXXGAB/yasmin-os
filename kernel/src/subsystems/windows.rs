@@ -87,6 +87,8 @@ const OP_GET_TEXT_EXTENT: u32 = 0x0001_004B;
 const OP_REG_DELETE_VALUE: u32 = 0x0001_004C;
 const OP_REG_ENUM_VALUE: u32 = 0x0001_004D;
 const OP_BITBLT: u32 = 0x0001_004E;
+const OP_CREATE_THREAD: u32 = 0x0001_004F;
+const OP_SET_DIBITS: u32 = 0x0001_0050;
 const OP_UNKNOWN_API: u32 = 0x0001_00FF;
 
 static NEXT_WIN_PID: AtomicU64 = AtomicU64::new(2000);
@@ -362,13 +364,15 @@ fn resolve_win32_op(name: &str) -> u32 {
         | "GetModuleHandleA" | "GetModuleHandleW" | "GetProcessHeap" | "HeapFree"
         | "InitializeCriticalSection" | "EnterCriticalSection" | "LeaveCriticalSection"
         | "GetCurrentThreadId" | "QueryPerformanceCounter" | "QueryPerformanceFrequency"
-        | "PlaySoundA" | "CreateThread" | "SetTimer" | "KillTimer"
+        | "PlaySoundA" | "SetTimer" | "KillTimer"
         | "VirtualProtect" | "TlsAlloc" | "TlsSetValue" | "TlsGetValue"
         | "CoInitialize" | "CoInitializeEx" | "CoUninitialize" => OP_RETURN_ONE,
         "WaitForSingleObject" => OP_SLEEP,
         "HeapAlloc" => OP_VIRTUAL_ALLOC,
         "PostQuitMessage" => OP_EXIT_PROCESS,
         "BitBlt" => OP_BITBLT,
+        "CreateThread" => OP_CREATE_THREAD,
+        "SetDIBitsToDevice" | "CreateDIBSection" => OP_SET_DIBITS,
         "RegDeleteValueA" | "RegDeleteValueW" => OP_REG_DELETE_VALUE,
         "RegEnumValueA" | "RegEnumKeyExA" => OP_REG_ENUM_VALUE,
         "DefWindowProcA" | "GetLastError" | "SetLastError" | "IsDebuggerPresent"
@@ -855,7 +859,7 @@ fn write_win_msg(msg_ptr: u64, ev: AppEvent) -> i64 {
             ((y as u64) << 16) | (x as u64),
             1i64,
         ),
-        AppEvent::KeyChar(c) => (0x0102u32, c as u64, 0u64, 1i64),
+        AppEvent::KeyChar(c) | AppEvent::WaylandKey {code:c,..} => (0x0102u32, c as u64, 0u64, 1i64),
         AppEvent::MouseWheel(d) => (0x020Au32, (((-(d as i32) * 120) as i16 as u16) as u64) << 16, 0u64, 1i64),
     };
     let mut buf = [0u8; 48];
@@ -1390,6 +1394,45 @@ pub fn handle_win32_call(regs: &SyscallRegs) -> i64 {
             } else {
                 259 // ERROR_NO_MORE_ITEMS
             }
+        }
+        OP_CREATE_THREAD => {
+            // CreateThread(lpAttrs=r10, dwStackSize=rdx, lpStartAddress=r8, lpParameter=r9, dwFlags=[rsp+40], lpThreadId=[rsp+48])
+            let start_addr = regs.r8;
+            let tid_ptr = uaccess::read_u64(regs.user_rsp + 48).unwrap_or(0);
+            if start_addr < 0x1000 { return 0; }
+            let cr3 = vmm::current_cr3();
+            let tid = NEXT_WIN_PID.fetch_add(1, Ordering::Relaxed) + 1;
+            let stack_base = 0x0000_0000_6800_0000u64 + ((tid & 0x3F) * 0x2_0000);
+            let stack_size = 64 * 1024usize;
+            if vmm::map_user_range_in_cr3(cr3, stack_base, stack_size).is_none() {
+                return 0;
+            }
+            let stack_top = stack_base + stack_size as u64 - 16;
+            match sched::spawn_thread_for_current(tid, start_addr, stack_top, 0, 0, false) {
+                Ok(real_tid) => {
+                    if tid_ptr != 0 {
+                        let _ = uaccess::write_u32(tid_ptr, real_tid as u32);
+                    }
+                    real_tid as i64
+                }
+                Err(_) => 0,
+            }
+        }
+        OP_SET_DIBITS => {
+            // SetDIBitsToDevice(hdc=r10, x=rdx, y=r8, w=r9, h=[rsp+40], ..., bits=[rsp+80])
+            if let Some(ws) = sched::current_win_slot() {
+                let w = (regs.r9 as usize).clamp(1, 1024);
+                let h = (uaccess::read_i32(regs.user_rsp + 40).unwrap_or(16).max(1) as usize).min(768);
+                let bits_ptr = uaccess::read_u64(regs.user_rsp + 80).unwrap_or(0);
+                let need = w.saturating_mul(h).saturating_mul(4);
+                if bits_ptr >= 0x1000 && need <= 4 * 1024 * 1024 {
+                    if let Some(bytes) = uaccess::read_bytes(bits_ptr, need) {
+                        app_host::blit_xrgb(ws, w, h, w * 4, &bytes);
+                        return h as i64;
+                    }
+                }
+            }
+            0
         }
         OP_BITBLT => {
             if let Some(ws) = sched::current_win_slot() {

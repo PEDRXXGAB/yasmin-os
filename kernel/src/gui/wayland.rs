@@ -105,7 +105,7 @@ impl WlClient {
     fn set_obj(&mut self, oid: u32, obj: WlObj) {
         if let Some(e) = self.objects.iter_mut().find(|(id, _)| *id == oid) {
             e.1 = obj;
-        } else if self.objects.len() < 128 {
+        } else if self.objects.len() < 512 {
             self.objects.push((oid, obj));
         }
     }
@@ -325,7 +325,17 @@ pub fn client_write(client_id: usize, data: &[u8], passed_fds: &mut VecDeque<Fil
                 (WlObj::Subsurface{child,parent,..},1)=>{
                     cli.set_obj(obj_id,WlObj::Subsurface{child,parent,x:rd_u32(&payload,0) as i32,y:rd_u32(&payload,4) as i32});
                 }
-                (WlObj::Subsurface{..}|WlObj::Subcompositor|WlObj::Surface{..}|WlObj::Buffer{..},0)=>{
+                (WlObj::XdgToplevel { surface_id },0) => {
+                    if let Some(WlObj::Surface {win_slot:Some(slot),title,..})=cli.get_obj(surface_id) {
+                        app_host::close_wayland_window(cli.pid,slot);
+                        cli.set_obj(surface_id,WlObj::Surface {win_slot:None,attached_buf:None,title});
+                    }
+                    cli.objects.retain(|(id,_)|*id!=obj_id);
+                    cli.push_event(1,1,&obj_id.to_le_bytes());
+                }
+                (WlObj::XdgSurface{..}|WlObj::XdgPopup{..}|WlObj::Subsurface{..}|WlObj::Subcompositor|WlObj::Surface{..}|WlObj::Buffer{..},0)=>{
+                    if cli.kbd_focus == Some(obj_id) { cli.kbd_focus = None; }
+                    cli.damage_rows.remove(&obj_id);
                     if cli.cursor == Some(obj_id) { cli.cursor = None; }
                     if cli.pointer_focus == Some(obj_id) { cli.pointer_focus = None; }
                     cli.objects.retain(|(id,_)|*id!=obj_id);
@@ -363,6 +373,11 @@ pub fn client_write(client_id: usize, data: &[u8], passed_fds: &mut VecDeque<Fil
                         height,
                         stride,
                     });
+                }
+                // wl_shm_pool::resize(size)
+                (WlObj::ShmPool { memfd, .. }, 2) => {
+                    let new_size = rd_u32(&payload, 0) as usize;
+                    cli.set_obj(obj_id, WlObj::ShmPool { memfd, size: new_size });
                 }
                 // xdg_wm_base::create_positioner(new_id)
                 (WlObj::XdgWmBase, 1) => {
@@ -486,6 +501,8 @@ pub fn client_write(client_id: usize, data: &[u8], passed_fds: &mut VecDeque<Fil
                         cli.push_event(xid, 0, &serial.to_le_bytes());
                     }
                 }
+                // xdg_toplevel::set_max_size(7) | set_min_size(8)
+                (WlObj::XdgToplevel { .. }, 7 | 8) => {}
                 // wl_surface::set_opaque_region(4) | set_input_region(5)
                 (WlObj::Surface { .. }, 4 | 5) => {}
                 // wl_surface::attach(buffer_id, x, y)
@@ -527,7 +544,7 @@ pub fn client_write(client_id: usize, data: &[u8], passed_fds: &mut VecDeque<Fil
                                     _ => None,
                                 })
                             }else if win_slot.is_some(){win_slot}else{
-                                let slot=app_host::create_window_for_pid(cli.pid,false,&title,width,height);
+                                let slot=app_host::create_wayland_window(cli.pid,&title,width,height);
                                 if let Some(ws)=slot{sched::with_current_mut(|p|p.win_slot=Some(ws));}
                                 slot
                             };
@@ -625,11 +642,11 @@ pub fn client_read(client_id: usize, dst: &mut [u8]) -> usize {
     // Converte eventos reais de mouse/teclado da janela Aero em eventos Wayland (wl_pointer / wl_keyboard)!
     let ptr_id = cli.objects.iter().find(|(_, o)| matches!(o, WlObj::Pointer)).map(|(id, _)| *id);
     let kbd_id = cli.objects.iter().find(|(_, o)| matches!(o, WlObj::Keyboard)).map(|(id, _)| *id);
-    let surf_slot = cli.objects.iter().find_map(|(id, o)| match o {
+    let surf_slot = cli.objects.iter().filter_map(|(id, o)| match o {
         WlObj::Surface { win_slot: Some(ws), .. } if cli.objects.iter().any(|(_, role)|
             matches!(role, WlObj::XdgToplevel { surface_id } if surface_id == id)) => Some((*id, *ws)),
         _ => None,
-    });
+    }).find(|(_,ws)| app_host::has_event(*ws));
     if let Some((surface, ws)) = surf_slot {
         while let Some(ev) = app_host::pop_event(ws) {
             let now_ms = (crate::arch::idt::ticks() * 10) as u32;
@@ -666,9 +683,16 @@ pub fn client_read(client_id: usize, dst: &mut [u8]) -> usize {
                         }
                     }
                 }
-                app_host::AppEvent::KeyChar(ch) => {
+                app_host::AppEvent::KeyChar(_) | app_host::AppEvent::WaylandKey {..} => {
                     if let Some(kid_obj) = kbd_id {
                         if cli.kbd_focus != Some(surface) {
+                            if let Some(old) = cli.kbd_focus.take() {
+                                let mut leave = Vec::new();
+                                WlClient::push_u32(&mut leave, cli.next_serial);
+                                cli.next_serial += 1;
+                                WlClient::push_u32(&mut leave, old);
+                                cli.push_event(kid_obj, 2, &leave);
+                            }
                             let mut ent = Vec::new();
                             WlClient::push_u32(&mut ent, cli.next_serial);
                             cli.next_serial += 1;
@@ -677,10 +701,15 @@ pub fn client_read(client_id: usize, dst: &mut [u8]) -> usize {
                             cli.push_event(kid_obj, 1, &ent); // wl_keyboard::enter
                             cli.kbd_focus = Some(surface);
                         }
-                        if let Some((evdev_code, shift)) = ascii_to_evdev(ch as char) {
-                            if shift {
+                        let key = match ev {
+                            app_host::AppEvent::WaylandKey { code, mods } => Some((code as u32, mods as u32)),
+                            app_host::AppEvent::KeyChar(ch) => ascii_to_evdev(ch as char).map(|(c,s)| (c,s as u32)),
+                            _ => None,
+                        };
+                        if let Some((evdev_code, mods)) = key {
+                            if mods != 0 {
                                 let mut m = Vec::new();
-                                for v in [cli.next_serial, 1u32, 0, 0, 0] { WlClient::push_u32(&mut m, v); }
+                                for v in [cli.next_serial, mods, 0, 0, 0] { WlClient::push_u32(&mut m, v); }
                                 cli.next_serial += 1;
                                 cli.push_event(kid_obj, 4, &m); // wl_keyboard::modifiers
                             }
@@ -693,7 +722,7 @@ pub fn client_read(client_id: usize, dst: &mut [u8]) -> usize {
                                 WlClient::push_u32(&mut pk, state);
                                 cli.push_event(kid_obj, 3, &pk); // wl_keyboard::key
                             }
-                            if shift {
+                            if mods != 0 {
                                 let mut m = Vec::new();
                                 for v in [cli.next_serial, 0u32, 0, 0, 0] { WlClient::push_u32(&mut m, v); }
                                 cli.next_serial += 1;
@@ -752,6 +781,11 @@ pub fn client_read(client_id: usize, dst: &mut [u8]) -> usize {
         n += 1;
     }
     n
+}
+
+pub fn owns_slot(slot: usize) -> bool {
+    WAYLAND.lock().clients.iter().any(|cli| cli.objects.iter().any(|(_,o)|
+        matches!(o, WlObj::Surface { win_slot: Some(ws), .. } if *ws == slot)))
 }
 
 pub fn client_has_events(client_id: usize) -> bool {

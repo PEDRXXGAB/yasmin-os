@@ -156,6 +156,14 @@ impl Desktop {
                 self.open_photo_viewer(path, &bytes, sh)
             }
             "WAV" => self.play_audio_file(&entry.name, &bytes, sh),
+            "URL" => {
+                if let Ok(txt) = core::str::from_utf8(&bytes) {
+                    if let Some(url) = txt.lines().find_map(|l| l.strip_prefix("URL=")) {
+                        self.show_toast("Atalho .URL", url.trim());
+                        self.redraw_all(sh);
+                    }
+                }
+            }
             "DEB" => {
                 match crate::fs::deb::install_deb(&bytes) {
                     Ok(rep) => {
