@@ -1129,6 +1129,36 @@ impl Desktop {
     }
 
     fn draw_cursor_direct(&self) {
+        let over_app = self.z_order.iter().rev().any(|&id| {
+            if matches!(id, WindowId::App(_)) && !self.minimized[id.index()] {
+                let r = self.rects[id.index()];
+                self.cursor_x >= r.x && self.cursor_x < r.x + r.w && self.cursor_y >= r.y && self.cursor_y < r.y + r.h
+            } else {
+                false
+            }
+        });
+        if over_app {
+            if let Some((cw, ch, px_buf)) = crate::gui::wayland::active_cursor() {
+                for row in 0..ch.min(32) {
+                    let py = self.cursor_y + row;
+                    if py >= self.height { break; }
+                    for col in 0..cw.min(32) {
+                        let px = self.cursor_x + col;
+                        if px >= self.width { break; }
+                        let argb = px_buf[row * cw + col];
+                        let a = (argb >> 24) & 0xFF;
+                        if a > 32 {
+                            let r = (argb >> 16) & 0xFF;
+                            let g = (argb >> 8) & 0xFF;
+                            let b = argb & 0xFF;
+                            let packed = (r << self.r_shift) | (g << self.g_shift) | (b << self.b_shift);
+                            unsafe { (self.fb_addr.add(py * self.fb_pitch + px * 4) as *mut u32).write_volatile(packed); }
+                        }
+                    }
+                }
+                return;
+            }
+        }
         for row in 0..CURSOR_H {
             let py = self.cursor_y + row;
             if py >= self.height { break; }

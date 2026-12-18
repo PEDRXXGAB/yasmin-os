@@ -223,6 +223,7 @@ pub unsafe extern "C" fn kmain() -> ! {
     desktop.redraw_all(&sh);
     serial_println!("[OK] Desktop Multitarefa Yasmin OS v1.0 pronto!");
 
+    let mut writer_restart = None;
     let mut last_sec = 0u64;
     let mut last_anim_tick = 0u64;
     let mut dragging: Option<(WindowId, usize, usize)> = None;
@@ -528,6 +529,18 @@ pub unsafe extern "C" fn kmain() -> ! {
             let mut console_updated = false;
             for r in reaped {
                 let owner=desktop.take_job(r.pid,&mut sh);
+                // soffice.bin returns 81 after setting up its extension registry.
+                // Allow a single restart per launch, as the native launcher does.
+                if r.name == "soffice.bin" {
+                    let retried = writer_restart.take() == Some(r.pid);
+                    if r.exit_code == 81 && !retried {
+                        if let Ok(pid) = subsystems::linux::spawn_libreoffice(r.launched_from_shell) {
+                            writer_restart = Some(pid);
+                            if r.launched_from_shell { owner.jobs.push(pid); }
+                            continue;
+                        }
+                    }
+                }
                 if let Some(mb) = r.message_box {
                     desktop.dialog = Some(mb);
                     desktop.redraw_all(&sh);

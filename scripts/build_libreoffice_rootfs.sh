@@ -23,7 +23,7 @@ if [[ ! -f "$lo_dir/program/$gtk" ]]; then
     unlink "$stage"/libreoffice-gtk3_*.deb
 fi
 # Include the registry, fonts and theme files referenced by Ubuntu symlinks.
-for dir in etc/libreoffice usr/share/libreoffice etc/fonts usr/share/fontconfig usr/share/glib-2.0/schemas usr/share/icons/Adwaita usr/share/icons/hicolor usr/share/mime var/lib/libreoffice; do
+for dir in usr/share/liblangtag usr/share/X11/xkb usr/share/X11/locale etc/libreoffice usr/share/libreoffice etc/fonts usr/share/fontconfig usr/share/glib-2.0/schemas usr/share/icons/Adwaita usr/share/icons/hicolor usr/share/mime var/lib/libreoffice; do
     if [[ -d /$dir ]]; then
         mkdir -p "$stage/$dir"
         cp -a "/$dir/." "$stage/$dir/"
@@ -41,6 +41,29 @@ copy_deps() {
     done
 }
 
+# GTK needs an in-process loader: the guest cannot spawn glycin's sandbox.
+# Keep the compatibility library private to Writer. Only download through
+# Ubuntu's signed index, with a separate apt cache, never install on the host.
+pixbuf=/usr/lib/x86_64-linux-gnu/libgdk_pixbuf-2.0.so.0
+if ldd "$pixbuf" | grep 'libglycin' >/dev/null; then
+    compat=$(mktemp -d "$stage/.pixbuf.XXXXXX")
+    mkdir -p "$compat/lists/partial"
+    (
+        cd "$compat"
+        echo 'deb [signed-by=/usr/share/keyrings/ubuntu-archive-keyring.gpg] http://archive.ubuntu.com/ubuntu noble-updates main' >compat.list
+        opts=(-o Dir::Etc::sourcelist="$PWD/compat.list" -o Dir::Etc::sourceparts=- -o Dir::State::lists="$PWD/lists" -o Acquire::Languages=none -o Dir::Cache="$PWD")
+        apt-get "${opts[@]}" update
+        apt-get "${opts[@]}" download libgdk-pixbuf-2.0-0/noble-updates
+        dpkg-deb -x libgdk-pixbuf-2.0-0_*.deb pix
+    )
+    cp -L "$compat/pix$pixbuf" "$stage$lo_dir/program/"
+    rm -rf -- "$compat"
+fi
+modules=/usr/lib/x86_64-linux-gnu/gdk-pixbuf-2.0/2.10.0
+mkdir -p "$stage$modules/loaders"
+cp "$modules/loaders.cache" "$stage$modules/"
+cp "$modules/loaders/libpixbufloader_svg.so" "$stage$modules/loaders/"
+copy_deps "$modules/loaders/libpixbufloader_svg.so"
 export LD_LIBRARY_PATH="$lo_dir/program"
 copy_deps "$stage/usr/lib/libreoffice/program/$gtk"
 copy_deps "$lo_dir/program/soffice.bin"
@@ -50,5 +73,5 @@ done
 
 [[ -d /usr/share/fonts/truetype ]] && cp -a /usr/share/fonts/truetype "$stage/usr/share/fonts/" || true
 truncate -s 1536M "$out"
-mke2fs -q -t ext2 -b 4096 -L LIBREOFFICE_ROOTFS -d "$stage" "$out"
+mke2fs -q -t ext2 -b 4096 -L LIBREOFFICE_ROOT -d "$stage" "$out"
 echo "[OK] $out criado (1.5 GB EXT2 com LibreOffice + deps)!"

@@ -79,6 +79,7 @@ pub struct TaskSlot {
     pub saved_krsp: u64,
     pub fx_area: FxArea,
     pub brk_or_heap: u64,
+    pub linux_brk: u64,
     pub pages_mapped: usize,
     pub resolved_imports: usize,
     pub text_color_rgb: u32,
@@ -113,6 +114,7 @@ impl TaskSlot {
             saved_krsp: 0,
             fx_area: FxArea::clean_sse(),
             brk_or_heap: 0,
+            linux_brk: 0,
             pages_mapped: 0,
             resolved_imports: 0,
             text_color_rgb: 0x00122436,
@@ -343,6 +345,7 @@ pub fn register_spawned_task(
             saved_krsp: init_krsp,
             fx_area: FxArea::clean_sse(),
             brk_or_heap,
+            linux_brk: brk_or_heap,
             pages_mapped,
             resolved_imports,
             text_color_rgb: 0x00122436,
@@ -835,6 +838,16 @@ pub fn set_current_cwd(new_cwd: String) {
     });
 }
 
+pub fn publish_linux_brk(end: u64) {
+    interrupts::without_interrupts(|| {
+        let mut sched = SCHED.lock();
+        let cr3 = sched.tasks[sched.current].cr3_phys;
+        for task in &mut sched.tasks {
+            if task.cr3_phys == cr3 { task.linux_brk = end; }
+        }
+    })
+}
+
 pub fn publish_heap_end(end:u64){
     interrupts::without_interrupts(||{
         let mut sched=SCHED.lock();
@@ -923,6 +936,7 @@ pub fn spawn_thread_for_current(tid: u64, entry_rip: u64, child_rsp: u64, fs_bas
             return Err("LIMITE DE THREADS/PROCESSOS ATINGIDO");
         };
         let parent_cr3 = sched.tasks[cur].cr3_phys;
+        let linux_brk = sched.tasks[cur].linux_brk;
         let parent_brk = sched.tasks[cur].brk_or_heap;
         let parent_cwd = sched.tasks[cur].cwd.clone();
         let parent_name = format!("{}#t{}", sched.tasks[cur].name, tid);
@@ -952,6 +966,7 @@ pub fn spawn_thread_for_current(tid: u64, entry_rip: u64, child_rsp: u64, fs_bas
         t.saved_krsp = init_krsp;
         t.fx_area = FxArea::clean_sse();
         t.brk_or_heap = parent_brk;
+        t.linux_brk = linux_brk;
         t.pages_mapped = 0;
         t.cwd = parent_cwd;
         t.fds = parent_fds;

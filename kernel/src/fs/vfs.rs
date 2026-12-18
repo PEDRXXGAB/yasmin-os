@@ -704,7 +704,7 @@ pub fn stat(cwd: &str, raw_path: &str) -> Result<VfsStat, i64> {
     if is_writable_unix_overlay(trimmed) && !trimmed.starts_with("/run/user/0/wayland-") {
         let trimmed=trimmed.trim_end_matches('/');
         if unix_dir(trimmed) {
-            return Ok(VfsStat { is_dir: true, is_dev: false, size: 4096, ino: 9991 });
+            return Ok(VfsStat { is_dir: true, is_dev: false, size: 4096, ino: regular_inode(RAMDISK_CLUSTER, trimmed) });
         }
         let fs = RAMFS.lock();
         if let Some((_, d)) = fs.iter().find(|(n, _)| n == trimmed) {
@@ -859,6 +859,17 @@ pub fn unlink(cwd: &str, raw_path: &str) -> Result<(), i64> {
 }
 
 pub fn rmdir(cwd: &str, raw_path: &str) -> Result<(), i64> {
+    if is_writable_unix_overlay(raw_path) {
+        let dir = raw_path.trim_end_matches('/');
+        let child = |name: &str| name.strip_prefix(dir).is_some_and(|s| s.starts_with('/'));
+        let mut dirs = UNIX_DIRS.lock();
+        let idx = dirs.iter().position(|n| n == dir).ok_or(ENOENT)?;
+        if dirs.iter().any(|n| child(n)) || RAMFS.lock().iter().any(|(n,_)| child(n)) {
+            return Err(ENOTEMPTY);
+        }
+        dirs.swap_remove(idx);
+        return Ok(());
+    }
     let comps = normalize_components(cwd, raw_path);
     let (parent, Some(name)) = resolve_parent_cluster(&comps)? else {
         return Err(EBADF);
@@ -893,10 +904,24 @@ pub fn open(cwd: &str, raw_path: &str, flags: u32) -> Result<FileHandle, i64> {
     if is_writable_unix_overlay(trimmed) && !trimmed.starts_with("/run/user/0/wayland-") {
         let trimmed=trimmed.trim_end_matches('/');
         if unix_dir(trimmed) {
+            let mut entries = Vec::new();
+            let mut add_child = |path: &str, is_dir: bool, size: u32| {
+                if let Some((parent, name)) = path.rsplit_once('/') {
+                    if parent == trimmed && !name.is_empty() {
+                        entries.push(DirEntry {
+                            name: String::from(name), is_dir, size, modified: 0,
+                            first_cluster: regular_inode(RAMDISK_CLUSTER, path) as u32,
+                        });
+                    }
+                }
+            };
+            for dir in UNIX_DIRS.lock().iter() { add_child(dir, true, 0); }
+            for (path, data) in RAMFS.lock().iter() { add_child(path, false, data.len() as u32); }
             return Ok(Arc::new(Mutex::new(OpenFile {
-                kind: OpenFileKind::Directory { entries: Vec::new(), pos: 0 },
+                kind: OpenFileKind::Directory { entries, pos: 0 },
             })));
         }
+        if flags & O_DIRECTORY != 0 { return Err(ENOENT); }
         let acc = flags & O_ACCMODE;
         let readable = acc == O_RDONLY || acc == O_RDWR;
         let writable = acc == O_WRONLY || acc == O_RDWR;

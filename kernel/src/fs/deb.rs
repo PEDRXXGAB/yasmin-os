@@ -9,7 +9,31 @@ use crate::subsystems::linux;
 static DESKTOP_ENTRIES: Mutex<Vec<(String, String)>> = Mutex::new(Vec::new());
 
 pub fn list_desktop_entries() -> Vec<(String, String)> {
+    load_persisted_metadata();
     DESKTOP_ENTRIES.lock().clone()
+}
+
+pub fn load_persisted_metadata() {
+    if !DESKTOP_ENTRIES.lock().is_empty() { return; }
+    let ydir = fat32::find_entry(fat32::root_cluster(), "YASMIN")
+        .filter(|e| e.is_dir)
+        .map(|e| e.first_cluster)
+        .unwrap_or_else(fat32::root_cluster);
+    if let Some(ent) = fat32::find_entry(ydir, "DEB_PKGS.INI") {
+        if let Ok(bytes) = fat32::read_complete(&ent, 16 * 1024) {
+            if let Ok(txt) = core::str::from_utf8(&bytes) {
+                let mut entries = DESKTOP_ENTRIES.lock();
+                for line in txt.lines() {
+                    let mut cols = line.split('|');
+                    let (Some(pkg), Some(_ver), Some(_arch), Some(execs)) = (cols.next(), cols.next(), cols.next(), cols.next()) else { continue; };
+                    let first_exec = execs.split(',').next().unwrap_or("");
+                    if !pkg.is_empty() && !first_exec.is_empty() && !entries.iter().any(|(n, _)| n == pkg) && entries.len() < 64 {
+                        entries.push((String::from(pkg), String::from(first_exec)));
+                    }
+                }
+            }
+        }
+    }
 }
 
 fn parse_desktop_file(bytes: &[u8]) {

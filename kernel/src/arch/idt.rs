@@ -153,7 +153,7 @@ extern "x86-interrupt" fn gpf_handler(sf: InterruptStackFrame, code: u64) {
     handle_exception("GENERAL PROTECTION FAULT (#GP)", &sf, code, -11);
 }
 
-extern "x86-interrupt" fn page_fault_handler(sf: InterruptStackFrame, error_code: PageFaultErrorCode) {
+extern "x86-interrupt" fn page_fault_handler(mut sf: InterruptStackFrame, error_code: PageFaultErrorCode) {
     use x86_64::registers::control::Cr2;
     let fault_addr = Cr2::read().map_or(0, |a| a.as_u64());
     if !error_code.contains(PageFaultErrorCode::PROTECTION_VIOLATION)
@@ -165,6 +165,18 @@ extern "x86-interrupt" fn page_fault_handler(sf: InterruptStackFrame, error_code
     }
     let from_user = (sf.code_segment.0 & 3) == 3;
     let rip = sf.instruction_pointer.as_u64();
+    if from_user {
+        let rsp = sf.stack_pointer.as_u64();
+        if let Some((handler, new_rsp)) = crate::subsystems::linux::build_sig_ucontext_frame(11, fault_addr, rip, rsp) {
+            unsafe {
+                sf.as_mut().update(|frame| {
+                    frame.instruction_pointer = x86_64::VirtAddr::new(handler);
+                    frame.stack_pointer = x86_64::VirtAddr::new(new_rsp);
+                });
+            }
+            return;
+        }
+    }
     serial_println!(
         "[IDT] PAGE FAULT (ring={}) em {:?} | erro={:?} | RIP={:#x}",
         if from_user { 3 } else { 0 }, Cr2::read(), error_code, rip

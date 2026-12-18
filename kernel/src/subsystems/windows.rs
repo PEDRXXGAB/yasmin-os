@@ -82,6 +82,8 @@ const OP_GET_PROC_ADDRESS: u32 = 0x0001_0046;
 const OP_CREATE_FILE_W: u32 = 0x0001_0047;
 const OP_ELLIPSE: u32 = 0x0001_0048;
 const OP_RECTANGLE: u32 = 0x0001_0049;
+const OP_GET_WINDOW_RECT: u32 = 0x0001_004A;
+const OP_GET_TEXT_EXTENT: u32 = 0x0001_004B;
 const OP_UNKNOWN_API: u32 = 0x0001_00FF;
 
 static NEXT_WIN_PID: AtomicU64 = AtomicU64::new(2000);
@@ -347,7 +349,12 @@ fn resolve_win32_op(name: &str) -> u32 {
         "SetPixel" => OP_SET_PIXEL,
         "Ellipse" => OP_ELLIPSE,
         "Rectangle" => OP_RECTANGLE,
-        "ShowWindow" | "GetDC" | "BeginPaint" | "DeleteObject" | "TranslateMessage" | "DispatchMessageA"
+        "GetWindowRect" => OP_GET_WINDOW_RECT,
+        "GetTextExtentPoint32A" | "GetTextExtentPoint32W" => OP_GET_TEXT_EXTENT,
+        "MoveWindow" | "CreateCompatibleDC" | "CreateCompatibleBitmap" | "SelectObject"
+        | "CreateFontA" | "CreateFontW" | "BitBlt" | "StretchBlt"
+        | "CreateDialogParamA" | "DialogBoxParamA"
+        | "ShowWindow" | "GetDC" | "BeginPaint" | "DeleteObject" | "TranslateMessage" | "DispatchMessageA"
         | "SetBkMode" | "RegisterClassA" | "RegisterClassExA" | "LoadCursorA" | "LoadIconA"
         | "GetModuleHandleA" | "GetModuleHandleW" | "GetProcessHeap" | "HeapFree"
         | "InitializeCriticalSection" | "EnterCriticalSection" | "LeaveCriticalSection"
@@ -358,7 +365,9 @@ fn resolve_win32_op(name: &str) -> u32 {
         "WaitForSingleObject" => OP_SLEEP,
         "HeapAlloc" => OP_VIRTUAL_ALLOC,
         "PostQuitMessage" => OP_EXIT_PROCESS,
-        "DefWindowProcA" | "GetLastError" | "SetLastError" | "IsDebuggerPresent" => OP_UNKNOWN_API,
+        "DefWindowProcA" | "GetLastError" | "SetLastError" | "IsDebuggerPresent"
+        | "GetKeyState" | "GetAsyncKeyState" | "RegDeleteValueA" | "RegDeleteValueW"
+        | "RegEnumKeyExA" | "RegEnumValueA" => OP_UNKNOWN_API,
         "WSAStartup" => OP_WSA_STARTUP,
         "WSACleanup" => OP_WSA_CLEANUP,
         "socket" => OP_WINSOCK_SOCKET,
@@ -1341,6 +1350,26 @@ pub fn handle_win32_call(regs: &SyscallRegs) -> i64 {
             if let Some(ws) = sched::current_win_slot() {
                 let rgb = sched::with_current_mut(|p| p.text_color_rgb).unwrap_or(0x004A90E2);
                 app_host::fill_rect(ws, left, top, (right - left).max(1), (bottom - top).max(1), rgb);
+            }
+            1
+        }
+        OP_GET_WINDOW_RECT => {
+            if regs.rdx != 0 {
+                let (w, h) = sched::current_win_slot().map_or((640, 480), app_host::slot_size);
+                let mut rect = [0u8; 16];
+                rect[8..12].copy_from_slice(&(w as i32).to_le_bytes());
+                rect[12..16].copy_from_slice(&(h as i32).to_le_bytes());
+                let _ = uaccess::write_bytes(regs.rdx, &rect);
+            }
+            1
+        }
+        OP_GET_TEXT_EXTENT => {
+            let len = regs.r8 as i32;
+            if regs.r9 != 0 {
+                let mut sz = [0u8; 8];
+                sz[0..4].copy_from_slice(&(len.max(0) * 8).to_le_bytes());
+                sz[4..8].copy_from_slice(&16i32.to_le_bytes());
+                let _ = uaccess::write_bytes(regs.r9, &sz);
             }
             1
         }

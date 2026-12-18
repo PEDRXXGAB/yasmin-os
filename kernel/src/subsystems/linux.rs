@@ -261,11 +261,24 @@ pub fn spawn_libreoffice(from_shell: bool) -> Result<u64, &'static str> {
         if let Some(elf) = vfs::ramfs_read_file(exe)
             .or_else(|| crate::fs::ext2::read_file(exe, 32 * 1024 * 1024))
         {
+            for path in ["sharedcache/uno_packages", "user/uno_packages/cache/uno_packages", "user/extensions/shared", "user/extensions/bundled", "user/extensions/tmp"] {
+                vfs::ramfs_mkdir_p(&alloc::format!("/home/yasmin/office/{}", path));
+            }
+            let profile = "/home/yasmin/office/user/registrymodifications.xcu";
+            if vfs::ramfs_read_file(profile).is_none() {
+                vfs::ramfs_install_file(profile, br#"<?xml version="1.0" encoding="UTF-8"?>
+<oor:items xmlns:oor="http://openoffice.org/2001/registry" xmlns:xs="http://www.w3.org/2001/XMLSchema" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance">
+<item oor:path="/org.openoffice.Setup/L10N"><prop oor:name="ooLocale" oor:op="fuse"><value>en-US</value></prop></item>
+<item oor:path="/org.openoffice.Setup/Office"><prop oor:name="ooSetupInstCompleted" oor:op="fuse"><value>true</value></prop></item>
+</oor:items>
+"#);
+            }
             return spawn_elf_with_env(
                 "soffice.bin",
                 &elf,
                 &[exe, "--writer", "--norestore", "--nologo", "--nofirststartwizard",
-                  "-env:UserInstallation=file:///home/yasmin/office"],
+                  "-env:UserInstallation=file:///home/yasmin/office",
+                  "-env:UNO_SHARED_PACKAGES_CACHE=file:///home/yasmin/office/sharedcache"],
                 "/usr/lib/libreoffice/program",
                 None,
                 from_shell,
@@ -1537,7 +1550,7 @@ pub fn handle_syscall(regs: &mut SyscallRegs) -> i64 {
                 EINVAL
             }
         }
-        232 => {
+        232 | 281 => { // epoll_wait and epoll_pwait (same event layout)
             // epoll_wait(epfd, events_out, maxevents, timeout_ms)
             let Some(eh) = sched::get_fd(regs.rdi as usize) else { return EBADF; };
             let out_ptr = regs.rsi;
@@ -1663,7 +1676,7 @@ pub fn handle_syscall(regs: &mut SyscallRegs) -> i64 {
             let is_fixed = (flags & 0x10) != 0;
             let base = if is_fixed && vmm::high_reserved(req_addr, len as u64) {
                 req_addr
-            } else if (is_fixed || req_addr >= cur_brk.max(0x0010_0000)) && req_addr >= 0x1000 && req_addr.saturating_add(len as u64) < USER_STACK_BASE - 0x10_0000 {
+            } else if (is_fixed || req_addr >= cur_brk.max(0x1000_0000)) && req_addr >= 0x1000 && req_addr.saturating_add(len as u64) < USER_STACK_BASE - 0x10_0000 {
                 req_addr & !0xFFF
             } else {
                 cur_brk.max(0x1000_0000)
@@ -1764,7 +1777,7 @@ pub fn handle_syscall(regs: &mut SyscallRegs) -> i64 {
                                 let want = (req_len - copied).min(chunk.len());
                                 match vfs::poll_read(&h, &mut chunk[..want]) {
                                     ReadPoll::Ready(n) if n > 0 => {
-                                        let _ = uaccess::write_bytes(base + copied as u64, &chunk[..n]);
+                                        if !uaccess::write_bytes(base + copied as u64, &chunk[..n]) { return EFAULT; }
                                         copied += n;
                                         yield_acc += n;
                                         if yield_acc >= 512 * 1024 {
@@ -1803,23 +1816,23 @@ pub fn handle_syscall(regs: &mut SyscallRegs) -> i64 {
         }
         10 | 11 => 0,
 
-        // SYS_brk(addr)
+        // Never expose mmap regions to malloc as part of the contiguous brk heap.
         12 => {
             let req = regs.rdi;
-            let Some((cr3, cur_brk)) = sched::with_current_mut(|p| (p.cr3_phys, p.brk_or_heap)) else {
+            let Some((cr3, cur_brk)) = sched::with_current_mut(|p| (p.cr3_phys, p.linux_brk)) else {
                 return -12;
             };
-            if req == 0 || req <= cur_brk || req >= USER_STACK_BASE - 0x10_0000 {
+            if req == 0 || req <= cur_brk || req > 0x1000_0000 {
                 return cur_brk as i64;
             }
             let grow = (req - cur_brk) as usize;
             if let Some(added) = vmm::map_user_range_in_cr3(cr3, cur_brk, grow) {
                 let new_brk = (req + 0xFFF) & !0xFFF;
                 sched::with_current_mut(|p| {
-                    p.brk_or_heap = new_brk;
+                    p.linux_brk = new_brk;
                     p.pages_mapped += added;
                 });
-                sched::publish_heap_end(new_brk);
+                sched::publish_linux_brk(new_brk);
                 new_brk as i64
             } else {
                 cur_brk as i64
@@ -1879,6 +1892,13 @@ pub fn handle_syscall(regs: &mut SyscallRegs) -> i64 {
             }
         }
 
+        // faccessat / faccessat2 for absolute paths and AT_FDCWD.
+        269 | 439 => {
+            let Some(path) = uaccess::read_cstr(regs.rsi, 4096) else { return EFAULT; };
+            if !path.starts_with('/') && regs.rdi as i32 != -100 { return EBADF; }
+            if regs.rdx & !7 != 0 { return EINVAL; }
+            vfs::stat(&sched::current_cwd(), &path).map_or_else(|e| e, |_| 0)
+        }
         // SYS_access(path, mode)
         21 => {
             let Some(path) = uaccess::read_cstr(regs.rdi, 256) else {
@@ -1926,7 +1946,8 @@ pub fn handle_syscall(regs: &mut SyscallRegs) -> i64 {
         }
 
         // SYS_dup2(oldfd, newfd)
-        33 => {
+        // SYS_dup2(33) | SYS_dup3(292)
+        33 | 292 => {
             let oldfd = regs.rdi as usize;
             let newfd = regs.rsi as usize;
             if newfd >= vfs::MAX_FDS {
@@ -2135,6 +2156,7 @@ pub fn handle_syscall(regs: &mut SyscallRegs) -> i64 {
                 p.shared_cr3 = false;
                 p.clear_tid = 0;
                 p.brk_or_heap = img.initial_brk;
+                p.linux_brk = img.initial_brk;
                 p.pages_mapped = img.pages_mapped;
                 p.cmdline = img.cmdline.clone();
                 p.name = path.rsplit('/').next().unwrap_or(&path).into();
