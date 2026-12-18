@@ -55,7 +55,15 @@ pub struct NetStatus {
     pub tx_packets: u64,
 }
 
+struct PendingTcp {
+    local_port: u16,
+    peer: ([u8; 4], u16),
+    syn: bool,
+    frame: Vec<u8>,
+}
+
 struct NetStack {
+    pending_tcp: VecDeque<PendingTcp>,
     mac: [u8; 6],
     ip: [u8; 4],
     mask: [u8; 4],
@@ -286,12 +294,7 @@ impl NetStack {
             let _ = self.send_arp_request(target_ip);
             let deadline = idt::ticks() + 30;
             while idt::ticks() < deadline {
-                while let Some(frame) = nic_recv_frame() {
-                    self.rx_packets += 1;
-                    if frame.len() >= 14 && be16(&frame, 12) == ETH_TYPE_ARP {
-                        self.handle_arp(&frame[14..]);
-                    }
-                }
+                self.drain_rx();
                 if let Some((_, mac)) = self.arp_cache.iter().find(|(ip, _)| *ip == target_ip) {
                     return Some(*mac);
                 }
@@ -303,7 +306,32 @@ impl NetStack {
 
     /// Drena frames recebidos e responde ARP / ICMP Echo Request automaticamente
     fn poll_rx_once(&mut self) -> Option<Vec<u8>> {
-        let frame = nic_recv_frame()?;
+        for _ in 0..64 {
+            let frame = nic_recv_frame()?;
+            if let Some(other) = self.route_frame(frame) { return Some(other); }
+        }
+        None
+    }
+
+    fn drain_rx(&mut self) {
+        for _ in 0..64 {
+            let Some(frame) = nic_recv_frame() else { break; };
+            self.route_frame(frame);
+        }
+    }
+
+    fn poll_tcp(&mut self, port: u16, peer: Option<([u8; 4], u16)>) -> Option<Vec<u8>> {
+        let matches = |packet: &PendingTcp| {
+            packet.local_port == port && peer.map_or(packet.syn, |addr| addr == packet.peer)
+        };
+        let index = self.pending_tcp.iter().position(matches).or_else(|| {
+            self.drain_rx();
+            self.pending_tcp.iter().position(matches)
+        })?;
+        self.pending_tcp.remove(index).map(|packet| packet.frame)
+    }
+
+    fn route_frame(&mut self, frame: Vec<u8>) -> Option<Vec<u8>> {
         self.rx_packets += 1;
         if frame.len() < 14 {
             return None;
@@ -316,6 +344,24 @@ impl NetStack {
         if etype == ETH_TYPE_IPV4 && frame.len() >= 34 {
             let ip = &frame[14..];
             let ihl = ((ip[0] & 0x0F) as usize) * 4;
+            // DNS, ARP and the desktop share the NIC with all browser sockets.
+            if ip[9] == IP_PROTO_TCP {
+                let total = be16(ip, 2) as usize;
+                if ihl < 20 || total < ihl + 20 || total > ip.len() || ip[16..20] != self.ip {
+                    return None;
+                }
+                let tcp = &ip[ihl..total];
+                let header = (tcp[12] >> 4) as usize * 4;
+                if header < 20 || header > tcp.len() { return None; }
+                if self.pending_tcp.len() >= 512 { self.pending_tcp.pop_front(); }
+                self.pending_tcp.push_back(PendingTcp {
+                    local_port: be16(tcp, 2),
+                    peer: ([ip[12], ip[13], ip[14], ip[15]], be16(tcp, 0)),
+                    syn: tcp[13] & 0x12 == 0x02,
+                    frame,
+                });
+                return None;
+            }
             if ip.len() >= ihl && ip[9] == IP_PROTO_ICMP {
                 let icmp = &ip[ihl..];
                 if icmp.len() >= 8 && icmp[0] == 8 && self.ip != [0; 4] && ip[16..20] == self.ip {
@@ -361,6 +407,7 @@ pub fn init() {
         gateway: [0; 4],
         dns: [8, 8, 8, 8],
         dhcp_ok: false,
+        pending_tcp: VecDeque::new(),
         arp_cache: Vec::new(),
         rx_packets: 0,
         tx_packets: 0,
@@ -403,11 +450,7 @@ pub fn status() -> Option<NetStatus> {
 pub fn poll_background() {
     if let Some(mut g) = NET.try_lock() {
         if let Some(ref mut net) = *g {
-            for _ in 0..8 {
-                if net.poll_rx_once().is_none() && e1000::recv_frame().is_none() {
-                    break;
-                }
-            }
+            net.drain_rx();
         }
     }
 }
@@ -737,7 +780,7 @@ pub fn http_get(host_or_ip: &str, port: u16, path: &str) -> Result<String, &'sta
     let mut srv_ack = None;
     let deadline_syn = idt::ticks() + 200;
     while idt::ticks() < deadline_syn {
-        while let Some(frame) = net.poll_rx_once() {
+        while let Some(frame) = net.poll_tcp(src_port, Some((dst_ip, port))) {
             if frame.len() < 14 + 20 + 20 || be16(&frame, 12) != ETH_TYPE_IPV4 { continue; }
             let ip = &frame[14..];
             let ihl = ((ip[0] & 0x0F) as usize) * 4;
@@ -776,7 +819,7 @@ pub fn http_get(host_or_ip: &str, port: u16, path: &str) -> Result<String, &'sta
     let deadline_data = idt::ticks() + 250;
     while idt::ticks() < deadline_data {
         let mut got_fin = false;
-        while let Some(frame) = net.poll_rx_once() {
+        while let Some(frame) = net.poll_tcp(src_port, Some((dst_ip, port))) {
             if frame.len() < 14 + 20 + 20 || be16(&frame, 12) != ETH_TYPE_IPV4 { continue; }
             let ip = &frame[14..];
             let ihl = ((ip[0] & 0x0F) as usize) * 4;
@@ -870,7 +913,7 @@ impl TcpStream {
         }
         let deadline = idt::ticks() + timeout_ticks.max(1);
         while idt::ticks() < deadline {
-            while let Some(frame) = net.poll_rx_once() {
+            while let Some(frame) = net.poll_tcp(local_port, None) {
                 if frame.len() < 14 + 20 + 20 || be16(&frame, 12) != ETH_TYPE_IPV4 { continue; }
                 let ip = &frame[14..];
                 let ihl = ((ip[0] & 0x0F) as usize) * 4;
@@ -925,7 +968,7 @@ impl TcpStream {
         let mut srv_ack = None;
         let deadline = idt::ticks() + 200;
         while idt::ticks() < deadline {
-            while let Some(frame) = net.poll_rx_once() {
+            while let Some(frame) = net.poll_tcp(src_port, Some((dst_ip, dst_port))) {
                 if frame.len() < 14 + 20 + 20 || be16(&frame, 12) != ETH_TYPE_IPV4 { continue; }
                 let ip = &frame[14..];
                 let ihl = ((ip[0] & 0x0F) as usize) * 4;
@@ -966,7 +1009,7 @@ impl TcpStream {
         let Some(net) = guard.as_mut() else { return; };
         let deadline = idt::ticks() + wait_limit_ticks;
         loop {
-            while let Some(frame) = net.poll_rx_once() {
+            while let Some(frame) = net.poll_tcp(self.src_port, Some((self.dst_ip, self.dst_port))) {
                 if frame.len() < 14 + 20 + 20 || be16(&frame, 12) != ETH_TYPE_IPV4 { continue; }
                 let ip = &frame[14..];
                 let ihl = ((ip[0] & 0x0F) as usize) * 4;
@@ -981,21 +1024,28 @@ impl TcpStream {
                 let seg_seq = be32(tcp, 4);
                 let flags = tcp[13];
                 let payload = &tcp[doff..];
-                if !payload.is_empty() && seg_seq == self.peer_seq {
-                    self.rx_buf.extend(payload.iter().copied());
-                    self.peer_seq = self.peer_seq.wrapping_add(payload.len() as u32);
-                    let ack_seg = build_tcp_segment(net.ip, self.dst_ip, self.src_port, self.dst_port, self.my_seq, self.peer_seq, 0x10, &[]);
-                    let _ = net.build_ipv4(self.dst_mac, self.dst_ip, IP_PROTO_TCP, &ack_seg);
-                }
-                if (flags & 0x01) != 0 {
-                    self.peer_seq = self.peer_seq.wrapping_add(1);
-                    let fin_ack = build_tcp_segment(net.ip, self.dst_ip, self.src_port, self.dst_port, self.my_seq, self.peer_seq, 0x10, &[]);
-                    let _ = net.build_ipv4(self.dst_mac, self.dst_ip, IP_PROTO_TCP, &fin_ack);
+                if flags & 0x04 != 0 {
                     self.closed = true;
+                    break;
                 }
-                if (flags & 0x04) != 0 {
-                    self.closed = true;
+                if payload.is_empty() && flags & 0x01 == 0 { continue; }
+
+                // Only deliver contiguous bytes. Repeat the cumulative ACK on
+                // gaps and retransmissions so the sender can recover a loss.
+                let skip = self.peer_seq.wrapping_sub(seg_seq) as usize;
+                if skip <= payload.len() {
+                    let fresh = &payload[skip..];
+                    self.rx_buf.extend(fresh.iter().copied());
+                    self.peer_seq = self.peer_seq.wrapping_add(fresh.len() as u32);
+                    if flags & 0x01 != 0 {
+                        self.peer_seq = self.peer_seq.wrapping_add(1);
+                        self.closed = true;
+                    }
                 }
+                let ack = build_tcp_segment(net.ip, self.dst_ip, self.src_port,
+                    self.dst_port, self.my_seq, self.peer_seq, 0x10, &[]);
+                let _ = net.build_ipv4(self.dst_mac, self.dst_ip, IP_PROTO_TCP, &ack);
+                if self.closed { break; }
             }
             if !self.rx_buf.is_empty() || self.closed || idt::ticks() >= deadline {
                 break;
@@ -1019,7 +1069,7 @@ impl TcpStream {
 impl TcpStream {
     pub fn poll_readable(&mut self) -> bool {
         if self.rx_buf.is_empty() && !self.closed {
-            self.pump_rx(1);
+            self.pump_rx(0);
         }
         !self.rx_buf.is_empty() || self.closed
     }
@@ -1029,7 +1079,7 @@ impl TcpStream {
             return Some(0);
         }
         if self.rx_buf.is_empty() && !self.closed {
-            self.pump_rx(2);
+            self.pump_rx(0);
         }
         if self.rx_buf.is_empty() {
             return if self.closed { Some(0) } else { None };

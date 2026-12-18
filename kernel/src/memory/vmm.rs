@@ -259,6 +259,10 @@ pub fn user_range_ok(vaddr: u64, len: usize, need_write: bool) -> bool {
     true
 }
 
+pub fn user_page_present(addr: u64) -> bool {
+    user_page_ok(current_cr3(), HHDM_OFFSET.load(Ordering::Relaxed), addr, false)
+}
+
 fn user_page_ok(cr3: u64, hhdm: u64, vaddr: u64, need_write: bool) -> bool {
     let idx = [
         ((vaddr >> 39) & 0x1FF) as usize,

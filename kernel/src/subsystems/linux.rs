@@ -95,7 +95,12 @@ pub fn try_handle_demand_page_fault(fault_addr: u64) -> bool {
     let Some(m) = found else { return false; };
     // Mapeia janela de 64 KB (16 paginas) por #PF para reduzir roundtrips de fault em 4x!
     let win_start = page;
-    let win_len = ((m.end - win_start) as usize).min(65536);
+    // A backwards fault must not overwrite relocated pages already in memory.
+    if vmm::user_page_present(page) { return false; }
+    let limit = ((m.end - page) as usize).min(131_072);
+    let win_len = (4096..limit).step_by(4096)
+        .find(|&offset| vmm::user_page_present(page + offset as u64))
+        .unwrap_or(limit);
     let Some(added) = vmm::map_user_range_in_cr3(cr3, win_start, win_len) else {
         return false;
     };
@@ -186,8 +191,45 @@ pub fn spawn_linux_path(path: &str, from_shell: bool) -> Result<u64, &'static st
     let bytes = vfs::ramfs_read_file(path)
         .or_else(|| crate::fs::ext2::read_file(path, 16 * 1024 * 1024))
         .ok_or("Binario Linux nao encontrado em /usr ou /rootfs")?;
+    if bytes.starts_with(b"#!") {
+        if let Some(line) = bytes[2..].split(|&b| b == b'\n' || b == b'\r').next() {
+            if let Ok(shebang) = core::str::from_utf8(line) {
+                let interp = shebang.trim().split_whitespace().next().unwrap_or("/bin/sh");
+                if let Some(ibytes) = vfs::ramfs_read_file(interp)
+                    .or_else(|| crate::fs::ext2::read_file(interp, 16 * 1024 * 1024))
+                {
+                    let iname = interp.rsplit('/').next().unwrap_or(interp);
+                    return spawn_elf_with_env(iname, &ibytes, &[interp, path], "/", None, from_shell);
+                }
+            }
+        }
+    }
     let name = path.rsplit('/').next().unwrap_or(path);
     spawn_elf_with_env(name, &bytes, &[path], "/", None, from_shell)
+}
+
+pub fn spawn_libreoffice(from_shell: bool) -> Result<u64, &'static str> {
+    if sched::has_running_name("soffice.bin") {
+        return Err("LibreOffice ja esta em execucao!");
+    }
+    for exe in [
+        "/usr/lib/libreoffice/program/soffice.bin",
+        "/opt/libreoffice/program/soffice.bin",
+    ] {
+        if let Some(elf) = vfs::ramfs_read_file(exe)
+            .or_else(|| crate::fs::ext2::read_file(exe, 32 * 1024 * 1024))
+        {
+            return spawn_elf_with_env(
+                "soffice.bin",
+                &elf,
+                &[exe, "--writer", "--norestore", "--nologo"],
+                "/usr/lib/libreoffice/program",
+                None,
+                from_shell,
+            );
+        }
+    }
+    Err("LibreOffice ausente (execute YASMIN_LIBREOFFICE=1 ou instale .deb)")
 }
 
 /// Cria um processo Linux ELF64 em Ring 3 com CR3 isolado, `argc`/`argv` reais na pilha,
@@ -671,7 +713,11 @@ pub fn handle_syscall(regs: &mut SyscallRegs) -> i64 {
         // SYS_poll(7) | SYS_ppoll(271) — usado por libwayland-client.so.0, GLib e Gecko!
         7 | 271 => {
             let fds_ptr = regs.rdi;
-            let nfds = (regs.rsi as usize).min(32);
+            let nfds = regs.rsi as usize;
+            if nfds > vfs::MAX_FDS { return EINVAL; }
+            // Snapshot pollfd once. Repeated heap allocations for each descriptor
+            // on every timer tick made Gecko's event loop expensive.
+            let Some(mut entries) = uaccess::read_bytes(fds_ptr, nfds * 8) else { return EFAULT; };
             let wait_ms: u64 = if regs.rax == 7 {
                 let t = regs.rdx as i32;
                 if t == 0 { 0 } else if t < 0 { 50 } else { (t as u64).min(50) }
@@ -688,9 +734,7 @@ pub fn handle_syscall(regs: &mut SyscallRegs) -> i64 {
             let wait_ticks = (wait_ms / 10).max(usize::from(wait_ms > 0) as u64);
             loop {
                 let mut ready = 0i64;
-                for i in 0..nfds {
-                    let entry_ptr = fds_ptr + (i as u64) * 8;
-                    let Some(b) = uaccess::read_bytes(entry_ptr, 8) else { return EFAULT; };
+                for b in entries.chunks_exact_mut(8) {
                     let fd = i32::from_le_bytes([b[0], b[1], b[2], b[3]]);
                     let events = i16::from_le_bytes([b[4], b[5]]);
                     let mut revents: i16 = 0;
@@ -740,12 +784,19 @@ pub fn handle_syscall(regs: &mut SyscallRegs) -> i64 {
                                 }
                                 _ => { revents |= events & 5; }
                             }
+                        } else {
+                            revents = 0x20; // POLLNVAL
                         }
                     }
                     if revents != 0 { ready += 1; }
-                    let _ = uaccess::write_bytes(entry_ptr + 6, &revents.to_le_bytes());
+                    b[6..8].copy_from_slice(&revents.to_le_bytes());
                 }
                 if ready > 0 || wait_ms == 0 || idt::ticks().saturating_sub(start_ticks) >= wait_ticks {
+                    for (i, b) in entries.chunks_exact(8).enumerate() {
+                        if !uaccess::write_bytes(fds_ptr + i as u64 * 8 + 6, &b[6..8]) {
+                            return EFAULT;
+                        }
+                    }
                     return ready;
                 }
                 sched::sleep_current_ms(5);
@@ -995,7 +1046,8 @@ pub fn handle_syscall(regs: &mut SyscallRegs) -> i64 {
             for i in 0..iov_len {
                 let Some(iv) = uaccess::read_bytes(iov_ptr + (i as u64) * 16, 16) else { return EFAULT; };
                 let base = rd_u64(&iv, 0);
-                let len = (rd_u64(&iv, 8) as usize).min(16384);
+                let requested = rd_u64(&iv, 8) as usize;
+                let len = requested.min(vfs::PIPE_CAPACITY);
                 if len == 0 { continue; }
                 let Some(bytes) = uaccess::read_bytes(base, len) else { return EFAULT; };
                 match vfs::poll_write(&h, &bytes) {
@@ -1008,7 +1060,7 @@ pub fn handle_syscall(regs: &mut SyscallRegs) -> i64 {
                             }
                         }
                         total += n;
-                        if n < len { break; }
+                        if n < requested { break; }
                     }
                     WritePoll::WouldBlock if total == 0 => return -11,
                     WritePoll::BrokenPipe if total == 0 => return EPIPE,
@@ -1039,7 +1091,8 @@ pub fn handle_syscall(regs: &mut SyscallRegs) -> i64 {
             for i in 0..iov_len {
                 let Some(iv) = uaccess::read_bytes(iov_ptr + (i as u64) * 16, 16) else { return EFAULT; };
                 let base = rd_u64(&iv, 0);
-                let len = (rd_u64(&iv, 8) as usize).min(16384);
+                let requested = rd_u64(&iv, 8) as usize;
+                let len = requested.min(vfs::PIPE_CAPACITY);
                 if len == 0 { continue; }
                 let mut buf = alloc::vec![0u8; len];
                 let read = loop {
@@ -1061,7 +1114,7 @@ pub fn handle_syscall(regs: &mut SyscallRegs) -> i64 {
                             }
                             for r in &mut stream.rights { r.0 -= n; }
                         }
-                        if n < len { break; }
+                        if n < requested { break; }
                     }
                     ReadPoll::WouldBlock => { blocked = true; break; }
                     _ => break,
@@ -1399,9 +1452,8 @@ pub fn handle_syscall(regs: &mut SyscallRegs) -> i64 {
                     let events = rd_u32(&ev, 0);
                     let data = rd_u64(&ev, 4);
                     watches.retain(|w| w.0 != target_fd);
-                    if watches.len() < 32 {
-                        watches.push((target_fd, events, data));
-                    }
+                    if watches.len() >= vfs::MAX_FDS { return -28; }
+                    watches.push((target_fd, events, data));
                 }
                 0
             } else {
@@ -1934,7 +1986,8 @@ pub fn handle_syscall(regs: &mut SyscallRegs) -> i64 {
                     return EFAULT;
                 };
                 let base = u64::from_le_bytes(pair[0..8].try_into().unwrap());
-                let ilen = (u64::from_le_bytes(pair[8..16].try_into().unwrap()) as usize).min(16384);
+                let requested = rd_u64(&pair, 8) as usize;
+                let ilen = requested.min(vfs::PIPE_CAPACITY);
                 if ilen == 0 { continue; }
                 let Some(kbuf) = uaccess::read_bytes(base, ilen) else {
                     return EFAULT;
@@ -1946,9 +1999,10 @@ pub fn handle_syscall(regs: &mut SyscallRegs) -> i64 {
                             p.pid
                         }).unwrap_or(0);
                         serial_println!("[PID {} stdout] {}",pid,String::from_utf8_lossy(&kbuf).trim_end());
-                        total+=kbuf.len();
+                        total += kbuf.len();
+                        if ilen < requested { break; }
                     }
-                    WritePoll::Ready(n) => {total += n; if n < ilen {break;}}
+                    WritePoll::Ready(n) => {total += n; if n < requested { break; }}
                     _ => break,
                 }
             }
@@ -2602,6 +2656,8 @@ pub fn handle_syscall(regs: &mut SyscallRegs) -> i64 {
             }
             0
         }
+        // SYS_fadvise64(221) -> 0
+        221 => 0,
         // SYS_inotify_init(253) | 254 | 255 | 294 -> -ENOSYS silencioso (evita loop em EventFd)
         253 | 254 | 255 | 294 => -38,
         // SYS_statx(332)(dirfd, pathname, flags, mask, statxbuf)

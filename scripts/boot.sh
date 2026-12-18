@@ -19,7 +19,10 @@ fi
 
 cpus=4
 # Auxiliary CPUs currently spin without running user threads.
-if [[ ${disk##*/} == disk_firefox.img ]]; then cpus=1; fi
+if [[ ${disk##*/} == disk_firefox.img ]]; then
+    cpus=1
+    ram=${3:-6G}
+fi
 args=(-M q35 "${cpu_args[@]}" -smp "${YASMIN_CPUS:-$cpus}" -m "$ram" -boot order=d -rtc base=utc
       -cdrom "$iso"
       -drive "id=disk_c,file=$disk,if=none,format=raw" -device ide-hd,drive=disk_c,bus=ide.0

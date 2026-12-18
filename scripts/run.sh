@@ -306,10 +306,14 @@ fi
 
 VM_DISK=disk_c.img
 VM_RAM=512M
-if [[ "${YASMIN_FIREFOX:-0}" == 1 ]]; then
+if [[ "${YASMIN_LIBREOFFICE:-0}" == 1 ]]; then
+    [[ -f disk_libreoffice.img ]] || ./scripts/prepare_libreoffice_disk.sh
+    VM_DISK=disk_libreoffice.img
+    VM_RAM=6G
+elif [[ "${YASMIN_FIREFOX:-0}" == 1 ]]; then
     [[ -f disk_firefox.img ]] || ./scripts/prepare_firefox_disk.sh
     VM_DISK=disk_firefox.img
-    VM_RAM=4G
+    VM_RAM=6G
 fi
 
 if [ "${YASMIN_BUILD_ONLY:-0}" = "1" ]; then

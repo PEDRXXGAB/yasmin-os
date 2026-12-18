@@ -44,9 +44,9 @@ pub const ESPIPE: i64 = -29;
 pub const EPIPE: i64 = -32;
 pub const ENOTEMPTY: i64 = -39;
 
-pub const MAX_FDS: usize = 128;
+pub const MAX_FDS: usize = 256;
 const MAX_VFS_FILE_SIZE: usize = 16 * 1024 * 1024; // 16 MB por arquivo em buffer VFS (suporta libcairo/libgtk-3!)
-pub const PIPE_CAPACITY: usize = 16 * 1024;
+pub const PIPE_CAPACITY: usize = 64 * 1024;
 
 #[derive(Clone, Debug)]
 pub struct VfsStat {
@@ -73,11 +73,24 @@ fn unix_dir(path:&str)->bool{
 }
 static RAMFS: Mutex<Vec<(String, Vec<u8>)>> = Mutex::new(Vec::new());
 
+const MAX_RAM_FILES: usize = 1024;
+
+fn regular_inode(cluster: u32, filename: &str) -> u64 {
+    let mut ino = 0xcbf29ce484222325u64 ^ u64::from(cluster);
+    for &byte in filename.as_bytes() {
+        ino = (ino ^ u64::from(byte)).wrapping_mul(0x100000001b3);
+    }
+    ino.max(100)
+}
+
 fn ramfs_save(name: &str, data: &[u8]) {
     let mut fs = RAMFS.lock();
-    if let Some(e) = fs.iter_mut().find(|(n, _)| n.eq_ignore_ascii_case(name)) {
+    let unix = is_writable_unix_overlay(name);
+    if let Some(e) = fs.iter_mut().find(|(n, _)| {
+        if unix { n == name } else { n.eq_ignore_ascii_case(name) }
+    }) {
         e.1 = data.to_vec();
-    } else if fs.len() < 64 {
+    } else if !unix && fs.len() < MAX_RAM_FILES {
         fs.push((String::from(name), data.to_vec()));
     }
 }
@@ -135,6 +148,13 @@ user_pref("browser.newtabpage.enabled", false);
 user_pref("browser.newtab.preload", false);
 user_pref("dom.ipc.processPrelaunch.enabled", false);
 user_pref("layout.frame_rate", 30);
+user_pref("network.http.max-connections", 24);
+user_pref("network.http.max-persistent-connections-per-server", 4);
+user_pref("network.http.speculative-parallel-limit", 0);
+user_pref("network.prefetch-next", false);
+user_pref("browser.cache.disk.enable", false);
+user_pref("browser.cache.memory.capacity", 16384);
+user_pref("browser.sessionstore.interval", 60000);
 user_pref("browser.startup.homepage_override.mstone", "ignore");
 user_pref("trailhead.firstrun.didSeeAboutWelcome", true);
 user_pref("datareporting.policy.dataSubmissionPolicyBypassNotification", true);
@@ -149,6 +169,8 @@ user_pref("media.hardware-video-decoding.enabled", false);
 user_pref("accessibility.force_disabled", 1);
 user_pref("network.dns.disableIPv6", true);
 user_pref("browser.tabs.remote.autostart.2", false);
+user_pref("media.rdd-process.enabled", false);
+user_pref("network.process.enabled", false);
 "#;
     files.push((String::from(path), prefs.to_vec()));
 }
@@ -671,8 +693,8 @@ pub fn stat(cwd: &str, raw_path: &str) -> Result<VfsStat, i64> {
             return Ok(VfsStat { is_dir: true, is_dev: false, size: 4096, ino: 9991 });
         }
         let fs = RAMFS.lock();
-        if let Some((idx, (_, d))) = fs.iter().enumerate().find(|(_, (n, _))| n == trimmed) {
-            return Ok(VfsStat { is_dir: false, is_dev: false, size: d.len() as u64, ino: 20000 + idx as u64 });
+        if let Some((_, d)) = fs.iter().find(|(n, _)| n == trimmed) {
+            return Ok(VfsStat { is_dir: false, is_dev: false, size: d.len() as u64, ino: regular_inode(RAMDISK_CLUSTER, trimmed) });
         }
         return Err(ENOENT);
     }
@@ -864,19 +886,17 @@ pub fn open(cwd: &str, raw_path: &str, flags: u32) -> Result<FileHandle, i64> {
         let create = (flags & O_CREAT) != 0;
         let trunc = (flags & O_TRUNC) != 0;
         let append = (flags & O_APPEND) != 0;
-        let existing = {
-            let fs = RAMFS.lock();
-            fs.iter().find(|(n, _)| n == trimmed).map(|(_, d)| d.clone())
-        };
-        let data = match existing {
-            Some(d) => if trunc && writable { Vec::new() } else { d },
-            None => {
-                if create || writable {
-                    ramfs_save(trimmed, &[]);
-                    Vec::new()
-                } else {
-                    return Err(ENOENT);
-                }
+        let data = {
+            let mut fs = RAMFS.lock();
+            if let Some((_, bytes)) = fs.iter_mut().find(|(n, _)| n == trimmed) {
+                if create && flags & O_EXCL != 0 { return Err(EEXIST); }
+                if trunc && writable { bytes.clear(); }
+                bytes.clone()
+            } else {
+                if !create { return Err(ENOENT); }
+                if fs.len() >= MAX_RAM_FILES { return Err(ENOSPC); }
+                fs.push((String::from(trimmed), Vec::new()));
+                Vec::new()
             }
         };
         let pos = if append { data.len() } else { 0 };
@@ -889,7 +909,7 @@ pub fn open(cwd: &str, raw_path: &str, flags: u32) -> Result<FileHandle, i64> {
                 readable,
                 writable,
                 append,
-                dirty: create || trunc,
+                dirty: false,
             },
         })));
     }
@@ -1254,9 +1274,11 @@ pub fn poll_read(handle: &FileHandle, dst: &mut [u8]) -> ReadPoll {
             let mut p = pipe.lock();
             if !p.buf.is_empty() {
                 let n = p.buf.len().min(dst.len());
-                for slot in &mut dst[..n] {
-                    *slot = p.buf.pop_front().unwrap_or(0);
-                }
+                let (first, second) = p.buf.as_slices();
+                let split = n.min(first.len());
+                dst[..split].copy_from_slice(&first[..split]);
+                dst[split..n].copy_from_slice(&second[..n - split]);
+                p.buf.drain(..n);
                 ReadPoll::Ready(n)
             } else if p.writers == 0 {
                 ReadPoll::Ready(0) // EOF!
@@ -1490,15 +1512,11 @@ pub fn fstat(handle: &FileHandle) -> VfsStat {
     let file = handle.lock();
     match &file.kind {
         OpenFileKind::Regular { dir_cluster, filename, data, .. } => {
-            let mut ino: u64 = 0xcbf29ce484222325 ^ (*dir_cluster as u64);
-            for b in filename.as_bytes() {
-                ino = (ino ^ (*b as u64)).wrapping_mul(0x100000001b3);
-            }
             VfsStat {
                 is_dir: false,
                 is_dev: false,
                 size: data.len() as u64,
-                ino: ino.max(100),
+                ino: regular_inode(*dir_cluster, filename),
             }
         }
         OpenFileKind::Directory { entries, .. } => VfsStat {

@@ -977,6 +977,10 @@ impl Shell {
                 Ok(pid)=>self.push_line(&format!("[Firefox ESR] Iniciando PID {} via Wayland",pid)),
                 Err(e)=>self.push_line(&format!("[Firefox ESR] {}",e)),
             },
+            "LIBREOFFICE" => match crate::subsystems::linux::spawn_libreoffice(true) {
+                Ok(pid)=>self.push_line(&format!("[LibreOffice] Iniciando PID {} via Wayland",pid)),
+                Err(e)=>self.push_line(&format!("[LibreOffice] {}",e)),
+            },
             "RUN" | "START" => {
                 if arg.is_empty() {
                     self.push_line("Uso: run <app> [args...]");
