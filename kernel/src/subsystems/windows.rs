@@ -84,6 +84,9 @@ const OP_ELLIPSE: u32 = 0x0001_0048;
 const OP_RECTANGLE: u32 = 0x0001_0049;
 const OP_GET_WINDOW_RECT: u32 = 0x0001_004A;
 const OP_GET_TEXT_EXTENT: u32 = 0x0001_004B;
+const OP_REG_DELETE_VALUE: u32 = 0x0001_004C;
+const OP_REG_ENUM_VALUE: u32 = 0x0001_004D;
+const OP_BITBLT: u32 = 0x0001_004E;
 const OP_UNKNOWN_API: u32 = 0x0001_00FF;
 
 static NEXT_WIN_PID: AtomicU64 = AtomicU64::new(2000);
@@ -352,7 +355,7 @@ fn resolve_win32_op(name: &str) -> u32 {
         "GetWindowRect" => OP_GET_WINDOW_RECT,
         "GetTextExtentPoint32A" | "GetTextExtentPoint32W" => OP_GET_TEXT_EXTENT,
         "MoveWindow" | "CreateCompatibleDC" | "CreateCompatibleBitmap" | "SelectObject"
-        | "CreateFontA" | "CreateFontW" | "BitBlt" | "StretchBlt"
+        | "CreateFontA" | "CreateFontW" | "StretchBlt"
         | "CreateDialogParamA" | "DialogBoxParamA"
         | "ShowWindow" | "GetDC" | "BeginPaint" | "DeleteObject" | "TranslateMessage" | "DispatchMessageA"
         | "SetBkMode" | "RegisterClassA" | "RegisterClassExA" | "LoadCursorA" | "LoadIconA"
@@ -365,9 +368,11 @@ fn resolve_win32_op(name: &str) -> u32 {
         "WaitForSingleObject" => OP_SLEEP,
         "HeapAlloc" => OP_VIRTUAL_ALLOC,
         "PostQuitMessage" => OP_EXIT_PROCESS,
+        "BitBlt" => OP_BITBLT,
+        "RegDeleteValueA" | "RegDeleteValueW" => OP_REG_DELETE_VALUE,
+        "RegEnumValueA" | "RegEnumKeyExA" => OP_REG_ENUM_VALUE,
         "DefWindowProcA" | "GetLastError" | "SetLastError" | "IsDebuggerPresent"
-        | "GetKeyState" | "GetAsyncKeyState" | "RegDeleteValueA" | "RegDeleteValueW"
-        | "RegEnumKeyExA" | "RegEnumValueA" => OP_UNKNOWN_API,
+        | "GetKeyState" | "GetAsyncKeyState" => OP_UNKNOWN_API,
         "WSAStartup" => OP_WSA_STARTUP,
         "WSACleanup" => OP_WSA_CLEANUP,
         "socket" => OP_WINSOCK_SOCKET,
@@ -1350,6 +1355,50 @@ pub fn handle_win32_call(regs: &SyscallRegs) -> i64 {
             if let Some(ws) = sched::current_win_slot() {
                 let rgb = sched::with_current_mut(|p| p.text_color_rgb).unwrap_or(0x004A90E2);
                 app_host::fill_rect(ws, left, top, (right - left).max(1), (bottom - top).max(1), rgb);
+            }
+            1
+        }
+        OP_REG_DELETE_VALUE => {
+            let Some(kname) = uaccess::read_cstr(regs.rdx, 64) else { return 2; };
+            let mut reg = WIN_REGISTRY.lock();
+            ensure_registry_loaded(&mut reg);
+            let before = reg.len();
+            reg.retain(|(ek, _)| !ek.eq_ignore_ascii_case(&kname));
+            if reg.len() < before {
+                save_registry_disk(&reg);
+                0 // ERROR_SUCCESS
+            } else {
+                2 // ERROR_FILE_NOT_FOUND
+            }
+        }
+        OP_REG_ENUM_VALUE => {
+            let idx = regs.rdx as usize;
+            let name_ptr = regs.r8;
+            let len_ptr = regs.r9;
+            let mut reg = WIN_REGISTRY.lock();
+            ensure_registry_loaded(&mut reg);
+            if let Some((k, _)) = reg.get(idx) {
+                let mut bytes = k.as_bytes().to_vec();
+                bytes.push(0);
+                if name_ptr != 0 {
+                    let _ = uaccess::write_bytes(name_ptr, &bytes);
+                }
+                if len_ptr != 0 {
+                    let _ = uaccess::write_u32(len_ptr, (bytes.len() - 1) as u32);
+                }
+                0 // ERROR_SUCCESS
+            } else {
+                259 // ERROR_NO_MORE_ITEMS
+            }
+        }
+        OP_BITBLT => {
+            if let Some(ws) = sched::current_win_slot() {
+                let dx = regs.rdx as i32;
+                let dy = regs.r8 as i32;
+                let w = (regs.r9 as i32).clamp(1, 1024);
+                let h = uaccess::read_i32(regs.user_rsp + 40).unwrap_or(16).clamp(1, 768);
+                let rgb = sched::with_current_mut(|p| p.text_color_rgb).unwrap_or(0x004A90E2);
+                app_host::fill_rect(ws, dx, dy, w, h, rgb);
             }
             1
         }

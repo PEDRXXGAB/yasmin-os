@@ -467,6 +467,27 @@ pub fn client_write(client_id: usize, data: &[u8], passed_fds: &mut VecDeque<Fil
                         cli.set_obj(surface_id, WlObj::Surface { win_slot, attached_buf, title });
                     }
                 }
+                // xdg_toplevel::set_fullscreen(11) | unset_fullscreen(12)
+                (WlObj::XdgToplevel { surface_id }, 11 | 12) => {
+                    let (w, h) = if opcode == 11 { (1264u32, 740u32) } else { (1000u32, 620u32) };
+                    let state = if opcode == 11 { 2u32 } else { 1u32 }; // FULLSCREEN | MAXIMIZED
+                    let mut cfg = Vec::new();
+                    for v in [w, h, 8u32, state, 4u32] {
+                        WlClient::push_u32(&mut cfg, v);
+                    }
+                    cli.push_event(obj_id, 0, &cfg);
+                    let xdg_id = cli.objects.iter().find_map(|(id, o)| match o {
+                        WlObj::XdgSurface { surface_id: sid } if *sid == surface_id => Some(*id),
+                        _ => None,
+                    });
+                    if let Some(xid) = xdg_id {
+                        let serial = cli.next_serial;
+                        cli.next_serial += 1;
+                        cli.push_event(xid, 0, &serial.to_le_bytes());
+                    }
+                }
+                // wl_surface::set_opaque_region(4) | set_input_region(5)
+                (WlObj::Surface { .. }, 4 | 5) => {}
                 // wl_surface::attach(buffer_id, x, y)
                 (WlObj::Surface { win_slot, title, .. }, 1) => {
                     let buf_id = rd_u32(&payload, 0);

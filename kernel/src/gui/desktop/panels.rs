@@ -385,6 +385,12 @@ impl Desktop {
                 out.push((String::from(lbl), String::from(cmd)));
             }
         }
+        for (name, exec) in crate::fs::deb::list_desktop_entries() {
+            let cmd = alloc::format!("@DEB:{}", exec);
+            if name.to_ascii_uppercase().contains(&q) || exec.to_ascii_uppercase().contains(&q) {
+                out.push((name, cmd));
+            }
+        }
         let root = fat32::root_cluster();
         for dir_name in ["WINDOWS", "LINUX"] {
             if let Some(d) = fat32::find_entry(root, dir_name).filter(|e| e.is_dir) {
@@ -463,6 +469,15 @@ impl Desktop {
                 match crate::subsystems::linux::spawn_libreoffice(false) {
                     Ok(_) => self.show_toast("LibreOffice", "Iniciando Writer via Wayland..."),
                     Err(e) => self.show_toast("LibreOffice", e),
+                }
+                self.redraw_all(sh);
+                ClickAction::None
+            }
+            s if s.starts_with("@DEB:") => {
+                let exec = &s[5..];
+                match crate::subsystems::linux::spawn_linux_path(exec, false) {
+                    Ok(_) => self.show_toast("App .deb", exec),
+                    Err(e) => self.show_toast("App .deb", e),
                 }
                 self.redraw_all(sh);
                 ClickAction::None
