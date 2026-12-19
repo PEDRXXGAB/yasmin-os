@@ -164,6 +164,17 @@ impl Desktop {
                     }
                 }
             }
+            "LNK" => {
+                if let Some(pos) = bytes.windows(3).position(|w| w == b"C:\\" || w == b"c:\\") {
+                    let end = bytes[pos..].iter().position(|&b| b == 0 || b < 0x20).unwrap_or(bytes.len() - pos).min(128);
+                    let target = String::from_utf8_lossy(&bytes[pos..pos + end]).into_owned();
+                    self.show_toast("Atalho .LNK", &target);
+                    self.redraw_all(sh);
+                } else {
+                    self.show_toast("Atalho .LNK", "Alvo nao encontrado no arquivo .LNK");
+                    self.redraw_all(sh);
+                }
+            }
             "DEB" => {
                 match crate::fs::deb::install_deb(&bytes) {
                     Ok(rep) => {

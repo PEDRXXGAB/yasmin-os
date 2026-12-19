@@ -482,6 +482,20 @@ pub fn client_write(client_id: usize, data: &[u8], passed_fds: &mut VecDeque<Fil
                         cli.set_obj(surface_id, WlObj::Surface { win_slot, attached_buf, title });
                     }
                 }
+                // xdg_toplevel::set_app_id(app_id)
+                (WlObj::XdgToplevel { surface_id }, 3) => {
+                    let (app_id, _) = rd_str(&payload, 0);
+                    if !app_id.is_empty() {
+                        if let Some(WlObj::Surface { win_slot, attached_buf, title }) = cli.get_obj(surface_id) {
+                            if title == "Wayland Client (Aero)" || title.is_empty() {
+                                if let Some(ws) = win_slot {
+                                    app_host::set_title(ws, &app_id);
+                                }
+                                cli.set_obj(surface_id, WlObj::Surface { win_slot, attached_buf, title: app_id });
+                            }
+                        }
+                    }
+                }
                 // xdg_toplevel::set_fullscreen(11) | unset_fullscreen(12)
                 (WlObj::XdgToplevel { surface_id }, 11 | 12) => {
                     let (w, h) = if opcode == 11 { (1264u32, 740u32) } else { (1000u32, 620u32) };
@@ -799,7 +813,7 @@ pub fn client_has_events(client_id: usize) -> bool {
 
 fn ascii_to_evdev(ch: char) -> Option<(u32, bool)> {
     Some(match ch {
-        '1' => (2, false), '!' => (2, true),
+        '\x1b' => (1,false), '1' => (2, false), '!' => (2, true),
         '2' => (3, false), '@' => (3, true),
         '3' => (4, false), '#' => (4, true),
         '4' => (5, false), '$' => (5, true),

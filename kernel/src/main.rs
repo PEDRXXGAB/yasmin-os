@@ -396,6 +396,18 @@ pub unsafe extern "C" fn kmain() -> ! {
             } else if desktop.is_notepad_active() {
                 if desktop.handle_notepad_key(ev) { dirty_notepad = true; }
             } else if let Some(slot) = desktop.active_app_slot() {
+                // The PS/2 driver has already composed ABNT2 dead keys.
+                if let KeyEvent::Char(ch) = ev
+                    && !ch.is_ascii()
+                    && let Some(i) = "áéíóúàãõâêôç".chars().position(|c| ch.to_lowercase().next() == Some(c))
+                    && gui::wayland::owns_slot(slot) {
+                    let code = [16,17,18,19,20,21,22,23,24,25,30,31][i];
+                    let mods = 128 | ch.is_uppercase() as u8;
+                    if let Some(pid) = app_host::push_event(slot,AppEvent::WaylandKey{code,mods}) {
+                        sched::wake_pid(pid);
+                    }
+                    continue;
+                }
                 let ch = match ev {
                     KeyEvent::Char(c) if c.is_ascii() => c as u8,
                     KeyEvent::Enter => b'\r',

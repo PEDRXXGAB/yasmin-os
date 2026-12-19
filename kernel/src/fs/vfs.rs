@@ -704,7 +704,6 @@ fn resolve_parent_cluster(comps: &[String]) -> Result<(u32, Option<&str>), i64> 
 }
 
 pub fn stat(cwd: &str, raw_path: &str) -> Result<VfsStat, i64> {
-    if raw_path.contains("Documentos") || raw_path.ends_with(".odt") {crate::serial_println!("[STAT] {}",raw_path);}
     let trimmed = raw_path.trim();
     if is_writable_unix_overlay(trimmed) && !trimmed.starts_with("/run/user/0/wayland-") {
         let trimmed=trimmed.trim_end_matches('/');
@@ -889,7 +888,6 @@ pub fn rmdir(cwd: &str, raw_path: &str) -> Result<(), i64> {
 }
 
 pub fn open(cwd: &str, raw_path: &str, flags: u32) -> Result<FileHandle, i64> {
-    if raw_path.contains("Documentos") || raw_path.ends_with(".odt") {crate::serial_println!("[DOC] {} {:x}",raw_path,flags);}
     if let Some(fd) = raw_path.strip_prefix("/proc/self/fd/") {
         let fd = fd.parse::<usize>().map_err(|_| ENOENT)?;
         let file = crate::sched::get_fd(fd).ok_or(ENOENT)?;
@@ -1386,7 +1384,7 @@ pub fn poll_read(handle: &FileHandle, dst: &mut [u8]) -> ReadPoll {
         OpenFileKind::UnixSocket { wl_client, .. } => {
             if let Some(cid) = *wl_client {
                 let n = crate::gui::wayland::client_read(cid, dst);
-                ReadPoll::Ready(n)
+                if n == 0 && !dst.is_empty() { ReadPoll::WouldBlock } else { ReadPoll::Ready(n) }
             } else {
                 ReadPoll::Ready(0)
             }

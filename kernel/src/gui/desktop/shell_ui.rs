@@ -210,10 +210,19 @@ impl Desktop {
                 WindowId::PhotoViewer => qoi::blit_rgba(self.back_buf, self.width, self.height, &self.theme.file, bix, biy),
                 WindowId::ControlPanel | WindowId::Updater | WindowId::Osk | WindowId::TaskManager | WindowId::DiskManager | WindowId::Firewall | WindowId::ClockApp | WindowId::WeiBench | WindowId::RegEdit | WindowId::HexView | WindowId::DevMgr | WindowId::DefragApp | WindowId::RestoreApp | WindowId::ResMon | WindowId::SchedulerApp | WindowId::Magnifier | WindowId::RunDialog | WindowId::UsersApp => qoi::blit_rgba(self.back_buf, self.width, self.height, &self.theme.control_mini, bix, biy + 1),
                 WindowId::Store | WindowId::MediaPlayer | WindowId::CalcSheet | WindowId::Assistant | WindowId::MailApp | WindowId::VaultApp | WindowId::CalendarApp | WindowId::NewsApp | WindowId::StickyNote | WindowId::SlidesApp | WindowId::PdfReader => qoi::blit_rgba(self.back_buf, self.width, self.height, &self.theme.logo_mini, bix + 1, biy + 1),
-                WindowId::App(slot) if crate::gui::app_host::slot_title_and_kind(*slot).1 => {
-                    qoi::blit_rgba(self.back_buf, self.width, self.height, &self.theme.winapp_mini, bix, biy + 1);
+                WindowId::App(slot) => {
+                    let (title, is_win) = crate::gui::app_host::slot_title_and_kind(*slot);
+                    let up = title.to_ascii_uppercase();
+                    if up.contains("FIREFOX") {
+                        qoi::blit_fit(self.back_buf, self.width, self.height, &self.theme.firefox, br.x + 5, br.y + 4, 18, 18);
+                    } else if up.contains("LIBREOFFICE") || up.contains("WRITER") {
+                        qoi::blit_rgba(self.back_buf, self.width, self.height, &self.theme.file, bix, biy);
+                    } else if is_win {
+                        qoi::blit_rgba(self.back_buf, self.width, self.height, &self.theme.winapp_mini, bix, biy + 1);
+                    } else {
+                        qoi::blit_rgba(self.back_buf, self.width, self.height, &self.theme.logo_mini, bix + 1, biy + 1);
+                    }
                 }
-                _ => qoi::blit_rgba(self.back_buf, self.width, self.height, &self.theme.logo_mini, bix + 1, biy + 1),
             }
             let lbl = id.taskbar_label();
             self.draw_text_shadow(br.x + 26, br.y + 5, &lbl, 12, (248, 253, 255), br.w.saturating_sub(30));

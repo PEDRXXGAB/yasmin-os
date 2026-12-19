@@ -281,7 +281,9 @@ pub fn spawn_libreoffice(from_shell: bool) -> Result<u64, &'static str> {
 <item oor:path="/org.openoffice.Setup/L10N"><prop oor:name="ooLocale" oor:op="fuse"><value>pt-BR</value></prop></item>
 <item oor:path="/org.openoffice.Setup/Office"><prop oor:name="ooSetupInstCompleted" oor:op="fuse"><value>true</value></prop></item>
 <item oor:path="/org.openoffice.Office.Common/Misc"><prop oor:name="UseSystemFileDialog" oor:op="fuse"><value>false</value></prop></item>
-<item oor:path="/org.openoffice.Office.Paths/Paths/org.openoffice.Office.Paths:NamedPath['Work']"><prop oor:name="WritePath" oor:op="fuse"><value>file:///home/yasmin/Documentos</value></prop></item>
+<item oor:path="/org.openoffice.Office.Paths/Paths"><node oor:name="Work" oor:op="fuse"><prop oor:name="WritePath" oor:op="fuse"><value>file:///home/yasmin/Documentos</value></prop></node></item>
+<item oor:path="/org.openoffice.Office.Paths/Variables"><prop oor:name="Work" oor:op="fuse"><value>file:///home/yasmin/Documentos</value></prop></item>
+<item oor:path="/org.openoffice.Office.Common/Path/Current"><prop oor:name="Work" oor:op="fuse"><value>file:///home/yasmin/Documentos</value></prop></item>
 </oor:items>
 "#);
             }
@@ -520,7 +522,7 @@ fn load_elf_image(name: &str, elf: &[u8], args: &[&str], env: Option<&[&str]>) -
         ];
         let mut env_ptrs: Vec<u64> = Vec::new();
         let office_env = [
-            "LANG=pt_BR.UTF-8", "LANGUAGE=pt_BR:pt", "HOME=/home/yasmin", "USER=yasmin", "TMPDIR=/home/yasmin/Documentos",
+            "LANG=pt_BR.UTF-8", "LANGUAGE=pt_BR:pt", "XKB_DEFAULT_LAYOUT=yasmin", "HOME=/home/yasmin", "USER=yasmin", "TMPDIR=/tmp",
             "SAL_USE_VCLPLUGIN=gtk3", "GDK_BACKEND=wayland", "WAYLAND_DISPLAY=wayland-0",
             "XDG_RUNTIME_DIR=/run/user/0", "XDG_SESSION_TYPE=wayland", "GSETTINGS_BACKEND=memory",
             "NO_AT_BRIDGE=1", "DBUS_SESSION_BUS_ADDRESS=unix:path=/nonexistent",
@@ -1216,7 +1218,7 @@ pub fn handle_syscall(regs: &mut SyscallRegs) -> i64 {
                     uaccess::write_u64(regs.rsi + 40, size as u64);
                 }
             }
-            if total == 0 && blocked && nonblock {
+            if total == 0 && blocked && (nonblock || !local_pair) {
                 -11 // -EAGAIN quando MSG_DONTWAIT e sem eventos pendentes
             } else {
                 total as i64

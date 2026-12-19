@@ -15,6 +15,7 @@ trap 'rm -rf -- "$stage"' EXIT
 
 mkdir -p "$stage"/{bin,etc,lib/x86_64-linux-gnu,lib64,usr/lib/x86_64-linux-gnu,usr/lib/libreoffice,usr/share/fonts,tmp,home/yasmin}
 cp -a "$lo_dir/." "$stage/usr/lib/libreoffice/"
+echo "yasmin:x:0:0:Yasmin OS:/home/yasmin:/bin/sh" >"$stage/etc/passwd"
 # The generic VCL backend only speaks X11. Use the matching GTK3 package.
 gtk=libvclplug_gtk3lo.so
 if [[ ! -f "$lo_dir/program/$gtk" ]]; then
@@ -31,12 +32,13 @@ fi
 mkdir -p "$stage/usr/lib/locale/pt_BR.utf8"
 localedef --no-archive -i pt_BR -f UTF-8 "$stage/usr/lib/locale/pt_BR.utf8"
 # Include the registry, fonts and theme files referenced by Ubuntu symlinks.
-for dir in usr/share/liblangtag usr/share/X11/xkb usr/share/X11/locale etc/libreoffice usr/share/libreoffice etc/fonts usr/share/fontconfig usr/share/glib-2.0/schemas usr/share/icons/Adwaita usr/share/icons/hicolor usr/share/mime var/lib/libreoffice; do
+for dir in usr/share/libexttextcat usr/share/liblangtag usr/share/X11/xkb usr/share/X11/locale etc/libreoffice usr/share/libreoffice etc/fonts usr/share/fontconfig usr/share/glib-2.0/schemas usr/share/icons/Adwaita usr/share/icons/hicolor usr/share/mime var/lib/libreoffice; do
     if [[ -d /$dir ]]; then
         mkdir -p "$stage/$dir"
         cp -a "/$dir/." "$stage/$dir/"
     fi
 done
+cp scripts/yasmin-writer.xkb "$stage/usr/share/X11/xkb/symbols/yasmin"
 cp -L /lib64/ld-linux-x86-64.so.2 "$stage/lib64/"
 
 copy_deps() {

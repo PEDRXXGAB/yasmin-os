@@ -1,0 +1,17 @@
+default partial alphanumeric_keys
+xkb_symbols "basic" {
+    include "us(basic)"
+    include "level3(ralt_switch)"
+    key <AD01> { [ q, Q, U00E1, U00C1 ] };
+    key <AD02> { [ w, W, U00E9, U00C9 ] };
+    key <AD03> { [ e, E, U00ED, U00CD ] };
+    key <AD04> { [ r, R, U00F3, U00D3 ] };
+    key <AD05> { [ t, T, U00FA, U00DA ] };
+    key <AD06> { [ y, Y, U00E0, U00C0 ] };
+    key <AD07> { [ u, U, U00E3, U00C3 ] };
+    key <AD08> { [ i, I, U00F5, U00D5 ] };
+    key <AD09> { [ o, O, U00E2, U00C2 ] };
+    key <AD10> { [ p, P, U00EA, U00CA ] };
+    key <AC01> { [ a, A, U00F4, U00D4 ] };
+    key <AC02> { [ s, S, U00E7, U00C7 ] };
+};

@@ -89,7 +89,28 @@ const OP_REG_ENUM_VALUE: u32 = 0x0001_004D;
 const OP_BITBLT: u32 = 0x0001_004E;
 const OP_CREATE_THREAD: u32 = 0x0001_004F;
 const OP_SET_DIBITS: u32 = 0x0001_0050;
+const OP_GET_ENV_VAR: u32 = 0x0001_0051;
+const OP_SET_ENV_VAR: u32 = 0x0001_0052;
+const OP_EXPAND_ENV: u32 = 0x0001_0053;
 const OP_UNKNOWN_API: u32 = 0x0001_00FF;
+
+static WIN_ENV: spin::Mutex<Vec<(String, String)>> = spin::Mutex::new(Vec::new());
+
+fn ensure_win_env(env: &mut Vec<(String, String)>) {
+    if !env.is_empty() { return; }
+    for (k, v) in [
+        ("WINDIR", "C:\\WINDOWS"),
+        ("SystemRoot", "C:\\WINDOWS"),
+        ("USERPROFILE", "C:\\USERS\\PEDRO"),
+        ("TEMP", "C:\\TEMP"),
+        ("TMP", "C:\\TEMP"),
+        ("PATH", "C:\\WINDOWS\\SYSTEM32;C:\\WINDOWS"),
+        ("OS", "Windows_NT"),
+        ("COMPUTERNAME", "YASMIN-PC"),
+    ] {
+        env.push((String::from(k), String::from(v)));
+    }
+}
 
 static NEXT_WIN_PID: AtomicU64 = AtomicU64::new(2000);
 static WIN_REGISTRY: spin::Mutex<Vec<(String, String)>> = spin::Mutex::new(Vec::new());
@@ -373,6 +394,9 @@ fn resolve_win32_op(name: &str) -> u32 {
         "BitBlt" => OP_BITBLT,
         "CreateThread" => OP_CREATE_THREAD,
         "SetDIBitsToDevice" | "CreateDIBSection" => OP_SET_DIBITS,
+        "GetEnvironmentVariableA" => OP_GET_ENV_VAR,
+        "SetEnvironmentVariableA" => OP_SET_ENV_VAR,
+        "ExpandEnvironmentStringsA" => OP_EXPAND_ENV,
         "RegDeleteValueA" | "RegDeleteValueW" => OP_REG_DELETE_VALUE,
         "RegEnumValueA" | "RegEnumKeyExA" => OP_REG_ENUM_VALUE,
         "DefWindowProcA" | "GetLastError" | "SetLastError" | "IsDebuggerPresent"
@@ -1417,6 +1441,55 @@ pub fn handle_win32_call(regs: &SyscallRegs) -> i64 {
                 }
                 Err(_) => 0,
             }
+        }
+        OP_GET_ENV_VAR => {
+            // GetEnvironmentVariableA(lpName=r10, lpBuffer=rdx, nSize=r8)
+            let Some(name) = uaccess::read_cstr(regs.r10, 64) else { return 0; };
+            let buf_ptr = regs.rdx;
+            let cap = regs.r8 as usize;
+            let mut env = WIN_ENV.lock();
+            ensure_win_env(&mut env);
+            if let Some((_, val)) = env.iter().find(|(k, _)| k.eq_ignore_ascii_case(&name)) {
+                let b = val.as_bytes();
+                if buf_ptr != 0 && cap > b.len() {
+                    let _ = uaccess::write_bytes(buf_ptr, b);
+                    let _ = uaccess::write_bytes(buf_ptr + b.len() as u64, &[0]);
+                    return b.len() as i64;
+                }
+                return (b.len() + 1) as i64;
+            }
+            0
+        }
+        OP_SET_ENV_VAR => {
+            let Some(name) = uaccess::read_cstr(regs.r10, 64) else { return 0; };
+            let val = uaccess::read_cstr(regs.rdx, 256).unwrap_or_default();
+            let mut env = WIN_ENV.lock();
+            ensure_win_env(&mut env);
+            if let Some(e) = env.iter_mut().find(|(k, _)| k.eq_ignore_ascii_case(&name)) {
+                e.1 = val;
+            } else if env.len() < 64 {
+                env.push((name, val));
+            }
+            1
+        }
+        OP_EXPAND_ENV => {
+            // ExpandEnvironmentStringsA(lpSrc=r10, lpDst=rdx, nSize=r8)
+            let Some(src) = uaccess::read_cstr(regs.r10, 256) else { return 0; };
+            let mut out = src;
+            let mut env = WIN_ENV.lock();
+            ensure_win_env(&mut env);
+            for (k, v) in env.iter() {
+                let tok = alloc::format!("%{}%", k);
+                if out.contains(&tok) {
+                    out = out.replace(&tok, v);
+                }
+            }
+            let b = out.as_bytes();
+            if regs.rdx != 0 && (regs.r8 as usize) > b.len() {
+                let _ = uaccess::write_bytes(regs.rdx, b);
+                let _ = uaccess::write_bytes(regs.rdx + b.len() as u64, &[0]);
+            }
+            (b.len() + 1) as i64
         }
         OP_SET_DIBITS => {
             // SetDIBitsToDevice(hdc=r10, x=rdx, y=r8, w=r9, h=[rsp+40], ..., bits=[rsp+80])
