@@ -496,6 +496,25 @@ pub fn client_write(client_id: usize, data: &[u8], passed_fds: &mut VecDeque<Fil
                         }
                     }
                 }
+                // xdg_toplevel::set_maximized(9) | unset_maximized(10) | set_minimized(13)
+                (WlObj::XdgToplevel { surface_id }, 9 | 10) => {
+                    let (w, h) = if opcode == 9 { (1264u32, 740u32) } else { (1000u32, 620u32) };
+                    let mut cfg = Vec::new();
+                    for v in [w, h, 8u32, if opcode == 9 { 1u32 } else { 0u32 }, 4u32] {
+                        WlClient::push_u32(&mut cfg, v);
+                    }
+                    cli.push_event(obj_id, 0, &cfg);
+                    let xdg_id = cli.objects.iter().find_map(|(id, o)| match o {
+                        WlObj::XdgSurface { surface_id: sid } if *sid == surface_id => Some(*id),
+                        _ => None,
+                    });
+                    if let Some(xid) = xdg_id {
+                        let serial = cli.next_serial;
+                        cli.next_serial += 1;
+                        cli.push_event(xid, 0, &serial.to_le_bytes());
+                    }
+                }
+                (WlObj::XdgToplevel { .. }, 13) => {}
                 // xdg_toplevel::set_fullscreen(11) | unset_fullscreen(12)
                 (WlObj::XdgToplevel { surface_id }, 11 | 12) => {
                     let (w, h) = if opcode == 11 { (1264u32, 740u32) } else { (1000u32, 620u32) };

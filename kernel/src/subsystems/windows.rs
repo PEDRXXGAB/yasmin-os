@@ -92,6 +92,8 @@ const OP_SET_DIBITS: u32 = 0x0001_0050;
 const OP_GET_ENV_VAR: u32 = 0x0001_0051;
 const OP_SET_ENV_VAR: u32 = 0x0001_0052;
 const OP_EXPAND_ENV: u32 = 0x0001_0053;
+const OP_GET_SYSTEM_METRICS: u32 = 0x0001_0054;
+const OP_GET_DEVICE_CAPS: u32 = 0x0001_0055;
 const OP_UNKNOWN_API: u32 = 0x0001_00FF;
 
 static WIN_ENV: spin::Mutex<Vec<(String, String)>> = spin::Mutex::new(Vec::new());
@@ -397,6 +399,9 @@ fn resolve_win32_op(name: &str) -> u32 {
         "GetEnvironmentVariableA" => OP_GET_ENV_VAR,
         "SetEnvironmentVariableA" => OP_SET_ENV_VAR,
         "ExpandEnvironmentStringsA" => OP_EXPAND_ENV,
+        "GetSystemMetrics" => OP_GET_SYSTEM_METRICS,
+        "GetDeviceCaps" => OP_GET_DEVICE_CAPS,
+        "SystemParametersInfoA" | "SystemParametersInfoW" => OP_RETURN_ONE,
         "RegDeleteValueA" | "RegDeleteValueW" => OP_REG_DELETE_VALUE,
         "RegEnumValueA" | "RegEnumKeyExA" => OP_REG_ENUM_VALUE,
         "DefWindowProcA" | "GetLastError" | "SetLastError" | "IsDebuggerPresent"
@@ -1471,6 +1476,29 @@ pub fn handle_win32_call(regs: &SyscallRegs) -> i64 {
                 env.push((name, val));
             }
             1
+        }
+        OP_GET_SYSTEM_METRICS => {
+            match regs.r10 as i32 {
+                0 | 78 => 1280, // SM_CXSCREEN / SM_CXVIRTUALSCREEN
+                1 | 79 => 800,  // SM_CYSCREEN / SM_CYVIRTUALSCREEN
+                4 => 28,        // SM_CYCAPTION
+                5 | 6 => 2,     // SM_CXBORDER / SM_CYBORDER
+                16 => 1280,     // SM_CXFULLSCREEN
+                17 => 740,      // SM_CYFULLSCREEN
+                32 | 33 => 4,   // SM_CXFRAME / SM_CYFRAME
+                80 => 1,        // SM_CMONITORS
+                _ => 0,
+            }
+        }
+        OP_GET_DEVICE_CAPS => {
+            match regs.rdx as i32 {
+                8 => 1280, // HORZRES
+                10 => 800, // VERTRES
+                12 => 32,  // BITSPIXEL
+                14 => 1,   // PLANES
+                88 | 90 => 96, // LOGPIXELSX / LOGPIXELSY
+                _ => 0,
+            }
         }
         OP_EXPAND_ENV => {
             // ExpandEnvironmentStringsA(lpSrc=r10, lpDst=rdx, nSize=r8)
