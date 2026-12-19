@@ -318,6 +318,13 @@ for name, passed in checks.items():
 if http_ok:
     print(f"  [HTTPD RESP] {http_body.strip()[:120]}...")
 if not all_ok:
+    interesting = [
+        line for line in log.splitlines()
+        if any(k in line for k in ("LINUXRL", "linuxrl", "Soma(", "exit=", "[IDT]", "FAULT", "ENOSYS", "HTTPD", "REGDEMO", "REGISTRY", "HWINFO"))
+    ]
+    if interesting:
+        print("\n--- DIAGNOSTICO DO LOG SERIAL (SUBSISTEMAS / FALHAS) ---")
+        print("\n".join(interesting[-40:]))
     print("\n--- ULTIMAS LINHAS DO LOG SERIAL ---")
     print("\n".join(log.splitlines()[-30:]))
 
