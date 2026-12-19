@@ -215,6 +215,8 @@ impl Desktop {
                     let up = title.to_ascii_uppercase();
                     if up.contains("FIREFOX") {
                         qoi::blit_fit(self.back_buf, self.width, self.height, &self.theme.firefox, br.x + 5, br.y + 4, 18, 18);
+                    } else if up.contains("NETSURF") {
+                        qoi::blit_fit(self.back_buf, self.width, self.height, &self.theme.browser_mini, br.x + 5, br.y + 4, 18, 18);
                     } else if up.contains("LIBREOFFICE") || up.contains("WRITER") {
                         qoi::blit_rgba(self.back_buf, self.width, self.height, &self.theme.file, bix, biy);
                     } else if is_win {

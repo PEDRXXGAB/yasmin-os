@@ -326,6 +326,7 @@ impl Desktop {
             ("Teclado Virtual (OSK)", "@OSK"),
             ("Protetor de Tela (Bolhas)", "@SCREENSAVER"),
             ("Mozilla Firefox ESR", "@FIREFOX"),
+            ("NetSurf Web Browser (Rapido)", "@NETSURF"),
             ("LibreOffice Writer", "@LIBREOFFICE"),
             ("Yasmin Explorer (Navegador)", "BROWSER.ELF"),
             ("Emulador CHIP-8 (Jogos)", "CHIP8.ELF"),
@@ -465,6 +466,14 @@ impl Desktop {
         }
         match target {
             "@INTERNET" | "@FIREFOX" => self.launch_internet(sh),
+            "@NETSURF" => {
+                match crate::subsystems::linux::spawn_netsurf(false) {
+                    Ok(_) => self.show_toast("NetSurf", "Iniciando navegador leve via Wayland..."),
+                    Err(e) => self.show_toast("NetSurf", e),
+                }
+                self.redraw_all(sh);
+                ClickAction::None
+            }
             "@LIBREOFFICE" => {
                 match crate::subsystems::linux::spawn_libreoffice(false) {
                     Ok(_) => self.show_toast("LibreOffice", "Iniciando Writer via Wayland..."),

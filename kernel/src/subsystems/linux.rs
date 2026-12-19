@@ -250,6 +250,26 @@ pub fn spawn_linux_path(path: &str, from_shell: bool) -> Result<u64, &'static st
     spawn_elf_with_env(name, &bytes, &[path], "/", None, from_shell)
 }
 
+pub fn spawn_netsurf(from_shell: bool) -> Result<u64, &'static str> {
+    if sched::has_running_name("netsurf-gtk") || sched::has_running_name("netsurf") {
+        return Err("NetSurf ja esta em execucao!");
+    }
+    for exe in [
+        "/usr/bin/netsurf-gtk",
+        "/usr/bin/netsurf-fb",
+        "/usr/bin/netsurf",
+        "/opt/netsurf/netsurf",
+    ] {
+        if let Some(elf) = vfs::ramfs_read_file(exe)
+            .or_else(|| crate::fs::ext2::read_file(exe, 16 * 1024 * 1024))
+        {
+            let name = exe.rsplit('/').next().unwrap_or("netsurf");
+            return spawn_elf_with_env(name, &elf, &[exe], "/", None, from_shell);
+        }
+    }
+    Err("NetSurf ausente (instale com YASMIN_NETSURF=1 ou ypkg deb)")
+}
+
 pub fn spawn_libreoffice(from_shell: bool) -> Result<u64, &'static str> {
     if sched::has_running_name("soffice.bin") {
         return Err("LibreOffice ja esta em execucao!");

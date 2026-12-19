@@ -977,6 +977,10 @@ impl Shell {
                 Ok(pid)=>self.push_line(&format!("[Firefox ESR] Iniciando PID {} via Wayland",pid)),
                 Err(e)=>self.push_line(&format!("[Firefox ESR] {}",e)),
             },
+            "NETSURF" => match crate::subsystems::linux::spawn_netsurf(true) {
+                Ok(pid)=>self.push_line(&format!("[NetSurf] Iniciando PID {} via Wayland",pid)),
+                Err(e)=>self.push_line(&format!("[NetSurf] {}",e)),
+            },
             "LIBREOFFICE" => match crate::subsystems::linux::spawn_libreoffice(true) {
                 Ok(pid)=>self.push_line(&format!("[LibreOffice] Iniciando PID {} via Wayland",pid)),
                 Err(e)=>self.push_line(&format!("[LibreOffice] {}",e)),

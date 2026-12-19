@@ -306,7 +306,11 @@ fi
 
 VM_DISK=disk_c.img
 VM_RAM=512M
-if [[ "${YASMIN_LIBREOFFICE:-0}" == 1 ]]; then
+if [[ "${YASMIN_NETSURF:-0}" == 1 ]]; then
+    [[ -f disk_netsurf.img ]] || ./scripts/prepare_netsurf_disk.sh
+    VM_DISK=disk_netsurf.img
+    VM_RAM=1G
+elif [[ "${YASMIN_LIBREOFFICE:-0}" == 1 ]]; then
     [[ -f disk_libreoffice.img ]] || ./scripts/prepare_libreoffice_disk.sh
     VM_DISK=disk_libreoffice.img
     VM_RAM=6G
