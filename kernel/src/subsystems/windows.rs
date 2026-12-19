@@ -94,6 +94,9 @@ const OP_SET_ENV_VAR: u32 = 0x0001_0052;
 const OP_EXPAND_ENV: u32 = 0x0001_0053;
 const OP_GET_SYSTEM_METRICS: u32 = 0x0001_0054;
 const OP_GET_DEVICE_CAPS: u32 = 0x0001_0055;
+const OP_GET_MODULE_FILENAME: u32 = 0x0001_0056;
+const OP_GET_TEMP_PATH: u32 = 0x0001_0057;
+const OP_GET_FULL_PATH: u32 = 0x0001_0058;
 const OP_UNKNOWN_API: u32 = 0x0001_00FF;
 
 static WIN_ENV: spin::Mutex<Vec<(String, String)>> = spin::Mutex::new(Vec::new());
@@ -401,7 +404,10 @@ fn resolve_win32_op(name: &str) -> u32 {
         "ExpandEnvironmentStringsA" => OP_EXPAND_ENV,
         "GetSystemMetrics" => OP_GET_SYSTEM_METRICS,
         "GetDeviceCaps" => OP_GET_DEVICE_CAPS,
-        "SystemParametersInfoA" | "SystemParametersInfoW" => OP_RETURN_ONE,
+        "GetModuleFileNameA" => OP_GET_MODULE_FILENAME,
+        "GetTempPathA" => OP_GET_TEMP_PATH,
+        "GetFullPathNameA" => OP_GET_FULL_PATH,
+        "FindClose" | "SystemParametersInfoA" | "SystemParametersInfoW" => OP_RETURN_ONE,
         "RegDeleteValueA" | "RegDeleteValueW" => OP_REG_DELETE_VALUE,
         "RegEnumValueA" | "RegEnumKeyExA" => OP_REG_ENUM_VALUE,
         "DefWindowProcA" | "GetLastError" | "SetLastError" | "IsDebuggerPresent"
@@ -1488,6 +1494,43 @@ pub fn handle_win32_call(regs: &SyscallRegs) -> i64 {
                 32 | 33 => 4,   // SM_CXFRAME / SM_CYFRAME
                 80 => 1,        // SM_CMONITORS
                 _ => 0,
+            }
+        }
+        OP_GET_MODULE_FILENAME => {
+            let name = sched::with_current_mut(|p| p.name.clone()).unwrap_or_else(|| String::from("APP.EXE"));
+            let full = alloc::format!("C:\\{}", name);
+            let b = full.as_bytes();
+            let cap = regs.r8 as usize;
+            if regs.rdx != 0 && cap > b.len() {
+                let _ = uaccess::write_bytes(regs.rdx, b);
+                let _ = uaccess::write_bytes(regs.rdx + b.len() as u64, &[0]);
+                b.len() as i64
+            } else {
+                0
+            }
+        }
+        OP_GET_TEMP_PATH => {
+            let tmp = b"C:\\TEMP\\";
+            let cap = regs.r10 as usize;
+            if regs.rdx != 0 && cap > tmp.len() {
+                let _ = uaccess::write_bytes(regs.rdx, tmp);
+                let _ = uaccess::write_bytes(regs.rdx + tmp.len() as u64, &[0]);
+                tmp.len() as i64
+            } else {
+                0
+            }
+        }
+        OP_GET_FULL_PATH => {
+            let Some(rel) = uaccess::read_cstr(regs.r10, 256) else { return 0; };
+            let full = if rel.contains(':') { rel } else { alloc::format!("C:\\{}", rel.trim_start_matches('\\')) };
+            let b = full.as_bytes();
+            let cap = regs.rdx as usize;
+            if regs.r8 != 0 && cap > b.len() {
+                let _ = uaccess::write_bytes(regs.r8, b);
+                let _ = uaccess::write_bytes(regs.r8 + b.len() as u64, &[0]);
+                b.len() as i64
+            } else {
+                (b.len() + 1) as i64
             }
         }
         OP_GET_DEVICE_CAPS => {

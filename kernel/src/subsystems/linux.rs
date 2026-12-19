@@ -2783,6 +2783,29 @@ pub fn handle_syscall(regs: &mut SyscallRegs) -> i64 {
             }
             0
         }
+        // SYS_renameat2(olddirfd, oldpath, newdirfd, newpath, flags)
+        316 => {
+            let Some(oldp) = uaccess::read_cstr(regs.rsi, 256) else { return EFAULT; };
+            let Some(newp) = uaccess::read_cstr(regs.r10, 256) else { return EFAULT; };
+            vfs::rename_overlay(&oldp, &newp).map_or_else(|e| e, |_| 0)
+        }
+        // SYS_copy_file_range(fd_in, off_in, fd_out, off_out, len, flags)
+        326 => {
+            let Some(h_in) = sched::get_fd(regs.rdi as usize) else { return EBADF; };
+            let Some(h_out) = sched::get_fd(regs.rdx as usize) else { return EBADF; };
+            let want = (regs.r8 as usize).min(65536);
+            if want == 0 { return 0; }
+            let mut buf = alloc::vec![0u8; want];
+            match vfs::poll_read(&h_in, &mut buf) {
+                ReadPoll::Ready(0) => 0,
+                ReadPoll::Ready(n) => match vfs::poll_write(&h_out, &buf[..n]) {
+                    WritePoll::Ready(w) => w as i64,
+                    _ => -5,
+                },
+                ReadPoll::WouldBlock => -11,
+                ReadPoll::ConsoleOutErr => EBADF,
+            }
+        }
         // SYS_fadvise64(221) -> 0
         221 => 0,
         // SYS_inotify_init(253) | 254 | 255 | 294 -> -ENOSYS silencioso (evita loop em EventFd)
