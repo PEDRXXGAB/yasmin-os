@@ -32,6 +32,7 @@ enum WlObj {
     DataDeviceManager,
     ShmPool {
         memfd: Option<FileHandle>,
+        #[allow(dead_code)]
         size: usize,
     },
     Buffer {
@@ -59,6 +60,7 @@ enum WlObj {
     DataDevice,
     DataOffer,
     DataSource {
+        #[allow(dead_code)]
         mime: String,
     },
     Pointer,

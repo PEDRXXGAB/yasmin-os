@@ -1,6 +1,6 @@
-# Yasmin OS "Churros"
+# Yasmin OS 1.0.0-rc.1
 
-> **Sistema operacional AMD64 independente escrito do zero em Rust — sem kernel Linux, sem Windows NT e sem Unix — edição "Churros" com `SYS_execve (59)` real substituindo a imagem ELF64 no mesmo PID, `SYS_futex (202)` com fila de espera `FUTEX_WAIT`/`FUTEX_WAKE`, `SYS_wait4 (61)` real, cache de blocos EXT2 (64×4 KB) para acelerar leitura de `.so` grandes, overlay RAMFS gravável em `/tmp`, `/home`, `/run` e `/rootfs/.*`, e compositor Wayland evoluído com `xdg_popup`, `xdg_positioner`, `wl_data_device` e `wl_pointer::set_cursor`!**
+> **Sistema operacional AMD64 independente escrito do zero em Rust — sem kernel Linux, sem Windows NT e sem Unix — Release Candidate 1 (`1.0.0-rc.1`) com compositor Aero, instalador UEFI/GPT, pilha TCP/IP + TLS 1.3, subsistema Win32 PE32+, camada de compatibilidade Linux ELF64 (`glibc`, `EXT2`, `SYS_execve`, `SYS_futex`, `SYS_wait4`, demand paging, instalador `.deb`), compositor Wayland (`xdg_toplevel`, `xdg_popup`, `wl_data_device`, `wl_pointer::set_cursor`) e suporte experimental a Firefox ESR, LibreOffice e NetSurf.**
 
 ## Instalação e primeiro início
 

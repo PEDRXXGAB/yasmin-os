@@ -30,7 +30,7 @@ jobs:
           git clone https://github.com/limine-bootloader/limine.git --branch=v10.x-binary --depth=1 limine
           make -C limine
 
-      - name: Build Yasmin OS v7.0 (Kernel + Apps Ring 3 + ISO)
+      - name: Build Yasmin OS 1.0.0-rc.1 (Kernel + Apps Ring 3 + ISO)
         run: |
           YASMIN_BUILD_ONLY=1 bash ./scripts/run.sh
 

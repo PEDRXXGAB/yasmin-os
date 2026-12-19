@@ -234,8 +234,8 @@ pub fn https_get(host: &str, port: u16, path: &str) -> Result<String, &'static s
     let sid = connect(ip, port, true, Some(host))?;
     let clean_path = if path.starts_with('/') { path.to_string() } else { format!("/{}", path) };
     let req = format!(
-        "GET {} HTTP/1.0\r\nHost: {}\r\nUser-Agent: YasminOS/1.5\r\nConnection: close\r\n\r\n",
-        clean_path, host
+        "GET {} HTTP/1.0\r\nHost: {}\r\nUser-Agent: YasminOS/{}\r\nConnection: close\r\n\r\n",
+        clean_path, host, crate::OS_VERSION
     );
     if let Err(e) = send(sid, req.as_bytes()) {
         close(sid);

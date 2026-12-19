@@ -14,6 +14,7 @@ use crate::shell::Shell;
 
 impl Desktop {
     // ---- #6 PROTETOR DE TELA BOLHAS AERO (WINDOWS VISTA BUBBLES) ----
+    #[allow(dead_code)]
     pub(super) fn draw_bubbles_overlay(&mut self) {
         let t = idt::ticks() as usize;
         let bubbles: [(usize, usize, i32, (u8, u8, u8)); 6] = [
@@ -163,7 +164,7 @@ impl Desktop {
         self.draw_text_bold(bx + 16, by + 64, &st, 12, (20, 74, 58), bw - 32);
 
         self.fill_rect(bx + 16, by + 96, bw.saturating_sub(32), 78, (232, 244, 240));
-        self.draw_text_bold(bx + 26, by + 106, "Ponto de Restauracao: Yasmin OS Cocada (Estado Estavel)", 11, (22, 62, 52), bw - 52);
+        self.draw_text_bold(bx + 26, by + 106, &format!("Ponto de Restauracao: Yasmin OS {} (Estado Estavel)", crate::OS_VERSION), 11, (22, 62, 52), bw - 52);
         self.draw_text_aa(bx + 26, by + 126, "Arquivos incluidos: CONFIG.INI, REGISTRY.INI, OOBE.INI, NOTES.INI", 10, (54, 88, 78), bw - 52);
         self.draw_text_aa(bx + 26, by + 146, "Destino: C:\\YASMIN\\BACKUP.INI (FAT32 persistente)", 10, (54, 88, 78), bw - 52);
 
@@ -282,7 +283,7 @@ impl Desktop {
         if lx >= 14 && lx <= 250 && ly >= 210 && ly <= 238 {
             if fat32::is_mounted() {
                 if let Some(ydir) = fat32::find_entry(fat32::root_cluster(), "YASMIN").filter(|e| e.is_dir) {
-                    let body = "REM AUTOEXEC Yasmin OS Cocada\necho [AUTOEXEC] Yasmin OS Cocada pronto!\nhwcheck\n";
+                    let body = format!("REM AUTOEXEC Yasmin OS {}\necho [AUTOEXEC] Yasmin OS {} pronto!\nhwcheck\n", crate::OS_VERSION, crate::OS_VERSION);
                     let _ = fat32::save_file_exact(ydir.first_cluster, "AUTOEXEC.BAT", body.as_bytes());
                     self.show_toast("Agendador", "AUTOEXEC.BAT atualizado com nova tarefa de boot!");
                 }

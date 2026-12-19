@@ -17,6 +17,12 @@
 - [x] v1.4 — Carregador dinâmico de `.DLL` reais em `C:\WINDOWS\SYSTEM32` (`.reloc` + Export Table + `DllMain` -> `YASMINRT.DLL` / `DLLTEST.EXE`) e SDK `yasmin_libc.h` (`malloc`, `printf`, `fopen`/`fwrite`)
 - [x] v1.5 — Sockets TCP/TLS 1.3 (`embedded-tls` `no_std`) para Ring 3 + `WS2_32.DLL` + Navegador Gráfico (`BROWSER.ELF`) + Instalador Gráfico de Boot UEFI/Limine direto em SSD/HD (`SETUP.ELF` gravando `BOOTX64.EFI`/`YASMIN.ELF`/`limine.conf` na `EFI_SYSTEM` GPT)
 
-## Próximos Passos (v1.6 -> v2.0)
-- [ ] v1.6 — Drivers USB `xHCI`, `NVMe` e Áudio `Intel HDA` para notebooks modernos + balanceamento multi-core SMP (`swapgs`)
-- [ ] v2.0 — Porte completo de `musl` libc / `rustc` target `x86_64-unknown-yasmin` e loja de apps nativa
+## Em andamento / Concluído até 1.0.0-rc.1
+- [x] Drivers USB `xHCI`, `NVMe`, `SATA AHCI`, `Intel AC'97`/`HDA`, `e1000`/`e1000e` (nota: `virtio_net.rs` ainda é stub sem virtqueues)
+- [x] Subsistema Linux ELF64 dinâmico (`glibc`, `EXT2`, Wayland, `SYS_execve`, `SYS_futex`, `SYS_wait4`, `.deb` / `ypkg`) e apps experimentais (Firefox ESR, NetSurf, LibreOffice)
+- [x] Release Candidate 1 (`1.0.0-rc.1`) — zero warnings no kernel Rust, versão unificada via `CARGO_PKG_VERSION`, proteção ESP/OTA no instalador e CI 17/17 PASS
+
+## Próximos Passos (pós 1.0.0)
+- [ ] Implementar virtqueues reais no driver `virtio_net.rs`
+- [ ] Atualizar `sha2` para eliminar aviso de `future-incompat` e revisar `disk_c.tar` no repositório
+- [ ] Porte completo de `musl` libc / `rustc` target `x86_64-unknown-yasmin` e balanceamento multi-core SMP (`swapgs`)

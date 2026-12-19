@@ -6,7 +6,7 @@
 
 use alloc::collections::VecDeque;
 use alloc::format;
-use alloc::string::{String, ToString};
+use alloc::string::String;
 use alloc::sync::Arc;
 use alloc::vec::Vec;
 use spin::Mutex;
@@ -31,6 +31,7 @@ pub const SEEK_END: i32 = 2;
 // Codigos negativos errno Linux x86_64
 pub const ENOENT: i64 = -2;
 pub const EBADF: i64 = -9;
+#[allow(dead_code)]
 pub const EAGAIN: i64 = -11;
 pub const EACCES: i64 = -13;
 pub const EFAULT: i64 = -14;
@@ -119,6 +120,10 @@ pub fn ramfs_install_file(name: &str, data: &[u8]) {
     } else if fs.len() < 256 {
         fs.push((String::from(name), data.to_vec()));
     }
+}
+
+pub fn ramfs_exists(name: &str) -> bool {
+    RAMFS.lock().iter().any(|(n, _)| n == name)
 }
 
 pub fn ramfs_read_file(name: &str) -> Option<Vec<u8>> {
@@ -221,6 +226,7 @@ pub fn pwrite(file: &FileHandle, offset: usize, bytes: &[u8]) -> Result<usize, i
     Ok(bytes.len())
 }
 
+#[allow(dead_code)]
 pub fn ramfs_list() -> Vec<(String, usize)> {
     RAMFS.lock().iter().map(|(n, d)| (n.clone(), d.len())).collect()
 }
@@ -279,6 +285,7 @@ pub enum OpenFileKind {
     },
     Ext2File {
         ino: u32,
+        #[allow(dead_code)]
         path: String,
         size: usize,
         pos: usize,
@@ -460,6 +467,7 @@ pub fn create_pipe() -> (FileHandle, FileHandle) {
 }
 
 /// Cria um pipe ja preenchido com bytes (util para injetar `stdin` a partir de `< arquivo`)!
+#[allow(dead_code)]
 pub fn create_memory_input(bytes: &[u8]) -> FileHandle {
     let mut q = VecDeque::with_capacity(bytes.len());
     q.extend(bytes.iter().copied());
@@ -1103,7 +1111,7 @@ pub fn open(cwd: &str, raw_path: &str, flags: u32) -> Result<FileHandle, i64> {
                 let s = crate::arch::idt::uptime_seconds();
                 format!("{}.00 {}.00\n", s, s)
             }
-            "VERSION" => String::from("Linux version 6.8.0-yasmin (Yasmin OS v4.0 Rust AMD64 Hybrid Kernel)\n"),
+            "VERSION" => format!("Linux version 6.8.0-yasmin (Yasmin OS {} Rust AMD64 Hybrid Kernel)\n", crate::OS_VERSION),
             _ => return Err(ENOENT),
         };
         return Ok(Arc::new(Mutex::new(OpenFile {

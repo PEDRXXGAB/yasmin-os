@@ -392,7 +392,7 @@ impl XhciController {
 
     fn poll_events(&mut self) {
         let mut to_rearm: Vec<(u8, u32)> = Vec::new();
-        loop {
+        for _ in 0..RING_LEN {
             let trb = (self.evt_virt + (self.evt_deq * 16) as u64) as *const u32;
             let dw3 = unsafe { trb.add(3).read_volatile() };
             if (dw3 & 1) != self.evt_cycle {

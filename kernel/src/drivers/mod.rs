@@ -19,6 +19,7 @@ pub fn sector_counts() -> (u64, u64) {
     (READ.load(Ordering::Relaxed), WRITTEN.load(Ordering::Relaxed))
 }
 
+#[allow(dead_code)]
 pub fn has_storage() -> bool {
     ahci::active_port().is_some() || nvme::is_active()
 }

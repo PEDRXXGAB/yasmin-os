@@ -16,8 +16,10 @@ const NVME_NVM_READ: u8 = 0x02;
 const QUEUE_DEPTH: usize = 64;
 
 struct QueuePair {
+    #[allow(dead_code)]
     sq_phys: u64,
     sq_virt: u64,
+    #[allow(dead_code)]
     cq_phys: u64,
     cq_virt: u64,
     sq_tail: usize,
@@ -61,6 +63,7 @@ impl NvmeController {
         unsafe { core::ptr::write_volatile((self.mmio + off) as *mut u32, v) }
     }
 
+    #[allow(dead_code)]
     #[inline]
     fn read64(&self, off: u64) -> u64 {
         let lo = self.read32(off) as u64;
@@ -305,6 +308,7 @@ pub fn is_active() -> bool {
     NVME_CTRL.lock().is_some()
 }
 
+#[allow(dead_code)]
 pub fn model_name() -> Option<String> {
     NVME_CTRL.lock().as_ref().map(|c| c.model.clone())
 }

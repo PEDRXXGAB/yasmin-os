@@ -50,11 +50,13 @@ static AP_JOB_FN: AtomicU64 = AtomicU64::new(0);
 static AP_JOB_ARG: AtomicU64 = AtomicU64::new(0);
 
 /// Envia uma funcao de trabalho paralelo para execucao nos nucleos secundarios (APs)
+#[allow(dead_code)]
 pub fn dispatch_ap_job(func: fn(u64), arg: u64) {
     AP_JOB_ARG.store(arg, Ordering::Release);
     AP_JOB_FN.store(func as usize as u64, Ordering::Release);
 }
 
+#[allow(dead_code)]
 pub fn ap_jobs_completed() -> usize {
     AP_JOBS_DONE.load(Ordering::Relaxed)
 }
@@ -119,6 +121,7 @@ pub fn online_cpus() -> usize {
     ONLINE_CPUS.load(Ordering::Relaxed)
 }
 
+#[allow(dead_code)]
 pub fn total_cpus() -> usize {
     TOTAL_CPUS.load(Ordering::Relaxed)
 }

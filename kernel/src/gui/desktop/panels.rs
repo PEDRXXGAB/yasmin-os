@@ -194,7 +194,7 @@ impl Desktop {
         let ban_y = by + 28;
         self.fill_vgrad(bx + 1, ban_y, bw.saturating_sub(2), 68, (46, 148, 72), (24, 108, 52));
         self.draw_text_shadow_bold(bx + 20, ban_y + 14, "Yasmin Update (GitHub)", 18, (255, 255, 255), bw - 40);
-        self.draw_text_aa(bx + 20, ban_y + 42, "Versão instalada: Yasmin OS v6.0 (Rust AMD64 Aero Vista)", 12, (224, 252, 232), bw - 40);
+        self.draw_text_aa(bx + 20, ban_y + 42, &format!("Versão instalada: Yasmin OS {} (Rust AMD64 Aero)", crate::OS_VERSION), 12, (224, 252, 232), bw - 40);
 
         let cy = ban_y + 84;
         let repo = self.update_repo.clone();
@@ -438,10 +438,7 @@ impl Desktop {
     }
 
     pub(super) fn launch_internet(&mut self, sh: &Shell) -> ClickAction {
-        if crate::fs::ext2::is_mounted()
-            && (crate::fs::ext2::stat_path("/usr/bin/netsurf-gtk").is_some()
-                || crate::fs::ext2::stat_path("/usr/bin/netsurf").is_some())
-        {
+        if crate::subsystems::linux::is_netsurf_available() {
             match crate::subsystems::linux::spawn_netsurf(false) {
                 Ok(_) => self.show_toast("NetSurf", "Iniciando NetSurf via Wayland..."),
                 Err(e) => self.show_toast("NetSurf", e),

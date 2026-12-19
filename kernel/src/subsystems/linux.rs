@@ -250,16 +250,28 @@ pub fn spawn_linux_path(path: &str, from_shell: bool) -> Result<u64, &'static st
     spawn_elf_with_env(name, &bytes, &[path], "/", None, from_shell)
 }
 
+const NETSURF_BINS: [&str; 4] = [
+    "/usr/bin/netsurf-gtk",
+    "/usr/bin/netsurf-fb",
+    "/usr/bin/netsurf",
+    "/opt/netsurf/netsurf",
+];
+
+pub fn is_netsurf_available() -> bool {
+    NETSURF_BINS.iter().any(|exe| {
+        vfs::ramfs_exists(exe)
+            || (crate::fs::ext2::is_mounted() && crate::fs::ext2::stat_path(exe).is_some())
+    })
+}
+
 pub fn spawn_netsurf(from_shell: bool) -> Result<u64, &'static str> {
-    if sched::has_running_name("netsurf-gtk") || sched::has_running_name("netsurf") {
+    if sched::has_running_name("netsurf-gtk")
+        || sched::has_running_name("netsurf-fb")
+        || sched::has_running_name("netsurf")
+    {
         return Err("NetSurf ja esta em execucao!");
     }
-    for exe in [
-        "/usr/bin/netsurf-gtk",
-        "/usr/bin/netsurf-fb",
-        "/usr/bin/netsurf",
-        "/opt/netsurf/netsurf",
-    ] {
+    for exe in NETSURF_BINS {
         if let Some(elf) = vfs::ramfs_read_file(exe)
             .or_else(|| crate::fs::ext2::read_file(exe, 16 * 1024 * 1024))
         {

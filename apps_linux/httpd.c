@@ -53,7 +53,7 @@ static int sw(const char *s, const char *p) {
 
 static void redraw(void) {
     sys5(501, 0, 0, W, 52, 0x1F5A8A);
-    sys5(502, 16, 10, (long)"Yasmin HTTPd v3.0 (Painel Web Admin + API JSON)", 13, 0xFFFFFF);
+    sys5(502, 16, 10, (long)"Yasmin HTTPd 1.0.0-rc.1 (Painel Web Admin + API JSON)", 13, 0xFFFFFF);
     sys5(502, 16, 32, (long)"Acesse http://localhost:8080 ou /api/status no PC!", 11, 0xCBE8FF);
 
     sys5(501, 0, 52, W, H - 52, 0xF8FBFF);
@@ -74,7 +74,7 @@ static void redraw(void) {
 }
 
 void _start(void) {
-    sys3(500, (long)"Yasmin HTTPd v3.0 (Painel Web Admin)", W, H);
+    sys3(500, (long)"Yasmin HTTPd 1.0.0-rc.1 (Painel Web Admin)", W, H);
     redraw();
 
     uint32_t ev[3];
@@ -98,7 +98,7 @@ void _start(void) {
 
             int p = 0;
             if (sw(rx, "GET /api/status")) {
-                p = append_s(tx, p, sizeof(tx), "HTTP/1.0 200 OK\r\nContent-Type: application/json\r\nConnection: close\r\n\r\n{\"os\":\"Yasmin OS v5.0\",\"cpu\":");
+                p = append_s(tx, p, sizeof(tx), "HTTP/1.0 200 OK\r\nContent-Type: application/json\r\nConnection: close\r\n\r\n{\"os\":\"Yasmin OS 1.0.0-rc.1\",\"cpu\":");
                 p = append_s(tx, p, sizeof(tx), scpu);
                 p = append_s(tx, p, sizeof(tx), ",\"ram_mb\":");
                 p = append_s(tx, p, sizeof(tx), sram);
@@ -109,7 +109,7 @@ void _start(void) {
                 p = append_s(tx, p, sizeof(tx),
                     "HTTP/1.0 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nServer: YasminOS/5.0\r\nConnection: close\r\n\r\n"
                     "<html><body style='font-family:sans-serif;background:#101c2e;color:#eaf4ff;padding:24px'>"
-                    "<h1>Yasmin OS v5.0 — Painel Web Admin (HTTP Server)</h1>"
+                    "<h1>Yasmin OS 1.0.0-rc.1 — Painel Web Admin (HTTP Server)</h1>"
                     "<p>CPU: <b>");
                 p = append_s(tx, p, sizeof(tx), scpu);
                 p = append_s(tx, p, sizeof(tx), "%</b> | RAM: <b>");

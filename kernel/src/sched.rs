@@ -142,6 +142,7 @@ pub struct ProcSnapshot {
     pub cr3_phys: u64,
     pub pages_mapped: usize,
     pub cpu_ticks: u64,
+    #[allow(dead_code)]
     pub has_window: bool,
 }
 
@@ -871,7 +872,7 @@ pub fn get_fd(fd: usize) -> Option<FileHandle> {
 
 pub fn alloc_fd(handle: FileHandle) -> Option<usize> {
     interrupts::without_interrupts(|| {
-        let mut sched = SCHED.lock();
+        let sched = SCHED.lock();
         let cur = sched.current;
         if cur == 0 {
             return None;
@@ -888,7 +889,7 @@ pub fn set_fd(fd: usize, handle: Option<FileHandle>) -> Option<FileHandle> {
         return None;
     }
     interrupts::without_interrupts(|| {
-        let mut sched = SCHED.lock();
+        let sched = SCHED.lock();
         let cur = sched.current;
         if cur == 0 {
             None

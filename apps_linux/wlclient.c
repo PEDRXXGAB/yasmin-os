@@ -49,7 +49,7 @@ static void wl_send_str_arg(int fd, uint32_t obj, uint16_t op, const char *s) {
     buf[1] = (size << 16) | op;
     buf[2] = slen;
     memcpy(&buf[3], s, slen);
-    write(fd, buf, size);
+    if (write(fd, buf, size) < 0) return;
 }
 
 static void wl_registry_bind(int fd, uint32_t reg_id, uint32_t name, const char *iface, uint32_t ver, uint32_t new_id) {
@@ -66,7 +66,7 @@ static void wl_registry_bind(int fd, uint32_t reg_id, uint32_t name, const char 
     memcpy(&buf[4], iface, slen);
     buf[4 + words] = ver;
     buf[5 + words] = new_id;
-    write(fd, buf, size);
+    if (write(fd, buf, size) < 0) return;
 }
 
 static void fill_px(uint32_t *fb, int w, int h, int x, int y, int rw, int rh, uint32_t c) {
@@ -121,7 +121,10 @@ int main(void) {
     // 4. Criar memfd_create + ftruncate + mmap(MAP_SHARED) para wl_shm (480x320 XRGB8888)
     const int W = 480, H = 320, STRIDE = W * 4, SIZE = STRIDE * H;
     int mfd = my_memfd_create("wl_shm_buf", 0);
-    ftruncate(mfd, SIZE);
+    if (mfd < 0 || ftruncate(mfd, SIZE) < 0) {
+        printf("[Wayland] Falha no memfd/ftruncate\n");
+        return 1;
+    }
     uint32_t *px = (uint32_t *)mmap(NULL, SIZE, PROT_READ | PROT_WRITE, MAP_SHARED, mfd, 0);
     if (px == MAP_FAILED) {
         printf("[Wayland] Falha no mmap(memfd)\n");

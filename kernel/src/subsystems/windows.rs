@@ -136,7 +136,7 @@ fn read_utf16_user(ptr: u64, max_chars: usize) -> Option<String> {
 
 fn ensure_registry_loaded(reg: &mut Vec<(String, String)>) {
     if !reg.is_empty() { return; }
-    reg.push((String::from("Version"), String::from("Yasmin OS v3.1 (NT 6.0 Aero)")));
+    reg.push((String::from("Version"), format!("Yasmin OS {} (NT 6.0 Aero)", crate::OS_VERSION)));
     reg.push((String::from("Edition"), String::from("Ultimate Aero Hybrid")));
     if crate::fs::fat32::is_mounted() {
         let root = crate::fs::fat32::root_cluster();

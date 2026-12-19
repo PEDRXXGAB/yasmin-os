@@ -76,6 +76,7 @@ pub fn register_drive_d(vol: ExtraVolume) {
     *DRIVE_D.lock() = Some(vol);
 }
 
+#[allow(dead_code)]
 pub fn drive_d_info() -> Option<ExtraVolume> {
     DRIVE_D.lock().clone()
 }

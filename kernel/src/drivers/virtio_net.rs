@@ -8,6 +8,7 @@ use x86_64::instructions::port::Port;
 use crate::drivers::pci;
 use crate::serial_println;
 
+#[allow(dead_code)]
 struct VirtioNetDev {
     io_base: u16,
     mac: [u8; 6],
@@ -58,6 +59,7 @@ pub fn mac_address() -> Option<[u8; 6]> {
     VIRTIO_NET.lock().as_ref().map(|d| d.mac)
 }
 
+#[allow(dead_code)]
 pub fn is_link_up() -> bool {
     VIRTIO_NET.lock().as_ref().map(|d| d.link_up && d.io_base != 0).unwrap_or(false)
 }

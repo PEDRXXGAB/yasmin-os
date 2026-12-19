@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -e
 
-echo "=== [1/4] Compilando Yasmin OS v1.1 (VFS + Pipes + GPT) + Utilitarios Ring 3 ==="
+echo "=== [1/4] Compilando Yasmin OS 1.0.0-rc.1 + Utilitarios Ring 3 ==="
 python3 -B scripts/build_theme.py
 cargo build --release
 
@@ -137,8 +137,8 @@ if [ "$NEED_FORMAT" = "1" ]; then
     mmd -i "$PART_IMG" ::/WINDOWS
     mmd -i "$PART_IMG" ::/ETC
     mmd -i "$PART_IMG" ::/USERS
-    printf "Bem-vindo ao Yasmin OS Paçoca (Wayland + RootFS EXT2 + Threads POSIX)!\n" > /tmp/leiame.txt
-    printf "Yasmin OS Pacoca\nKernel: Hibrido Preemptivo Rust AMD64 + EXT2 RootFS + Wayland\n" > /tmp/versao.txt
+    printf "Bem-vindo ao Yasmin OS 1.0.0-rc.1 (Wayland + RootFS EXT2 + Threads POSIX)!\n" > /tmp/leiame.txt
+    printf "Yasmin OS 1.0.0-rc.1\nKernel: Hibrido Preemptivo Rust AMD64 + EXT2 RootFS + Wayland\n" > /tmp/versao.txt
     printf "[AERO]\nTEMA=WINDOWS_VISTA\nBLUR=REAL_2PASS\nVFS=ENABLED\nGPT=ENABLED\nEXT2=ENABLED\n" > /tmp/config.ini
     mcopy -i "$PART_IMG" /tmp/leiame.txt ::/LEIAME.TXT
     mcopy -i "$PART_IMG" /tmp/versao.txt ::/VERSAO.TXT
@@ -149,7 +149,7 @@ fi
 # Popula/atualiza a Particao #3 EXT2 (RootFS Linux case-sensitive + symlinks + glibc .so OFICIAIS!)
 rm -rf /tmp/yasmin_rootfs /tmp/yasmin_rootfs.ext2
 mkdir -p /tmp/yasmin_rootfs/etc /tmp/yasmin_rootfs/lib64 /tmp/yasmin_rootfs/lib/x86_64-linux-gnu /tmp/yasmin_rootfs/usr/bin /tmp/yasmin_rootfs/usr/share /tmp/yasmin_rootfs/run/user/0 /tmp/yasmin_rootfs/tmp
-printf "NAME=\"Yasmin OS Linux RootFS\"\nVERSION=\"Pe-de-Moleque (EXT2 + Wayland + GTK 3.24)\"\nID=yasmin-linux\n" > /tmp/yasmin_rootfs/etc/os-release
+printf "NAME=\"Yasmin OS Linux RootFS\"\nVERSION=\"1.0.0-rc.1 (EXT2 + Wayland + GTK 3.24)\"\nID=yasmin-linux\n" > /tmp/yasmin_rootfs/etc/os-release
 printf "1234567890abcdef1234567890abcdef\n" > /tmp/yasmin_rootfs/etc/machine-id
 if [ -d /usr/share/X11/xkb ]; then
     mkdir -p /tmp/yasmin_rootfs/usr/share/X11
@@ -238,14 +238,14 @@ fi
 if [ -f apps_linux/gtk3_real.elf ]; then
     mcopy -o -i "$PART_IMG" apps_linux/gtk3_real.elf ::/LINUX/GTK3REAL.ELF
 fi
-printf "REM Script de inicializacao automatica Yasmin OS v6.0\necho [AUTOEXEC] Yasmin OS v6.0 inicializado com sucesso!\n" > /tmp/autoexec.bat
+printf "REM Script de inicializacao automatica Yasmin OS 1.0.0-rc.1\necho [AUTOEXEC] Yasmin OS 1.0.0-rc.1 inicializado com sucesso!\n" > /tmp/autoexec.bat
 mcopy -o -i "$PART_IMG" /tmp/autoexec.bat       ::/YASMIN/AUTOEXEC.BAT
 rm -f /tmp/autoexec.bat
 mcopy -o -i "$PART_IMG" apps_linux/linuxreal.elf ::/LINUX/LINUXRL.ELF
 mcopy -o -i "$PART_IMG" apps_linux/busybox.elf   ::/LINUX/BUSYBOX.ELF
-printf "REM Script de Demonstracao Yasmin OS v3.0\necho === Yasmin OS v3.0 Batch Script ===\ndrives\nhwcheck\n" > /tmp/demo.bat
+printf "REM Script de Demonstracao Yasmin OS 1.0.0-rc.1\necho === Yasmin OS 1.0.0-rc.1 Batch Script ===\ndrives\nhwcheck\n" > /tmp/demo.bat
 mcopy -o -i "$PART_IMG" /tmp/demo.bat           ::/YASMIN/DEMO.BAT
-printf "REM Programa em Yasmin BASIC\nPRINT \"=== Yasmin BASIC v3.0 ===\"\nLET S = 0\nFOR I = 1 TO 4\nLET S = S + I\nPRINT S\nNEXT\nBEEP 660 50\nPRINT \"Fim do programa BASIC!\"\n" > /tmp/demo.bas
+printf "REM Programa em Yasmin BASIC\nPRINT \"=== Yasmin BASIC ===\"\nLET S = 0\nFOR I = 1 TO 4\nLET S = S + I\nPRINT S\nNEXT\nBEEP 660 50\nPRINT \"Fim do programa BASIC!\"\n" > /tmp/demo.bas
 mcopy -o -i "$PART_IMG" /tmp/demo.bas           ::/YASMIN/DEMO.BAS
 rm -f /tmp/demo.bat /tmp/demo.bas
 mcopy -o -i "$PART_IMG" apps_windows/yasminrt.dll ::/WINDOWS/SYSTEM32/YASMINRT.DLL
@@ -289,7 +289,7 @@ PY
 [ -f /tmp/paisagem.bmp ] && mcopy -o -i "$PART_IMG" /tmp/paisagem.bmp ::/YASMIN/PAISAGEM.BMP
 [ -f /tmp/foto.png ]     && mcopy -o -i "$PART_IMG" /tmp/foto.png     ::/YASMIN/FOTO.PNG
 [ -f /tmp/vista.wav ]    && mcopy -o -i "$PART_IMG" /tmp/vista.wav    ::/YASMIN/VISTA.WAV
-python3 -c 'import zipfile; z=zipfile.ZipFile("/tmp/pacote.zip","w"); z.writestr("LEIAME_ZIP.TXT","Extraido pelo Yasmin OS v3.2!"); z.writestr("INFO.INI","VERSION=3.2\n"); z.close()' 2>/dev/null || true
+python3 -c 'import zipfile; z=zipfile.ZipFile("/tmp/pacote.zip","w"); z.writestr("LEIAME_ZIP.TXT","Extraido pelo Yasmin OS 1.0.0-rc.1!"); z.writestr("INFO.INI","VERSION=1.0.0-rc.1\n"); z.close()' 2>/dev/null || true
 [ -f /tmp/pacote.zip ]   && mcopy -o -i "$PART_IMG" /tmp/pacote.zip   ::/YASMIN/PACOTE.ZIP
 rm -f /tmp/paisagem.bmp /tmp/foto.png /tmp/vista.wav /tmp/pacote.zip
 if mdir -i "$EFI_IMG" ::/BOOT/YASMIN.ELF >/dev/null 2>&1; then
@@ -321,9 +321,9 @@ elif [[ "${YASMIN_FIREFOX:-0}" == 1 ]]; then
 fi
 
 if [ "${YASMIN_BUILD_ONLY:-0}" = "1" ]; then
-    echo "=== [OK] Build Yasmin OS v1.1 concluido ($VM_ISO + $VM_DISK GPT prontos)! ==="
+    echo "=== [OK] Build Yasmin OS 1.0.0-rc.1 concluido ($VM_ISO + $VM_DISK GPT prontos)! ==="
     exit 0
 fi
 
-echo "=== [4/4] Iniciando Yasmin OS v1.1 no QEMU (UEFI + SATA GPT + VFS + Relogio Local RTC) ==="
+echo "=== [4/4] Iniciando Yasmin OS 1.0.0-rc.1 no QEMU (UEFI + SATA GPT + VFS + Relogio Local RTC) ==="
 exec bash scripts/boot.sh "$VM_ISO" "$VM_DISK" "$VM_RAM"

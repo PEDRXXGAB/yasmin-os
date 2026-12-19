@@ -296,7 +296,7 @@ impl Desktop {
             ]
         } else {
             [
-                "Yasmin OS Ultimate 8.0".into(),
+                format!("Yasmin OS {}", crate::OS_VERSION),
                 self.cpu_brand.clone(),
                 ram,
                 format!("{} • {} × {}", video, self.width, self.height),

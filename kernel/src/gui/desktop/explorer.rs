@@ -1,6 +1,6 @@
 use super::overlay::{ContextAction, ContextItem};
 use super::{
-    Desktop, DirEntry, ExplorerState, KeyEvent, Shell, WinMessageBox, WindowId, WindowRect, fat32,
+    Desktop, DirEntry, ExplorerState, KeyEvent, Shell, WinMessageBox, WindowRect, fat32,
     gfx, qoi,
 };
 use alloc::{format, string::String, vec, vec::Vec};

@@ -1,4 +1,4 @@
-# Yasmin OS — Walkthrough da Arquitetura (v4.1)
+# Yasmin OS — Walkthrough da Arquitetura (1.0.0-rc.1)
 
 Este guia explica passo a passo como o **Yasmin OS** funciona internamente — desde o primeiro byte carregado pelo UEFI até o compositor **Windows Vista Aero**, o subsistema **Linux (`glibc -static` + `/proc` + `/ram`)**, o subsistema **Windows (`PE32+ .EXE`/`.DLL`)** e a pilha **TCP/IP + TLS 1.3 + HTTPd/FTPd**.
 

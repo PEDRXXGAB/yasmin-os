@@ -4,10 +4,10 @@ use alloc::vec::Vec;
 
 use super::{Desktop, WindowId};
 use crate::fs::fat32;
-use crate::fs::vfs;
 use crate::gui::{gfx, qoi};
 use crate::shell::Shell;
 
+#[allow(dead_code)]
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum ContextAction {
     RefreshDesktop,

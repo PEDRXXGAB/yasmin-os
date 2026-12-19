@@ -54,7 +54,7 @@ impl Shell {
             lines_written: 0,
             max_lines: max_lines.max(6),
         };
-        s.push_line("Yasmin OS v1.1 - VFS + Pipes + Particoes GPT + Ring 3 (ELF64 & Win64)");
+        s.push_line(&format!("Yasmin OS {} - VFS + Pipes + GPT + Wayland + Ring 3 (ELF64 & Win64)", crate::OS_VERSION));
         if let Some(label) = fat32::volume_label() {
             let parts = partition::list();
             let scheme = parts.first().map_or("FAT32", |p| p.scheme.label());
@@ -713,7 +713,7 @@ impl Shell {
 
         match cmd.as_str() {
             "HELP" => {
-                self.push_line("Comandos Yasmin OS v1.1 (VFS + Pipes + GPT):");
+                self.push_line(&format!("Comandos Yasmin OS {}:", crate::OS_VERSION));
                 self.push_line("  <app> [args] | <app2> > arq.txt  (Pipes & Redirecionamento VFS!)");
                 self.push_line("  ls / cat / wc / winvfs           (Utilitarios Ring 3 em C:\\LINUX e C:\\WINDOWS)");
                 self.push_line("  gpt / disks / install            (Tabela GPT/MBR e Instalador do Sistema)");

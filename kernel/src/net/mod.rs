@@ -427,6 +427,7 @@ pub fn init() {
     }
 }
 
+#[allow(dead_code)]
 pub fn is_available() -> bool {
     NET.lock().is_some()
 }
@@ -806,8 +807,8 @@ pub fn http_get(host_or_ip: &str, port: u16, path: &str) -> Result<String, &'sta
     // 2. TCP ACK + HTTP/1.0 GET
     let clean_path = if path.starts_with('/') { path.to_string() } else { format!("/{}", path) };
     let req_str = format!(
-        "GET {} HTTP/1.0\r\nHost: {}\r\nUser-Agent: YasminOS/1.3\r\nConnection: close\r\n\r\n",
-        clean_path, host_or_ip
+        "GET {} HTTP/1.0\r\nHost: {}\r\nUser-Agent: YasminOS/{}\r\nConnection: close\r\n\r\n",
+        clean_path, host_or_ip, crate::OS_VERSION
     );
     let req_bytes = req_str.as_bytes();
     let get_seg = build_tcp_segment(net.ip, dst_ip, src_port, port, my_seq, peer_seq, 0x18, req_bytes);
@@ -1014,7 +1015,7 @@ impl TcpStream {
                 let ip = &frame[14..];
                 let ihl = ((ip[0] & 0x0F) as usize) * 4;
                 let total_ip = be16(ip, 2) as usize;
-                if ip.len() < total_ip || total_ip < ihl + 20 || ip[9] != IP_PROTO_TCP || ip[12..16] != self.dst_ip {
+                if ihl < 20 || ip.len() < total_ip || total_ip < ihl + 20 || ip[9] != IP_PROTO_TCP || ip[12..16] != self.dst_ip {
                     continue;
                 }
                 let tcp = &ip[ihl..total_ip];

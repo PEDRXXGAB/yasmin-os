@@ -64,6 +64,7 @@ use crate::shell::Shell;
 
 // ---- #4 COMPACTADOR .ZIP REAL (PKZIP STORED COM CRC32) ----
 
+#[allow(dead_code)]
 fn crc32(data: &[u8]) -> u32 {
     let mut crc = 0xFFFF_FFFFu32;
     for &b in data {
@@ -75,6 +76,7 @@ fn crc32(data: &[u8]) -> u32 {
     !crc
 }
 
+#[allow(dead_code)]
 pub fn build_zip_stored(filename: &str, data: &[u8]) -> Vec<u8> {
     let name_b = filename.as_bytes();
     let crc = crc32(data);
@@ -130,6 +132,7 @@ pub fn build_zip_stored(filename: &str, data: &[u8]) -> Vec<u8> {
     out
 }
 
+#[allow(dead_code)]
 impl Desktop {
     pub fn compress_file_to_zip(&mut self, dir_cluster: u32, name: &str, sh: &Shell) {
         if let Some(entry) = fat32::find_entry(dir_cluster, name).filter(|e| !e.is_dir) {
@@ -363,7 +366,7 @@ impl Desktop {
         let rx = bx + side_w + 10;
         let rw = bw.saturating_sub(side_w + 18);
         self.draw_text_bold(rx, by + 44, "De: equipe@yasmin-os.dev", 11, (24, 62, 106), rw);
-        self.draw_text_bold(rx, by + 62, "Assunto: Bem-vindo ao Yasmin OS v8.0!", 12, (16, 36, 62), rw);
+        self.draw_text_bold(rx, by + 62, &format!("Assunto: Bem-vindo ao Yasmin OS {}!", crate::OS_VERSION), 12, (16, 36, 62), rw);
         self.fill_rect(rx, by + 82, rw, 1, (206, 220, 236));
         let msg = match self.mail_folder {
             1 => format!("Enviados ({}):\n{}", self.mail_sent_count, self.mail_draft),

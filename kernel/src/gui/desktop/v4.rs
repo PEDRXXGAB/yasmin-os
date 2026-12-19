@@ -3,7 +3,7 @@
 //! 2. Gerenciador de Discos e Partições GPT Gráfico (Disk Manager)
 
 use alloc::format;
-use alloc::string::{String, ToString};
+use alloc::string::String;
 use alloc::vec::Vec;
 use core::fmt::Write;
 

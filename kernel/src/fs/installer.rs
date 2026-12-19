@@ -137,7 +137,29 @@ pub fn install_system_layout() -> Result<Vec<String>, &'static str> {
             (g.bootx64_efi, g.kernel_elf, g.limine_conf)
         };
         if let (Some(b_efi), Some(b_kern), Some(_b_cfg)) = (efi_bin, kern_bin, cfg_bin) {
-            let hd_cfg = include_bytes!("../../../boot/installed.conf");
+            // Preserve another OS's fallback bootloader and keep YASROOT.CFG when present.
+            let efi_vol = fat32::mount_partition(efi).ok_or("Volume EFI inválido.")?;
+            if let Some(entry) = efi_vol.find_entry(efi_vol.root_cluster, "EFI")
+                .filter(|e| e.is_dir)
+                .and_then(|e| efi_vol.find_entry(e.first_cluster, "BOOT"))
+                .filter(|e| e.is_dir)
+                .and_then(|e| efi_vol.find_entry(e.first_cluster, "BOOTX64.EFI"))
+            {
+                let owns_esp = efi_vol.find_entry(efi_vol.root_cluster, "YASROOT.CFG").is_some()
+                    || efi_vol.find_entry(efi_vol.root_cluster, "boot")
+                        .filter(|dir| dir.is_dir)
+                        .and_then(|dir| efi_vol.find_entry(dir.first_cluster, "YASMIN.ELF"))
+                        .is_some();
+                if !owns_esp && (entry.size as usize != b_efi.len() || efi_vol.read_file(&entry, b_efi.len())? != b_efi) {
+                    return Err("A EFI já possui outro carregador. Abortando atualização OTA.");
+                }
+            }
+            let hd_cfg_with_root = concat!(include_str!("../../../boot/installed.conf"), "    module_path: boot():/YASROOT.CFG\n");
+            let hd_cfg = if efi_vol.find_entry(efi_vol.root_cluster, "YASROOT.CFG").is_some() {
+                hd_cfg_with_root.as_bytes()
+            } else {
+                include_bytes!("../../../boot/installed.conf")
+            };
             let cfg_final: [(&[&str], &str, &[u8]); 4] = [
                 (&["EFI", "BOOT"], "BOOTX64.EFI", b_efi),
                 (&["boot"], "YASMIN.ELF", b_kern),
@@ -181,22 +203,22 @@ pub fn install_system_layout() -> Result<Vec<String>, &'static str> {
 
     if let Some(etc) = fat32::find_entry(root, "ETC") {
         if etc.is_dir {
-            let fstab = b"# Yasmin OS v1.5 - Tabela de Montagem VFS\n/dev/sda1   /boot/efi fat32 rw,gpt 0 1\n/dev/sda2   /         fat32 rw,gpt 0 1\n";
-            let _ = fat32::save_file_exact(etc.first_cluster, "FSTAB", fstab)?;
-            let os_rel = b"NAME=\"Yasmin OS\"\nVERSION=\"1.5 (Aero + TLS 1.3 + UEFI SSD Boot)\"\nARCH=\"x86_64\"\n";
-            let _ = fat32::save_file_exact(etc.first_cluster, "OS-REL.CFG", os_rel)?;
+            let fstab = format!("# Yasmin OS {} - Tabela de Montagem VFS\n/dev/sda1   /boot/efi fat32 rw,gpt 0 1\n/dev/sda2   /         fat32 rw,gpt 0 1\n", crate::OS_VERSION);
+            let _ = fat32::save_file_exact(etc.first_cluster, "FSTAB", fstab.as_bytes())?;
+            let os_rel = format!("NAME=\"Yasmin OS\"\nVERSION=\"{} (Aero + TLS 1.3 + UEFI SSD Boot)\"\nARCH=\"x86_64\"\n", crate::OS_VERSION);
+            let _ = fat32::save_file_exact(etc.first_cluster, "OS-REL.CFG", os_rel.as_bytes())?;
             log.push(String::from("[VFS] C:\\ETC\\FSTAB e C:\\ETC\\OS-REL.CFG gravados"));
         }
     }
 
     if let Some(yas) = fat32::find_entry(root, "YASMIN") {
         if yas.is_dir {
-            let reg = b"[SYSTEM]\nVERSION=1.5\nBOOT=UEFI_GPT_LIMINE\nNETWORK=E1000_TLS13\nVFS=ENABLED\n";
-            let _ = fat32::save_file_exact(yas.first_cluster, "SYSTEM.INI", reg)?;
+            let reg = format!("[SYSTEM]\nVERSION={}\nBOOT=UEFI_GPT_LIMINE\nNETWORK=E1000_TLS13\nVFS=ENABLED\n", crate::OS_VERSION);
+            let _ = fat32::save_file_exact(yas.first_cluster, "SYSTEM.INI", reg.as_bytes())?;
             log.push(String::from("[SYS] C:\\YASMIN\\SYSTEM.INI atualizado"));
         }
     }
 
-    log.push(String::from("[OK] Yasmin OS v1.5 instalado com Boot UEFI pronto no disco!"));
+    log.push(format!("[OK] Yasmin OS {} instalado com Boot UEFI pronto no disco!", crate::OS_VERSION));
     Ok(log)
 }

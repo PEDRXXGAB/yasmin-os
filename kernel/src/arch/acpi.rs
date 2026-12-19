@@ -9,6 +9,7 @@ pub struct AcpiInfo {
     pub oem_id: String,
     pub ioapic_phys: u64,
     pub madt_cpus: usize,
+    #[allow(dead_code)]
     pub valid: bool,
 }
 
@@ -152,6 +153,7 @@ pub fn init(rsdp_addr: u64, hhdm: u64) -> AcpiInfo {
     info
 }
 
+#[allow(dead_code)]
 pub fn info() -> AcpiInfo {
     ACPI_INFO.lock().clone().unwrap_or(AcpiInfo {
         oem_id: String::from("UEFI"),

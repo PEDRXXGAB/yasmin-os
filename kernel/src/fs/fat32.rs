@@ -738,6 +738,7 @@ pub fn read_file(entry: &DirEntry, max_bytes: usize) -> Result<Vec<u8>, &'static
 }
 
 /// Gravacao legada (Bloco de Notas / comando `write`): sem extensao => `.TXT`.
+#[allow(dead_code)]
 pub fn save_file(dir_cluster: u32, filename: &str, data: &[u8]) -> Result<String, &'static str> {
     VOLUME_C.lock().as_ref().ok_or("UNIDADE C:\\ NAO MONTADA")?.write_file_in_dir(dir_cluster, filename, data, true)
 }

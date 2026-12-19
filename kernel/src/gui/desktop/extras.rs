@@ -413,12 +413,13 @@ impl Desktop {
                 }
             }
         }
-        self.agenda_note = String::from("Lembrete: Yasmin OS v2.1 pronto!");
+        self.agenda_note = format!("Lembrete: Yasmin OS {} pronto!", crate::OS_VERSION);
     }
 
     pub fn cycle_agenda_note(&mut self) {
+        let first = format!("Lembrete: Yasmin OS {} pronto!", crate::OS_VERSION);
         let presets = [
-            "Lembrete: Yasmin OS v2.1 pronto!",
+            first.as_str(),
             "Lembrete: Testar Snake e Paint v2",
             "Lembrete: Fazer push no GitHub",
         ];

@@ -122,6 +122,7 @@ fn handle_exception(name: &str, stack_frame: &InterruptStackFrame, code: u64, si
         // Isolamento real de falhas: encerra APENAS o processo Ring 3 infrator!
         crate::sched::fault_exit_current(name, rip, sig);
     }
+    x86_64::instructions::interrupts::disable();
     loop { x86_64::instructions::hlt(); }
 }
 
@@ -184,10 +185,12 @@ extern "x86-interrupt" fn page_fault_handler(mut sf: InterruptStackFrame, error_
     if from_user {
         crate::sched::fault_exit_current("PAGE FAULT (#PF)", rip, -11);
     }
+    x86_64::instructions::interrupts::disable();
     loop { x86_64::instructions::hlt(); }
 }
 
 extern "x86-interrupt" fn double_fault_handler(sf: InterruptStackFrame, _code: u64) -> ! {
     serial_println!("[IDT] DOUBLE FAULT | RIP={:#x}", sf.instruction_pointer.as_u64());
+    x86_64::instructions::interrupts::disable();
     loop { x86_64::instructions::hlt(); }
 }

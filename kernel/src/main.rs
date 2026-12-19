@@ -18,6 +18,8 @@ mod subsystems;
 
 use alloc::{format, string::String};
 
+pub const OS_VERSION: &str = env!("CARGO_PKG_VERSION");
+
 static HOST_NAME: spin::Mutex<Option<String>> = spin::Mutex::new(None);
 
 fn set_host_name(name: &str) {
@@ -99,7 +101,7 @@ static PANIC_PITCH: AtomicUsize = AtomicUsize::new(0);
 
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn kmain() -> ! {
-    serial_println!("\n=== Yasmin OS v1.0 (Preemptive Multitasking + Isolated CR3 + Multi-Window Aero) ===");
+    serial_println!("\n=== Yasmin OS {} (AMD64 Rust Kernel + Aero + Wayland + Win32) ===", OS_VERSION);
 
     let rev_ok = BASE_REVISION.is_supported()
         || BASE_REVISION.actual_revision().is_some_and(|r| r >= 4);
@@ -214,14 +216,14 @@ pub unsafe extern "C" fn kmain() -> ! {
     if let Some(st) = net::status() {
         if st.dhcp_ok {
             desktop.show_toast(
-                "Yasmin OS v2.1 Conectado",
+                &format!("Yasmin OS {} Conectado", OS_VERSION),
                 &format!("Rede IPv4: {}.{}.{}.{}", st.ip[0], st.ip[1], st.ip[2], st.ip[3]),
             );
         }
     }
     desktop.open_startup_apps(&sh);
     desktop.redraw_all(&sh);
-    serial_println!("[OK] Desktop Multitarefa Yasmin OS v1.0 pronto!");
+    serial_println!("[OK] Desktop Multitarefa Yasmin OS {} pronto!", OS_VERSION);
 
     let mut writer_restart = None;
     let mut last_sec = 0u64;

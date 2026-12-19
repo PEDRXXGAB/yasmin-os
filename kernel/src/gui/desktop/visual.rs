@@ -1,5 +1,5 @@
 //! Profile-level appearance options, saved themes and workspace switching.
-use super::{Desktop, ScreenMode, WindowId, WindowRect};
+use super::{Desktop, ScreenMode, WindowRect};
 use crate::{
     arch::idt,
     gui::{gfx, qoi::Placement},

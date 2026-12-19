@@ -15,6 +15,7 @@ pub struct PciDevice {
     pub class_code: u8,
     pub subclass: u8,
     pub prog_if: u8,
+    #[allow(dead_code)]
     pub bar0: u32,
     pub bar5: u32,
 }

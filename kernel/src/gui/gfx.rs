@@ -29,6 +29,7 @@ pub fn blend_u32(dst: u32, r: u8, g: u8, b: u8, alpha: u8) -> u32 {
     (nr << 16) | (ng << 8) | nb
 }
 
+#[allow(dead_code)]
 #[inline]
 pub fn blend_rgb(bg: (u8, u8, u8), fg: (u8, u8, u8), alpha: u8) -> (u8, u8, u8) {
     let a = alpha as u32;
@@ -114,7 +115,7 @@ pub fn draw_soft_shadow(buf: &mut [u32], bw: usize, bh: usize, x: i32, y: i32, w
     let x0 = (x - spread).max(0);
     let y0 = (y - spread + y_off).max(0);
     let x1 = (x + w + spread).min(bw as i32);
-    let y1 = (y + h + spread + y_off).min(max_y as i32);
+    let y1 = (y + h + spread + y_off).min(max_y.min(bh) as i32);
 
     for py in y0..y1 {
         let dy = if py < y + y_off {
@@ -237,6 +238,7 @@ pub fn draw_line_buf(buf: &mut [u32], bw: usize, bh: usize, mut x0: i32, mut y0:
 // LOGO OFICIAL YASMIN OS (ESPIRAL ROXO/ROSA/LILAS EM SDF SUPERSAMPLED 2x2!)
 // =========================================================================
 
+#[allow(dead_code)]
 fn sample_yasmin_swirl(fx: i32, fy: i32, r_scaled: i32, in_orb: bool) -> Option<(u8, u8, u8)> {
     // Coordenadas normalizadas em -100..+100
     let nx = (fx * 100) / r_scaled.max(1);
@@ -347,6 +349,7 @@ fn sample_yasmin_swirl(fx: i32, fy: i32, r_scaled: i32, in_orb: bool) -> Option<
     Some(col)
 }
 
+#[allow(dead_code)]
 pub fn draw_yasmin_logo_aa(buf: &mut [u32], bw: usize, bh: usize, cx: i32, cy: i32, radius: i32, in_orb: bool) {
     let r2 = radius * 2;
     for dy in -radius..=radius {
@@ -383,6 +386,7 @@ pub fn draw_yasmin_logo_aa(buf: &mut [u32], bw: usize, bh: usize, cx: i32, cy: i
 // ICONES 3D SOMBREADOS ESTILO WINDOWS VISTA (40x40 + MINI ICONES 18x18)
 // =========================================================================
 
+#[allow(dead_code)]
 pub fn draw_vista_icon_computer(buf: &mut [u32], bw: usize, bh: usize, x: i32, y: i32) {
     // Sombra no chao
     for dy in 0..5 {
@@ -440,6 +444,7 @@ pub fn draw_vista_icon_computer(buf: &mut [u32], bw: usize, bh: usize, x: i32, y
     }
 }
 
+#[allow(dead_code)]
 pub fn draw_vista_icon_recycle(buf: &mut [u32], bw: usize, bh: usize, x: i32, y: i32) {
     // Lixeira cilindrica de vidro translucido classica do Windows Vista!
     for dy in 0..5 {
@@ -476,6 +481,7 @@ pub fn draw_vista_icon_recycle(buf: &mut [u32], bw: usize, bh: usize, x: i32, y:
     }
 }
 
+#[allow(dead_code)]
 pub fn draw_vista_icon_console(buf: &mut [u32], bw: usize, bh: usize, x: i32, y: i32) {
     draw_soft_shadow(buf, bw, bh, x + 2, y + 5, 36, 30, bh, false);
     for ly in 5..35 {
@@ -500,6 +506,7 @@ pub fn draw_vista_icon_console(buf: &mut [u32], bw: usize, bh: usize, x: i32, y:
     draw_line_buf(buf, bw, bh, x + 16, y + 26, x + 23, y + 26, (110, 255, 162), 255);
 }
 
+#[allow(dead_code)]
 pub fn draw_vista_icon_notepad(buf: &mut [u32], bw: usize, bh: usize, x: i32, y: i32) {
     draw_soft_shadow(buf, bw, bh, x + 6, y + 3, 28, 34, bh, false);
     for ly in 3..37 {
@@ -532,6 +539,7 @@ pub fn draw_vista_icon_notepad(buf: &mut [u32], bw: usize, bh: usize, x: i32, y:
 }
 
 /// Pasta dourada 3D estilo Windows Vista (com folhas brancas dentro!)
+#[allow(dead_code)]
 pub fn draw_vista_folder_small(buf: &mut [u32], bw: usize, bh: usize, x: i32, y: i32) {
     // Aba traseira dourada
     for ly in 1..6 {
@@ -564,6 +572,7 @@ pub fn draw_vista_folder_small(buf: &mut [u32], bw: usize, bh: usize, x: i32, y:
     }
 }
 
+#[allow(dead_code)]
 pub fn draw_vista_doc_small(buf: &mut [u32], bw: usize, bh: usize, x: i32, y: i32) {
     for ly in 1..18 {
         for lx in 3..17 {
