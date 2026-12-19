@@ -32,7 +32,7 @@ copy_deps "$ns_real"
 
 [[ -d /usr/share/netsurf ]] && cp -a /usr/share/netsurf/. "$stage/usr/share/netsurf/" || true
 [[ -d /usr/share/fonts/truetype ]] && cp -a /usr/share/fonts/truetype "$stage/usr/share/fonts/" || true
-[[ -d /usr/share/X11/xkb ]] && { mkdir -p "$stage/usr/share/X11"; cp -a /usr/share/X11/xkb "$stage/usr/share/X11/"; } || true
+[[ -d /usr/share/X11/xkb ]] && { mkdir -p "$stage/usr/share/X11/xkb"; cp -rL /usr/share/X11/xkb/. "$stage/usr/share/X11/xkb/"; } || true
 [[ -d /etc/fonts ]] && cp -a /etc/fonts "$stage/etc/" || true
 [[ -d /usr/share/glib-2.0/schemas ]] && { mkdir -p "$stage/usr/share/glib-2.0"; cp -a /usr/share/glib-2.0/schemas "$stage/usr/share/glib-2.0/"; } || true
 [[ -f /etc/ssl/certs/ca-certificates.crt ]] && cp -L /etc/ssl/certs/ca-certificates.crt "$stage/etc/ssl/certs/" || true
