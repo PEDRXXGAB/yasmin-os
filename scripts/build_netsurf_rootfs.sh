@@ -30,6 +30,15 @@ copy_deps() {
 }
 copy_deps "$ns_real"
 
+[[ -d /usr/lib/x86_64-linux-gnu/gdk-pixbuf-2.0 ]] && {
+    cp -a /usr/lib/x86_64-linux-gnu/gdk-pixbuf-2.0 "$stage/usr/lib/x86_64-linux-gnu/"
+    find /usr/lib/x86_64-linux-gnu/gdk-pixbuf-2.0 -name '*.so' | while read -r so; do
+        copy_deps "$so"
+    done
+} || true
+[[ -d /usr/share/mime ]] && cp -a /usr/share/mime "$stage/usr/share/" || true
+[[ -d /usr/share/icons/hicolor ]] && { mkdir -p "$stage/usr/share/icons"; cp -a /usr/share/icons/hicolor "$stage/usr/share/icons/"; } || true
+[[ -d /usr/share/icons/Adwaita ]] && { mkdir -p "$stage/usr/share/icons"; cp -a /usr/share/icons/Adwaita "$stage/usr/share/icons/"; } || true
 [[ -d /usr/share/netsurf ]] && cp -a /usr/share/netsurf/. "$stage/usr/share/netsurf/" || true
 [[ -d /usr/share/fonts/truetype ]] && cp -a /usr/share/fonts/truetype "$stage/usr/share/fonts/" || true
 [[ -d /usr/share/X11/xkb ]] && { mkdir -p "$stage/usr/share/X11/xkb"; cp -rL /usr/share/X11/xkb/. "$stage/usr/share/X11/xkb/"; } || true
