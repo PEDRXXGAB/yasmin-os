@@ -438,6 +438,17 @@ impl Desktop {
     }
 
     pub(super) fn launch_internet(&mut self, sh: &Shell) -> ClickAction {
+        if crate::fs::ext2::is_mounted()
+            && (crate::fs::ext2::stat_path("/usr/bin/netsurf-gtk").is_some()
+                || crate::fs::ext2::stat_path("/usr/bin/netsurf").is_some())
+        {
+            match crate::subsystems::linux::spawn_netsurf(false) {
+                Ok(_) => self.show_toast("NetSurf", "Iniciando NetSurf via Wayland..."),
+                Err(e) => self.show_toast("NetSurf", e),
+            }
+            self.redraw_all(sh);
+            return ClickAction::None;
+        }
         match crate::subsystems::linux::spawn_firefox(false) {
             Ok(_) => self.show_toast("Mozilla Firefox", "Carregando Firefox ESR…"),
             Err(e) => self.show_toast("Mozilla Firefox", e),

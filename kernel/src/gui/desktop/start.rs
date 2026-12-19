@@ -395,7 +395,11 @@ impl Desktop {
                         r.x + 41,
                         ty,
                         if i == 0 {
-                            "Mozilla Firefox"
+                            if crate::fs::ext2::is_mounted() && crate::fs::ext2::stat_path("/usr/bin/netsurf-gtk").is_some() {
+                                "NetSurf Browser"
+                            } else {
+                                "Mozilla Firefox"
+                            }
                         } else {
                             "Yasmin Mail"
                         },
