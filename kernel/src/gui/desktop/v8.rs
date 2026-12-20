@@ -295,8 +295,18 @@ impl Desktop {
     }
 
     pub(super) fn draw_regedit_content(&mut self, bx: usize, by: usize, bw: usize, bh: usize) {
-        self.fill_rect(bx + 1, by + 1, bw.saturating_sub(2), 34, (236, 243, 252));
-        self.draw_text_bold(bx + 12, by + 10, "C:\\WINDOWS\\REGISTRY.INI (Win32 ADVAPI32)", 11, (22, 58, 102), bw - 220);
+        let bar_bg = if self.dark_theme { (28, 36, 48) } else { (236, 243, 252) };
+        let bar_fg = if self.dark_theme { (186, 218, 252) } else { (22, 58, 102) };
+        let tree_bg = if self.dark_theme { (24, 30, 40) } else { (248, 251, 255) };
+        let sep_col = if self.dark_theme { (58, 76, 98) } else { (194, 210, 228) };
+        let hive_sel = if self.dark_theme { (126, 192, 255) } else { (22, 86, 168) };
+        let hive_fg = if self.dark_theme { (196, 212, 232) } else { (34, 52, 74) };
+        let hdr_fg = if self.dark_theme { (148, 202, 255) } else { (24, 68, 118) };
+        let sec_fg = if self.dark_theme { (206, 148, 246) } else { (132, 36, 168) };
+        let val_fg = if self.dark_theme { (220, 232, 248) } else { (22, 38, 58) };
+
+        self.fill_rect(bx + 1, by + 1, bw.saturating_sub(2), 34, bar_bg);
+        self.draw_text_bold(bx + 12, by + 10, "C:\\WINDOWS\\REGISTRY.INI (Win32 ADVAPI32)", 11, bar_fg, bw - 220);
 
         self.fill_rect(bx + bw.saturating_sub(204), by + 5, 96, 24, (42, 134, 78));
         self.draw_text_bold(bx + bw.saturating_sub(196), by + 10, "+ Nova Chave", 11, (255, 255, 255), 84);
@@ -307,23 +317,23 @@ impl Desktop {
         // Painel esquerdo: Arvore HKEY
         let tree_w = 166usize;
         let body_h = bh.saturating_sub(36);
-        self.fill_rect(bx + 1, by + 35, tree_w, body_h, (248, 251, 255));
-        self.fill_rect(bx + 1 + tree_w, by + 35, 1, body_h, (194, 210, 228));
+        self.fill_rect(bx + 1, by + 35, tree_w, body_h, tree_bg);
+        self.fill_rect(bx + 1 + tree_w, by + 35, 1, body_h, sep_col);
         let hives = ["Computador", "  HKEY_CLASSES_ROOT", "  HKEY_CURRENT_USER", "  HKEY_LOCAL_MACHINE", "    Software\\YasminOS", "    System\\ControlSet", "  HKEY_USERS"];
         for (i, h) in hives.iter().enumerate() {
-            self.draw_text_aa(bx + 8, by + 44 + i * 20, h, 11, if i == 4 { (22, 86, 168) } else { (34, 52, 74) }, tree_w - 14);
+            self.draw_text_aa(bx + 8, by + 44 + i * 20, h, 11, if i == 4 { hive_sel } else { hive_fg }, tree_w - 14);
         }
 
         // Painel direito: Chaves e Valores reais do REGISTRY.INI
         let rx = bx + tree_w + 10;
         let rw = bw.saturating_sub(tree_w + 18);
-        self.draw_text_bold(rx, by + 42, "Nome / Chave = Dados (REG_SZ)", 11, (24, 68, 118), rw);
-        self.fill_rect(rx, by + 58, rw, 1, (206, 220, 236));
+        self.draw_text_bold(rx, by + 42, "Nome / Chave = Dados (REG_SZ)", 11, hdr_fg, rw);
+        self.fill_rect(rx, by + 58, rw, 1, sep_col);
         let entries = self.reg_entries.clone();
         for (i, e) in entries.iter().take(12).enumerate() {
             let ey = by + 64 + i * 19;
             let is_sec = e.starts_with('[');
-            self.draw_text_aa(rx, ey, e, 11, if is_sec { (132, 36, 168) } else { (22, 38, 58) }, rw);
+            self.draw_text_aa(rx, ey, e, 11, if is_sec { sec_fg } else { val_fg }, rw);
         }
     }
 

@@ -77,28 +77,40 @@ impl Desktop {
         self.fill_rect(bx + bw.saturating_sub(126), by + 10, 112, 24, (38, 152, 82));
         self.draw_text_bold(bx + bw.saturating_sub(116), by + 15, "+ Novo Evento", 11, (255, 255, 255), 96);
 
-        self.fill_rect(bx + 1, by + 45, bw.saturating_sub(2), bh.saturating_sub(46), (248, 251, 255));
+        let bg = if self.dark_theme { (22, 28, 38) } else { (248, 251, 255) };
+        let cell_bg = if self.dark_theme { (32, 42, 56) } else { (232, 242, 252) };
+        let hdr_col = if self.dark_theme { (148, 202, 255) } else { (36, 82, 134) };
+        let day_fg = if self.dark_theme { (220, 232, 248) } else { (24, 50, 80) };
+        let note_fg = if self.dark_theme { (206, 152, 255) } else { (82, 34, 136) };
+
+        self.fill_rect(bx + 1, by + 45, bw.saturating_sub(2), bh.saturating_sub(46), bg);
 
         let days_hdr = ["Dom", "Seg", "Ter", "Qua", "Qui", "Sex", "Sab"];
         let cell_w = (bw.saturating_sub(32)) / 7;
         for (i, d) in days_hdr.iter().enumerate() {
-            self.draw_text_bold(bx + 18 + i * cell_w + 10, by + 54, d, 11, (36, 82, 134), cell_w);
+            self.draw_text_bold(bx + 18 + i * cell_w + 10, by + 54, d, 11, hdr_col, cell_w);
         }
 
-        for day in 1..=31u8 {
+        let max_day = match dt.month {
+            2 if dt.year % 4 == 0 && (dt.year % 100 != 0 || dt.year % 400 == 0) => 29,
+            2 => 28,
+            4 | 6 | 9 | 11 => 30,
+            _ => 31,
+        };
+        for day in 1..=max_day {
             let idx = (day - 1) as usize;
             let r = idx / 7;
             let c = idx % 7;
             let cx = bx + 16 + c * cell_w;
             let cy = by + 74 + r * 32;
             let is_today = day == dt.day;
-            self.fill_rect(cx, cy, cell_w - 4, 28, if is_today { (46, 134, 224) } else { (232, 242, 252) });
+            self.fill_rect(cx, cy, cell_w - 4, 28, if is_today { (46, 134, 224) } else { cell_bg });
             let ds = format!("{:2}", day);
-            self.draw_text_bold(cx + 12, cy + 7, &ds, 12, if is_today { (255, 255, 255) } else { (24, 50, 80) }, 28);
+            self.draw_text_bold(cx + 12, cy + 7, &ds, 12, if is_today { (255, 255, 255) } else { day_fg }, 28);
         }
 
         let note = format!("Evento salvo: {}", self.agenda_note);
-        self.draw_text_bold(bx + 16, by + bh.saturating_sub(30), &note, 11, (82, 34, 136), bw - 32);
+        self.draw_text_bold(bx + 16, by + bh.saturating_sub(30), &note, 11, note_fg, bw - 32);
     }
 
     pub(super) fn handle_calendar_click(&mut self, lx: usize, ly: usize, bw: usize, sh: &Shell) -> ClickAction {
@@ -116,7 +128,12 @@ impl Desktop {
         self.fill_vgrad(bx + 1, by + 1, bw.saturating_sub(2), 44, (24, 108, 122), (14, 66, 82));
         self.draw_text_bold(bx + 16, by + 13, "Desfragmentador & Saude de Disco (FAT32 C:\\)", 13, (255, 255, 255), bw - 32);
 
-        self.fill_rect(bx + 1, by + 45, bw.saturating_sub(2), bh.saturating_sub(46), (246, 250, 254));
+        let bg = if self.dark_theme { (22, 28, 38) } else { (246, 250, 254) };
+        let free_col = if self.dark_theme { (48, 60, 76) } else { (216, 232, 246) };
+        let legend_fg = if self.dark_theme { (176, 198, 222) } else { (54, 76, 98) };
+        let status_ok_fg = if self.dark_theme { (96, 224, 144) } else { (24, 132, 68) };
+        let status_warn_fg = if self.dark_theme { (248, 168, 86) } else { (168, 86, 22) };
+        self.fill_rect(bx + 1, by + 45, bw.saturating_sub(2), bh.saturating_sub(46), bg);
 
         let total_mb = fat32::volume_size_mb();
         let status = if self.defrag_done {
@@ -124,7 +141,7 @@ impl Desktop {
         } else {
             format!("Unidade C:\\ ({} MB) — 14% Fragmentado (Recomendado Otimizar)", total_mb)
         };
-        self.draw_text_bold(bx + 16, by + 56, &status, 12, if self.defrag_done { (24, 132, 68) } else { (168, 86, 22) }, bw - 32);
+        self.draw_text_bold(bx + 16, by + 56, &status, 12, if self.defrag_done { status_ok_fg } else { status_warn_fg }, bw - 32);
 
         // Mapa visual de 20x8 = 160 clusters
         let cols = 20usize;
@@ -136,7 +153,7 @@ impl Desktop {
                 let col = if self.defrag_done {
                     if idx < 56 { (46, 134, 224) }      // Sistema contiguo (Azul)
                     else if idx < 92 { (142, 66, 206) } // Apps contiguos (Roxo)
-                    else { (216, 232, 246) }            // Espaco livre (Cinza-azul)
+                    else { free_col }                   // Espaco livre
                 } else if idx % 11 == 3 && idx < 130 {
                     (226, 98, 42)                       // Fragmentado (Laranja)
                 } else if idx % 3 == 0 && idx < 110 {
@@ -144,13 +161,13 @@ impl Desktop {
                 } else if idx % 5 == 0 && idx < 120 {
                     (142, 66, 206)                      // Apps (Roxo)
                 } else {
-                    (216, 232, 246)                     // Livre
+                    free_col                            // Livre
                 };
                 self.fill_rect(bx + 16 + c * cw, by + 84 + r * 18, cw.saturating_sub(2), 14, col);
             }
         }
 
-        self.draw_text_aa(bx + 16, by + 236, "Legenda: [Azul] Sistema  |  [Roxo] Apps  |  [Laranja] Fragmentado  |  [Claro] Livre", 10, (54, 76, 98), bw - 32);
+        self.draw_text_aa(bx + 16, by + 236, "Legenda: [Azul] Sistema  |  [Roxo] Apps  |  [Laranja] Fragmentado  |  [Livre]", 10, legend_fg, bw - 32);
 
         self.fill_vgrad(bx + 16, by + 258, 196, 28, (46, 152, 88), (24, 108, 62));
         self.draw_text_bold(bx + 34, by + 265, "Analisar e Otimizar C:\\", 12, (255, 255, 255), 176);
