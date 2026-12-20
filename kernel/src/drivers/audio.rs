@@ -301,8 +301,18 @@ pub fn play_pcm_bytes(bytes: &[u8]) {
         let max_bytes = (16 * PAGE_SIZE as usize).min(65_534 * 2);
         let n = (bytes.len().min(max_bytes)) & !3;
         if n == 0 { return; }
-        unsafe {
-            core::ptr::copy_nonoverlapping(bytes.as_ptr(), pcm_virt as *mut u8, n);
+        let vol = st.volume as i32;
+        if vol >= 100 {
+            unsafe {
+                core::ptr::copy_nonoverlapping(bytes.as_ptr(), pcm_virt as *mut u8, n);
+            }
+        } else {
+            let dst = pcm_virt as *mut i16;
+            for (i, ch) in bytes[..n].chunks_exact(2).enumerate() {
+                let s = i16::from_le_bytes([ch[0], ch[1]]) as i32;
+                let scaled = (s * vol / 100).clamp(i16::MIN as i32, i16::MAX as i32) as i16;
+                unsafe { dst.add(i).write(scaled); }
+            }
         }
         ac97_play_dma(nabm_io, bdl_phys, bdl_virt, pcm_phys, n / 2);
     }

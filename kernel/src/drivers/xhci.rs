@@ -18,6 +18,7 @@ const TRB_ADDRESS_DEV: u32 = 11;
 const TRB_CONFIG_EP: u32 = 12;
 const TRB_TRANSFER_EVENT: u32 = 32;
 const TRB_CMD_COMPLETION: u32 = 33;
+const TRB_PORT_STATUS_CHANGE: u32 = 34;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum HidKind {
@@ -392,8 +393,10 @@ impl XhciController {
 
     fn poll_events(&mut self) {
         let mut to_rearm: Vec<(u8, u32)> = Vec::new();
+        let mut hotplug_ports: Vec<usize> = Vec::new();
         for _ in 0..RING_LEN {
             let trb = (self.evt_virt + (self.evt_deq * 16) as u64) as *const u32;
+            let dw0 = unsafe { trb.add(0).read_volatile() };
             let dw3 = unsafe { trb.add(3).read_volatile() };
             if (dw3 & 1) != self.evt_cycle {
                 break;
@@ -408,6 +411,14 @@ impl XhciController {
                 self.evt_cycle ^= 1;
             }
             self.update_erdp();
+
+            if etype == TRB_PORT_STATUS_CHANGE {
+                let port = ((dw0 >> 24) & 0xFF) as usize;
+                if port >= 1 && !hotplug_ports.contains(&port) {
+                    hotplug_ports.push(port);
+                }
+                continue;
+            }
 
             if etype == TRB_TRANSFER_EVENT {
                 for hid in self.hids.iter_mut() {
@@ -440,6 +451,15 @@ impl XhciController {
         }
         for (slot, ep) in to_rearm {
             self.ring_doorbell(slot, ep);
+        }
+        for port in hotplug_ports {
+            let portsc_off = 0x400 + ((port - 1) as u64) * 0x10;
+            let sc = self.op_read32(portsc_off);
+            self.op_write32(portsc_off, (sc & 0x0E00_C3E0) | (1 << 17));
+            if (sc & 1) != 0 && (sc & (1 << 1)) == 0 {
+                serial_println!("[xHCI] Hot-plug USB detectado na porta {}", port);
+                self.probe_port(port);
+            }
         }
     }
 }
@@ -603,4 +623,8 @@ pub fn poll() {
     if let Some(ref mut ctrl) = *XHCI_CTRL.lock() {
         ctrl.poll_events();
     }
+}
+
+pub fn connected_hids() -> usize {
+    XHCI_CTRL.lock().as_ref().map_or(0, |c| c.hids.len())
 }

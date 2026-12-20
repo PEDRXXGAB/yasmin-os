@@ -31,10 +31,16 @@ impl Desktop {
         rows.push((true, String::from("> Controladores de Disco & Audio")));
         let dsk = match ahci::active_port() {
             Some(p) => format!("    SATA AHCI Porta {} (FAT32 C:\\ {} MB)", p, fat32::volume_size_mb()),
-            None => String::from("    Armazenamento NVMe / VirtIO"),
+            None => {
+                if let Some(model) = crate::drivers::nvme::model_name() {
+                    format!("    NVMe SSD: {} (FAT32 C:\\ {} MB)", model.trim(), fat32::volume_size_mb())
+                } else {
+                    String::from("    Armazenamento NVMe / VirtIO")
+                }
+            }
         };
         rows.push((false, dsk));
-        rows.push((false, format!("    Audio: {} (DMA Ativo)", audio::device_name())));
+        rows.push((false, format!("    USB xHCI: {} dispositivo(s) HID | Audio: {}", crate::drivers::xhci::connected_hids(), audio::device_name())));
         rows.push((true, String::from("> Adaptadores de Rede & Barramento PCI")));
         let nic_desc = if crate::drivers::virtio_net::is_active() && e1000::mac_address().is_none() {
             format!(
