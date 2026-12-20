@@ -147,7 +147,7 @@ impl Desktop {
         let h = HEADER + h + GUTTER;
         let x = (button.x + button.w / 2)
             .saturating_sub(w / 2)
-            .clamp(8, self.width - w - 8);
+            .clamp(8, self.width.saturating_sub(w + 8).max(8));
         let y = self
             .bar_y
             .saturating_sub(h + 6)

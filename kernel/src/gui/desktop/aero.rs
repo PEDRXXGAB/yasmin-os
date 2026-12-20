@@ -154,7 +154,7 @@ impl Desktop {
         if !(x + 134..=x + 146 + width).contains(&mx) {
             return false;
         }
-        let blur = if (y - 4..y + 22).contains(&my) {
+        let blur = if (y.saturating_sub(4)..y + 22).contains(&my) {
             false
         } else if (y + 28..y + 54).contains(&my) {
             true
@@ -347,14 +347,41 @@ impl Desktop {
             }
             if drag.index < builtin_count {
                 let dest = self.icon_rect(drag.index);
-                if (0..self.icon_positions.len()).any(|i| {
+                let collides_builtin = (0..self.icon_positions.len()).any(|i| {
                     if (self.aero.icon_hidden & (1u32 << i)) != 0 { return false; }
                     let r = self.icon_rect(i);
                     i != drag.index && rects_overlap(dest.x, dest.y, dest.w, dest.h, r.x, r.y, r.w, r.h)
-                }) {
+                });
+                let collides_custom = self.aero.custom_icons.iter().any(|(_, _, cx, cy)| {
+                    rects_overlap(dest.x, dest.y, dest.w, dest.h, *cx, *cy, icon_w, icon_h)
+                });
+                if collides_builtin || collides_custom {
                     self.icon_positions[drag.index] = drag.origin;
                 }
                 self.save_theme_to_disk();
+            } else {
+                let ci = drag.index - builtin_count;
+                if let Some((_, _, dx, dy)) = self.aero.custom_icons.get(ci).copied() {
+                    let collides_builtin = (0..self.icon_positions.len()).any(|i| {
+                        if (self.aero.icon_hidden & (1u32 << i)) != 0 { return false; }
+                        let r = self.icon_rect(i);
+                        rects_overlap(dx, dy, icon_w, icon_h, r.x, r.y, r.w, r.h)
+                    });
+                    let collides_custom = self
+                        .aero
+                        .custom_icons
+                        .iter()
+                        .enumerate()
+                        .any(|(j, (_, _, cx, cy))| {
+                            j != ci && rects_overlap(dx, dy, icon_w, icon_h, *cx, *cy, icon_w, icon_h)
+                        });
+                    if collides_builtin || collides_custom {
+                        if let Some(slot) = self.aero.custom_icons.get_mut(ci) {
+                            slot.2 = drag.origin.0;
+                            slot.3 = drag.origin.1;
+                        }
+                    }
+                }
             }
             self.hover_icon = None;
             self.redraw_all(sh);
@@ -404,7 +431,7 @@ impl Desktop {
 
     pub(super) fn blit_preview(&mut self, id: WindowId, r: WindowRect, alpha: u8) {
         let t = &self.aero.previews[id.index()];
-        if t.pixels.is_empty() {
+        if t.pixels.is_empty() || r.w == 0 || r.h == 0 {
             return;
         }
         for y in 0..r.h.min(self.bar_y.saturating_sub(r.y)) {

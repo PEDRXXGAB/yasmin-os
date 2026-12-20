@@ -194,6 +194,9 @@ impl Desktop {
     }
     fn menu_glass(&mut self) {
         let (x, y, w, h) = (self.menu_x, self.menu_y, self.menu_w, self.menu_h);
+        if w < 3 || h < 3 {
+            return;
+        }
         gfx::draw_soft_shadow(
             self.back_buf,
             self.width,

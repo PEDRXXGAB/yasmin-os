@@ -116,16 +116,14 @@ impl Desktop {
         let title_str = self.window_title(id,sh);
         let tabs=matches!(id,WindowId::Explorer|WindowId::Console);
         self.draw_text_aero_title(r.x + 34, r.y + 7, &title_str, 13, r.w.saturating_sub(if tabs{280}else{148}));
-        if tabs{
-            let x=Self::caption_rects(r)[0].x-132;
-            for (i,label) in ["+ Aba","Trocar","- Aba"].iter().enumerate(){
-                if id==WindowId::Explorer {
-                    let bx=x+i*44;
-                    self.fill_rect_alpha(bx,r.y+3,43,19,(29,59,82),108);
-                    self.fill_rect_alpha(bx+1,r.y+4,41,17,(233,246,255),145);
-                    self.fill_rect_alpha(bx+1,r.y+4,41,8,(255,255,255),85);
-                    self.draw_text_aa(bx+5,r.y+6,label,11,(16,36,56),37);
-                }else{self.draw_text_bold(x+i*44,r.y+7,label,10,(24,43,69),42);}
+        if tabs {
+            let x = Self::caption_rects(r)[0].x.saturating_sub(132);
+            for (i, label) in ["+ Aba", "Trocar", "- Aba"].iter().enumerate() {
+                let bx = x + i * 44;
+                self.fill_rect_alpha(bx, r.y + 3, 43, 19, (29, 59, 82), 116);
+                self.fill_rect_alpha(bx + 1, r.y + 4, 41, 17, (233, 246, 255), 152);
+                self.fill_rect_alpha(bx + 1, r.y + 4, 41, 8, (255, 255, 255), 92);
+                self.draw_text_aa(bx + 5, r.y + 6, label, 11, (16, 36, 56), 37);
             }
         }
 
@@ -159,7 +157,12 @@ impl Desktop {
 
         // 7. Recesso interno branco nitido
         let (bx, bby, bw, bbh) = (r.x + border, r.y + top_h, r.w.saturating_sub(border * 2), r.h.saturating_sub(top_h + border));
-        self.fill_rect_alpha(bx.saturating_sub(1), bby.saturating_sub(1), bw + 2, bbh + 2, (255, 255, 255), 145);
+        let (recess_rim, recess_alpha) = if self.dark_theme {
+            ((180, 210, 240), 75)
+        } else {
+            ((255, 255, 255), 145)
+        };
+        self.fill_rect_alpha(bx.saturating_sub(1), bby.saturating_sub(1), bw + 2, bbh + 2, recess_rim, recess_alpha);
         self.fill_rect(bx, bby, bw, bbh, (86, 118, 144));
         let recess_bg = if self.dark_theme { (20, 26, 36) } else { (255, 255, 255) };
         self.fill_rect(bx + 1, bby + 1, bw.saturating_sub(2), bbh.saturating_sub(2), recess_bg);
@@ -215,7 +218,7 @@ impl Desktop {
         self.fill_rect(bx + 1, by + h, bw.saturating_sub(2), 1, (24, 68, 82));
         self.draw_text_shadow(bx + 14, by + 6, text, 12, (248, 253, 255), bw.saturating_sub(48));
 
-        let (qx, qy) = ((bx + bw - 16) as i32, (by + 13) as i32);
+        let (qx, qy) = ((bx + bw.saturating_sub(16)) as i32, (by + 13) as i32);
         gfx::draw_vista_round_orb(self.back_buf, self.width, self.height, qx, qy, 8, true);
         self.draw_text_bold((qx - 3) as usize, (qy - 6) as usize, "?", 11, (255, 255, 255), 10);
     }

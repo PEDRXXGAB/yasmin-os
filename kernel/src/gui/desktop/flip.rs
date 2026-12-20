@@ -94,6 +94,9 @@ impl Desktop {
     pub fn rotate_flip(&mut self, reverse: bool, sh: &Shell) {
         if let Some(f) = self.flip3d.as_mut() {
             let n = f.items.len();
+            if n == 0 {
+                return;
+            }
             f.selected = (f.selected + if reverse { n - 1 } else { 1 }) % n;
             f.frame = 0;
             f.reverse = reverse;
@@ -215,8 +218,15 @@ impl Desktop {
         let Some(f) = self.flip3d.as_ref() else {
             return;
         };
-        if let Some((idx, _)) = self.planes(f).iter().find(|(_, p)| p.contains(x, y)) {
-            self.flip3d.as_mut().unwrap().selected = *idx;
+        let hit = self
+            .planes(f)
+            .iter()
+            .find(|(_, p)| p.contains(x, y))
+            .map(|(idx, _)| *idx);
+        if let Some(idx) = hit {
+            if let Some(flip) = self.flip3d.as_mut() {
+                flip.selected = idx;
+            }
             self.commit_flip3d(sh);
         } else {
             self.cancel_flip3d(sh);

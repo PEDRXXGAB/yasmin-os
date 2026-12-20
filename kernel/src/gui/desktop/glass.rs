@@ -2,7 +2,7 @@ use super::{Desktop, WindowId, WindowRect, gfx};
 
 impl Desktop {
     pub(super) fn caption_rects(r: WindowRect) -> [WindowRect; 3] {
-        let x = r.x + r.w - 112;
+        let x = r.x + r.w.saturating_sub(112);
         let y = r.y + 1;
         [
             WindowRect { x, y, w: 31, h: 20 },
@@ -40,7 +40,7 @@ impl Desktop {
         let radius = if max { 0 } else { 7 };
         let strength = if self.visual.contrast{self.aero.transparency.min(42)}else{self.aero.transparency};
         for j in 0..r.h.min(self.bar_y.saturating_sub(r.y)) {
-            let edge_only = j >= top && j + 8 < r.h;
+            let edge_only = j >= top && j + 8 < r.h && r.w >= 16;
             let y = j as i32;
             let gloss = if j < 16 { (16 - j) as u32 * 7 } else { 0 };
             let top_gloss = if j == 1 && active { 170 } else { 0 };
@@ -90,7 +90,7 @@ impl Desktop {
                     )
                 } else {
                     // Slanted highlights follow the same plane across the title and side rails.
-                    let u = (x + 2 * y / 3) * 1000 / w;
+                    let u = (x + 2 * y / 3) * 1000 / w.max(1);
                     let streak = match u {
                         60..=185 => (186 - u) * 70 / 126,
                         202..=222 => 26,
@@ -174,9 +174,9 @@ impl Desktop {
                 _ => ((49, 86, 117), (124, 170, 198)),
             };
             let f = if y < split {
-                y * 255 / split
+                y * 255 / split.max(1)
             } else {
-                (y - split) * 255 / (b.h - split)
+                (y - split) * 255 / (b.h - split).max(1)
             };
             let color = gfx::lerp_rgb(a, z, f as u32);
             for x in 0..b.w {
@@ -220,7 +220,7 @@ impl Desktop {
         for (i, b) in Self::caption_rects(r).into_iter().enumerate() {
             let hot = self.caption_hot == Some((id, i)) && self.flip3d.is_none() && !self.menu_open;
             self.caption_face(b, i, active, hot);
-            let (x, y) = (b.x + b.w / 2 - 5, b.y + 4);
+            let (x, y) = (b.x + (b.w / 2).saturating_sub(5), b.y + 4);
             for dy in [1, 0] {
                 let ink = if dy == 1 {
                     (30, 48, 63)
