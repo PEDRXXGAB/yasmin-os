@@ -93,7 +93,7 @@ impl Desktop {
     pub(super) fn draw_snap_preview(&mut self) {
         let Some(zone) = self.snap_preview else { return; };
         let work_w = self.width.saturating_sub(self.sidebar_w);
-        let (x, y, w, h) = match zone {
+        let (x, y, w, h): (usize, usize, usize, usize) = match zone {
             SnapZone::Top => (4, 4, work_w.saturating_sub(8), self.bar_y.saturating_sub(8)),
             SnapZone::Left => (4, 4, (work_w / 2).saturating_sub(6), self.bar_y.saturating_sub(8)),
             SnapZone::Right => {
@@ -101,11 +101,13 @@ impl Desktop {
                 (half + 2, 4, work_w.saturating_sub(half + 6), self.bar_y.saturating_sub(8))
             }
         };
-        self.fill_rect_alpha(x, y, w, h, (164, 218, 255), 68);
-        self.fill_rect_alpha(x, y, w, 2, (240, 250, 255), 210);
-        self.fill_rect_alpha(x, y + h.saturating_sub(2), w, 2, (240, 250, 255), 210);
-        self.fill_rect_alpha(x, y, 2, h, (240, 250, 255), 210);
-        self.fill_rect_alpha(x + w.saturating_sub(2), y, 2, h, (240, 250, 255), 210);
+        // Brilho externo ciano + preenchimento translúcido estilo Aero Snap
+        self.fill_rect_alpha(x.saturating_sub(2), y.saturating_sub(2), w + 4, h + 4, (96, 206, 255), 55);
+        self.fill_rect_alpha(x, y, w, h, (164, 218, 255), 74);
+        self.fill_rect_alpha(x, y, w, 2, (245, 252, 255), 224);
+        self.fill_rect_alpha(x, y + h.saturating_sub(2), w, 2, (245, 252, 255), 224);
+        self.fill_rect_alpha(x, y, 2, h, (245, 252, 255), 224);
+        self.fill_rect_alpha(x + w.saturating_sub(2), y, 2, h, (245, 252, 255), 224);
     }
 
     // ---- TELA DE LOGIN E BLOQUEIO (WIN+L) ----

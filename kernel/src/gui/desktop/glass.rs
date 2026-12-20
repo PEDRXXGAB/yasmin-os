@@ -106,6 +106,13 @@ impl Desktop {
                         gloss + streak as u32 + if j + 4 >= r.h { 38 } else { 0 }
                     };
                     let c = gfx::lerp_rgb(base, (253, 255, 255), shine + top_gloss);
+                    // Micro-textura determinística no vidro fosco para evitar banding em degradês.
+                    let grain = (((dx.wrapping_mul(17) ^ j.wrapping_mul(31)) & 3) as i32) - 1;
+                    let c = (
+                        (c.0 as i32 + grain).clamp(0, 255) as u8,
+                        (c.1 as i32 + grain).clamp(0, 255) as u8,
+                        (c.2 as i32 + grain).clamp(0, 255) as u8,
+                    );
                     let opacity = if max {
                         229
                     } else if active {

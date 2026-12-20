@@ -212,7 +212,19 @@ impl Desktop {
             WindowId::Magnifier => self.draw_magnifier_content(bx, bby, bw, bbh),
             WindowId::RunDialog => self.draw_run_dialog_content(bx, bby, bw, bbh),
             WindowId::UsersApp => self.draw_users_content(bx, bby, bw, bbh),
-            WindowId::App(slot) => self.draw_app_canvas_content(slot, bx, bby, bw, bbh),
+            WindowId::App(slot) => {
+                self.draw_app_canvas_content(slot, bx, bby, bw, bbh);
+                if crate::sched::is_window_unresponsive(slot) {
+                    self.fill_rect_alpha(
+                        bx + 1,
+                        bby + 1,
+                        bw.saturating_sub(2),
+                        bbh.saturating_sub(2),
+                        (242, 246, 252),
+                        110,
+                    );
+                }
+            }
         }
         if self.flip3d.is_none(){self.cache_window(id,r);}
     }

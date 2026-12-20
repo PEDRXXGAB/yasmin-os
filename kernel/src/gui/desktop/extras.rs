@@ -14,9 +14,10 @@ use crate::gui::{gfx, qoi};
 use crate::serial::StackStr;
 use crate::shell::Shell;
 
-pub const GLASS_PALETTES: [(&str, (u8, u8, u8), (u8, u8, u8)); 5] = [
+pub const GLASS_PALETTES: [(&str, (u8, u8, u8), (u8, u8, u8)); 6] = [
     ("Azul Gelo", (156, 212, 244), (178, 222, 248)),
     ("Roxo Yasmin", (176, 118, 242), (218, 168, 255)),
+    ("Ametista", (134, 82, 224), (206, 174, 255)),
     ("Esmeralda", (84, 210, 152), (146, 238, 194)),
     ("Grafite", (96, 112, 128), (156, 174, 192)),
     ("Rubi", (228, 92, 118), (248, 156, 174)),
@@ -104,6 +105,12 @@ impl Desktop {
         self.fill_rect_alpha(tx, ty, 4, th, glass_c, 235);
         self.fill_rect_alpha(tx, ty, tw, 1, (220, 240, 255), 175);
         self.fill_rect_alpha(tx, ty + th - 1, tw, 1, (8, 16, 24), 225);
+
+        let rem = until.saturating_sub(idt::uptime_seconds()).min(5) as usize;
+        let bar_w = (tw.saturating_sub(4) * rem) / 5;
+        if bar_w > 0 {
+            self.fill_rect_alpha(tx + 4, ty + th - 3, bar_w, 2, glass_c, 220);
+        }
 
         qoi::blit_rgba(self.back_buf, self.width, self.height, &self.theme.logo_mini, (tx + 12) as i32, (ty + 18) as i32);
         self.draw_text_shadow_bold(tx + 40, ty + 12, &title_s, 12, (245, 252, 255), tw - 52);
