@@ -178,11 +178,16 @@ impl Desktop {
         let (tint,light)=self.glass_tint_colors();
         self.fill_rect_alpha(x,y,w,h,(36,62,89),fade);
         self.fill_rect_alpha(x+1,y+1,w-2,h-2,light,fade);
-        self.fill_rect_alpha(x+5,y+5,w-10,h-10,(250,253,255),if self.visual.contrast{255}else{fade.max(210)});
+        let bg = if self.dark_theme { (26, 34, 46) } else { (250, 253, 255) };
+        let fg = if self.dark_theme { (228, 238, 250) } else { (18, 36, 54) };
+        self.fill_rect_alpha(x+5,y+5,w-10,h-10,bg,if self.visual.contrast{255}else{fade.max(210)});
         self.fill_rect_alpha(x+5,y+5,24,h-10,tint,72);
         self.fill_rect_alpha(x+30,y+6,1,h-12,(112,151,180),130);
         for (i,item) in cm.items.iter().enumerate(){
             let row=y+5+i*26;
+            if i > 0 {
+                self.fill_rect_alpha(x + 34, row, w.saturating_sub(42), 1, (140, 168, 194), 45);
+            }
             if cm.hover==Some(i){
                 gfx::draw_vista_selection_pill(self.back_buf,self.width,self.height,x+6,row,w-12,25,true);
             }
@@ -194,7 +199,7 @@ impl Desktop {
                 _=>&self.theme.file,
             };
             qoi::blit_fit(self.back_buf,self.width,self.height,icon,x+9,row+5,15,15);
-            self.draw_text_aa(x+37,row+5,&item.label,12,(18,36,54),w-58);
+            self.draw_text_aa(x+37,row+5,&item.label,12,fg,w-58);
             if item.action==ContextAction::DesktopView {
                 self.draw_text_bold(x+w-21,row+4,"›",14,(25,67,101),14);
             }

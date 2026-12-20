@@ -234,6 +234,11 @@ impl Desktop {
             let px = x + w - 3 - k * (w - 5) / (N - 1);
             let py = y + h - 3 - (v.min(peak) * (h - 5) as u64 / peak.max(1)) as usize;
             if let Some((lx, ly)) = last {
+                let top_y = py.min(ly).saturating_add(2);
+                let bot_y = (y + h).saturating_sub(2);
+                if bot_y > top_y && lx > px {
+                    self.fill_rect_alpha(px, top_y, lx - px, bot_y - top_y, color, 28);
+                }
                 for dy in [1, 0] {
                     gfx::draw_line_buf(
                         self.back_buf,

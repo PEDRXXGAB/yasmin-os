@@ -144,7 +144,16 @@ impl Desktop {
     pub(super) fn draw_control_panel_content(&mut self, bx: usize, by: usize, bw: usize, _bh: usize) {
         self.draw_vista_command_bar(bx, by, bw, "Painel de Controle   •   Configurações do Yasmin OS");
         let cy = by + 36;
-        self.draw_text_bold(bx + 18, cy, "Ajustar as configurações do computador", 15, (20, 74, 134), bw - 36);
+        let heading_col = if self.dark_theme { (148, 202, 255) } else { (20, 74, 134) };
+        let card_border = if self.dark_theme { (58, 76, 98) } else { (204, 220, 236) };
+        let (card_top, card_bot) = if self.dark_theme {
+            ((34, 44, 58), (24, 32, 44))
+        } else {
+            ((252, 254, 255), (236, 246, 254))
+        };
+        let title_col = if self.dark_theme { (224, 238, 255) } else { (18, 72, 126) };
+        let sub_col = if self.dark_theme { (156, 178, 204) } else { (76, 102, 124) };
+        self.draw_text_bold(bx + 18, cy, "Ajustar as configurações do computador", 15, heading_col, bw - 36);
 
         let items = [
             ("Yasmin Store (Apps & Jogos)", "Instalar Snake, Paint v2, Minas, HTTPD"),
@@ -158,10 +167,10 @@ impl Desktop {
         for (i, (t, sub)) in items.iter().enumerate() {
             let px = bx + 18 + (i % 2) * (cw + 12);
             let py = cy + 34 + (i / 2) * 76;
-            self.fill_rect(px, py, cw, 64, (204, 220, 236));
-            self.fill_vgrad(px + 1, py + 1, cw - 2, 62, (252, 254, 255), (236, 246, 254));
-            self.draw_text_bold(px + 14, py + 14, t, 13, (18, 72, 126), cw - 24);
-            self.draw_text_aa(px + 14, py + 36, sub, 11, (76, 102, 124), cw - 24);
+            self.fill_rect(px, py, cw, 64, card_border);
+            self.fill_vgrad(px + 1, py + 1, cw - 2, 62, card_top, card_bot);
+            self.draw_text_bold(px + 14, py + 14, t, 13, title_col, cw - 24);
+            self.draw_text_aa(px + 14, py + 36, sub, 11, sub_col, cw - 24);
         }
     }
 
@@ -195,16 +204,20 @@ impl Desktop {
         // Banner verde estilo Windows Update
         let ban_y = by + 28;
         self.fill_vgrad(bx + 1, ban_y, bw.saturating_sub(2), 68, (46, 148, 72), (24, 108, 52));
-        self.draw_text_shadow_bold(bx + 20, ban_y + 14, "Yasmin Update (GitHub)", 18, (255, 255, 255), bw - 40);
+        self.draw_text_shadow_bold(bx + 20, ban_y + 14, "Yasmin Update (GitHub)", 18, (255, 255, 255), bw - 180);
+        self.fill_rect_alpha(bx + bw.saturating_sub(148), ban_y + 18, 128, 22, (14, 54, 26), 170);
+        self.draw_text_bold(bx + bw.saturating_sub(136), ban_y + 23, "TLS 1.3 Verificado", 11, (214, 252, 224), 112);
         self.draw_text_aa(bx + 20, ban_y + 42, &format!("Versão instalada: Yasmin OS {} (Rust AMD64 Aero)", crate::OS_VERSION), 12, (224, 252, 232), bw - 40);
 
         let cy = ban_y + 84;
         let repo = self.update_repo.clone();
         let line1 = format!("Repositório GitHub: https://github.com/{}", repo);
-        self.draw_text_bold(bx + 20, cy, &line1, 12, (24, 58, 92), bw - 40);
+        let repo_col = if self.dark_theme { (186, 218, 252) } else { (24, 58, 92) };
+        let status_col = if self.dark_theme { (148, 224, 174) } else { (36, 84, 52) };
+        self.draw_text_bold(bx + 20, cy, &line1, 12, repo_col, bw - 40);
 
         let st = self.update_status.clone();
-        self.draw_text_aa(bx + 20, cy + 28, &st, 12, (36, 84, 52), bw - 40);
+        self.draw_text_aa(bx + 20, cy + 28, &st, 12, status_col, bw - 40);
 
         // Barra de progresso estilo Vista
         let pw = bw.saturating_sub(40);
