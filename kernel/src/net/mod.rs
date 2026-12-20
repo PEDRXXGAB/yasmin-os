@@ -36,6 +36,16 @@ fn nic_recv_frame() -> Option<Vec<u8>> {
     }
 }
 
+fn nic_link_up() -> bool {
+    if e1000::mac_address().is_some() {
+        e1000::is_link_up()
+    } else if virtio_net::is_active() {
+        virtio_net::is_link_up()
+    } else {
+        false
+    }
+}
+
 const ETH_TYPE_ARP: u16 = 0x0806;
 const ETH_TYPE_IPV4: u16 = 0x0800;
 const IP_PROTO_ICMP: u8 = 1;
@@ -436,7 +446,7 @@ pub fn status() -> Option<NetStatus> {
     let g = NET.lock();
     let s = g.as_ref()?;
     Some(NetStatus {
-        link_up: e1000::is_link_up(),
+        link_up: nic_link_up(),
         dhcp_ok: s.dhcp_ok,
         mac: s.mac,
         ip: s.ip,
@@ -595,7 +605,7 @@ pub fn dhcp_discover() -> Result<NetStatus, &'static str> {
                     net.update_arp(gw, src_mac);
                 }
                 return Ok(NetStatus {
-                    link_up: e1000::is_link_up(),
+                    link_up: nic_link_up(),
                     dhcp_ok: true,
                     mac: net.mac,
                     ip: net.ip,
