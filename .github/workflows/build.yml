@@ -41,6 +41,7 @@ jobs:
       - name: Run Automated QEMU Integration Tests
         run: |
           python3 ./scripts/test_ci.py
+          python3 ./scripts/test_virtio.py
 
       - name: Upload yasmin-os.iso Artifact
         uses: actions/upload-artifact@v4

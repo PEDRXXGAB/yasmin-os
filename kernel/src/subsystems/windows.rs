@@ -17,7 +17,18 @@ use crate::serial_println;
 
 const USER_ADDR_LIMIT: u64 = 0x0000_7FFF_FFFF_F000;
 const WIN_STUB_BASE: u64 = 0x0000_0000_6FFF_0000;
+const WIN_STUB_SIZE: usize = 4 * 4096;
 const WIN_CMDLINE_ADDR: u64 = WIN_STUB_BASE + 0x0E00;
+static NEXT_DYN_STUB_SLOT: core::sync::atomic::AtomicUsize = core::sync::atomic::AtomicUsize::new(900);
+
+#[inline]
+fn advance_stub_slot(slot: &mut usize) {
+    *slot += 1;
+    // Pula 0x0E00..0x1000 onde moram WIN_CMDLINE_ADDR e o boot_stub de DllMain.
+    if *slot == 220 {
+        *slot = 256;
+    }
+}
 const WIN_STACK_BASE: u64 = 0x0000_0000_7100_0000;
 const WIN_STACK_SIZE: usize = 64 * 1024;
 const WIN_HEAP_START: u64 = 0x0000_0000_7200_0000;
@@ -582,7 +593,7 @@ pub fn spawn_pe_with_env(
     };
     pages_mapped += img_pages;
 
-    let Some(stub_pages) = vmm::map_user_range_in_cr3(cr3_phys, WIN_STUB_BASE, 4096) else {
+    let Some(stub_pages) = vmm::map_user_range_in_cr3(cr3_phys, WIN_STUB_BASE, WIN_STUB_SIZE) else {
         vmm::destroy_user_cr3(cr3_phys);
         return Err("FALHA STUBS WIN32");
     };
@@ -743,13 +754,16 @@ pub fn spawn_pe_with_env(
                         if (lookup & (1u64 << 63)) == 0 {
                             let fname = read_cstr_raw((dinfo.base + (lookup & 0x7FFF_FFFF) + 2) as *const u8, 64);
                             let op = resolve_win32_op(&fname);
+                            if op == OP_UNKNOWN_API {
+                                serial_println!("[Win32] API ausente em DLL: {}", fname);
+                            }
                             let sa = write_win32_stub(WIN_STUB_BASE, next_stub_slot, op);
-                            next_stub_slot += 1;
+                            advance_stub_slot(&mut next_stub_slot);
                             ((dinfo.base + ft + idx * 8) as *mut u64).write(sa);
                             resolved_imports += 1;
                         }
                         idx += 1;
-                        if next_stub_slot >= 220 { break; }
+                        if next_stub_slot >= 896 { break; }
                     }
                     doff += 20;
                 }
@@ -785,14 +799,18 @@ pub fn spawn_pe_with_env(
                         let fn_name = read_cstr_raw((image_base + (lookup & 0x7FFF_FFFF) + 2) as *const u8, 64);
                         let target_addr = if let Some(dll) = ext_dll {
                             find_dll_export(dll, &fn_name).unwrap_or_else(|| {
+                                serial_println!("[Win32] Export ausente: {}!{}", dll_name, fn_name);
                                 let sa = write_win32_stub(WIN_STUB_BASE, next_stub_slot, OP_UNKNOWN_API);
-                                next_stub_slot += 1;
+                                advance_stub_slot(&mut next_stub_slot);
                                 sa
                             })
                         } else {
                             let op = resolve_win32_op(&fn_name);
+                            if op == OP_UNKNOWN_API {
+                                serial_println!("[Win32] API nao mapeada: {}!{}", dll_name, fn_name);
+                            }
                             let sa = write_win32_stub(WIN_STUB_BASE, next_stub_slot, op);
-                            next_stub_slot += 1;
+                            advance_stub_slot(&mut next_stub_slot);
                             sa
                         };
                         ((image_base + iat_rva + idx * 8) as *mut u64).write(target_addr);
@@ -800,7 +818,7 @@ pub fn spawn_pe_with_env(
                         resolved_imports += 1;
                     }
                     idx += 1;
-                    if next_stub_slot >= 220 { break; }
+                    if next_stub_slot >= 896 { break; }
                 }
                 desc_off += 20;
             }
@@ -1613,10 +1631,12 @@ pub fn handle_win32_call(regs: &SyscallRegs) -> i64 {
             if let Some(fname) = uaccess::read_cstr(regs.rdx, 64) {
                 let op = resolve_win32_op(&fname);
                 if op != OP_UNKNOWN_API {
-                    // Grava stub dinamico no slot 120 da pagina de stubs Win32!
-                    let addr = write_win32_stub(WIN_STUB_BASE, 120, op);
+                    let raw = NEXT_DYN_STUB_SLOT.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
+                    let slot = 900 + (raw - 900) % 120;
+                    let addr = write_win32_stub(WIN_STUB_BASE, slot, op);
                     return addr as i64;
                 }
+                serial_println!("[Win32] GetProcAddress nao encontrado: {}", fname);
             }
             0
         }

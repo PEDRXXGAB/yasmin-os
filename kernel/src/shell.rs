@@ -634,6 +634,50 @@ impl Shell {
             return;
         }
 
+        if trimmed.eq_ignore_ascii_case("logs")
+            || trimmed.eq_ignore_ascii_case("logs apps")
+            || trimmed.eq_ignore_ascii_case("logs crash")
+            || trimmed.eq_ignore_ascii_case("logs clear")
+        {
+            if let Ok(ydir) = fat32::directory("C:/YASMIN") {
+                if trimmed.eq_ignore_ascii_case("logs clear") {
+                    let _ = fat32::save_file_exact(ydir, "APPS.LOG", b"");
+                    let _ = fat32::save_file_exact(ydir, "CRASH.LOG", b"");
+                    self.push_line("[LOGS] APPS.LOG e CRASH.LOG limpos.");
+                    return;
+                }
+                let targets: &[&str] = if trimmed.eq_ignore_ascii_case("logs apps") {
+                    &["APPS.LOG"]
+                } else if trimmed.eq_ignore_ascii_case("logs crash") {
+                    &["CRASH.LOG"]
+                } else {
+                    &["CRASH.LOG", "APPS.LOG"]
+                };
+                for fname in targets {
+                    self.push_line(&format!("=== {} ===", fname));
+                    if let Some(ent) = fat32::find_entry(ydir, fname) {
+                        if let Ok(bytes) = fat32::read_complete(&ent, 16 * 1024) {
+                            let text = core::str::from_utf8(&bytes).unwrap_or("");
+                            let lines: Vec<&str> = text.lines().filter(|l| !l.trim().is_empty()).collect();
+                            if lines.is_empty() {
+                                self.push_line("(vazio)");
+                            } else {
+                                let start = lines.len().saturating_sub(15);
+                                for line in &lines[start..] {
+                                    self.push_line(line);
+                                }
+                            }
+                        }
+                    } else {
+                        self.push_line("(nenhum registro)");
+                    }
+                }
+            } else {
+                self.push_line("[LOGS] Unidade C:\\YASMIN indisponivel.");
+            }
+            return;
+        }
+
         if trimmed.eq_ignore_ascii_case("hwcheck") || trimmed.eq_ignore_ascii_case("hwcheck export")
         {
             let mut report: Vec<String> = Vec::new();
