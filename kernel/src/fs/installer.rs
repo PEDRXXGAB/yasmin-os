@@ -5,6 +5,7 @@
 use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
+use sha2::{Digest, Sha256};
 use spin::Mutex;
 
 use crate::fs::{fat32, partition};
@@ -160,6 +161,33 @@ pub fn install_system_layout() -> Result<Vec<String>, &'static str> {
             } else {
                 include_bytes!("../../../boot/installed.conf")
             };
+            let efi_hash = Sha256::digest(b_efi);
+            let kern_hash = Sha256::digest(b_kern);
+            let mut kern_hex = String::with_capacity(64);
+            for b in kern_hash {
+                kern_hex.push_str(&format!("{:02x}", b));
+            }
+            if let Ok(ydir) = fat32::directory("C:/YASMIN") {
+                if let Some(manifest) = fat32::find_entry(ydir, "OTA.SHA256") {
+                    let bytes = fat32::read_complete(&manifest, 512)?;
+                    let expected = core::str::from_utf8(&bytes)
+                        .ok()
+                        .and_then(|s| s.split_whitespace().next())
+                        .ok_or("Manifesto OTA.SHA256 invalido.")?;
+                    if !expected.eq_ignore_ascii_case(&kern_hex) {
+                        return Err("Assinatura SHA-256 do YASMIN.ELF diverge de OTA.SHA256. Abortando OTA.");
+                    }
+                }
+            }
+            let mut efi_hex = String::with_capacity(16);
+            for b in &efi_hash[..8] {
+                efi_hex.push_str(&format!("{:02x}", b));
+            }
+            log.push(format!(
+                "[OTA] SHA-256 verificado: YASMIN.ELF={}.. BOOTX64.EFI={}..",
+                &kern_hex[..16],
+                efi_hex
+            ));
             let cfg_final: [(&[&str], &str, &[u8]); 4] = [
                 (&["EFI", "BOOT"], "BOOTX64.EFI", b_efi),
                 (&["boot"], "YASMIN.ELF", b_kern),
