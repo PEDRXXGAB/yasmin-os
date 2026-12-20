@@ -11,6 +11,7 @@ mod gui;
 mod memory;
 mod net;
 mod packages;
+mod rng;
 mod sched;
 mod serial;
 mod shell;
@@ -111,6 +112,7 @@ pub unsafe extern "C" fn kmain() -> ! {
 
     arch::init_cpu_tables();
     interrupts::int3();
+    rng::init();
 
     let cpu = arch::cpuid::CpuBrand::detect();
     serial_println!("[CPU] {}", cpu.as_str());
@@ -656,6 +658,26 @@ fn hcf() -> ! {
 #[panic_handler]
 fn panic(info: &PanicInfo) -> ! {
     serial_println!("[KERNEL PANIC] {}", info);
+    if !drivers::ahci::is_busy() {
+        struct StackBuf {
+            buf: [u8; 512],
+            len: usize,
+        }
+        impl core::fmt::Write for StackBuf {
+            fn write_str(&mut self, s: &str) -> core::fmt::Result {
+                let take = s.len().min(self.buf.len().saturating_sub(self.len));
+                self.buf[self.len..self.len + take].copy_from_slice(&s.as_bytes()[..take]);
+                self.len += take;
+                Ok(())
+            }
+        }
+        use core::fmt::Write;
+        let mut msg = StackBuf { buf: [0; 512], len: 0 };
+        let _ = writeln!(msg, "[KERNEL PANIC] {}", info);
+        if let Ok(ydir) = fs::fat32::directory("C:/YASMIN") {
+            let _ = fs::fat32::save_file_exact(ydir, "CRASH.LOG", &msg.buf[..msg.len]);
+        }
+    }
     let fb = PANIC_FB.load(Ordering::Relaxed);
     let w = PANIC_W.load(Ordering::Relaxed);
     let h = PANIC_H.load(Ordering::Relaxed);

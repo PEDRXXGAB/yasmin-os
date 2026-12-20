@@ -348,6 +348,10 @@ pub fn invalidate_cache() {
     }
 }
 
+pub fn is_busy() -> bool {
+    AHCI_DRIVE.try_lock().is_none()
+}
+
 pub fn active_port() -> Option<usize> {
     AHCI_DRIVE.lock().as_ref().map(|d| d.port_num)
 }

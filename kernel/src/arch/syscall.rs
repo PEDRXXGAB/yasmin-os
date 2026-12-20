@@ -1,4 +1,6 @@
 use core::arch::global_asm;
+use core::cell::UnsafeCell;
+use core::sync::atomic::{AtomicU64, Ordering};
 use x86_64::VirtAddr;
 use x86_64::registers::model_specific::{Efer, EferFlags, LStar, SFMask, Star};
 use x86_64::registers::rflags::RFlags;
@@ -8,15 +10,16 @@ use crate::serial_println;
 use crate::subsystems::{linux, windows};
 
 #[repr(C, align(16))]
-struct SyscallStack([u8; 4096 * 16]);
+struct SyscallStack(UnsafeCell<[u8; 4096 * 16]>);
+unsafe impl Sync for SyscallStack {}
 
-static mut SYSCALL_STACK: SyscallStack = SyscallStack([0; 4096 * 16]);
-
-#[unsafe(no_mangle)]
-static mut SYSCALL_KERNEL_RSP: u64 = 0;
+static SYSCALL_STACK: SyscallStack = SyscallStack(UnsafeCell::new([0; 4096 * 16]));
 
 #[unsafe(no_mangle)]
-static mut SAVED_USER_RSP: u64 = 0;
+static SYSCALL_KERNEL_RSP: AtomicU64 = AtomicU64::new(0);
+
+#[unsafe(no_mangle)]
+static SAVED_USER_RSP: AtomicU64 = AtomicU64::new(0);
 
 #[repr(C)]
 pub struct SyscallRegs {
@@ -111,13 +114,11 @@ pub extern "C" fn rust_syscall_handler(regs: &mut SyscallRegs) -> i64 {
 
 #[inline]
 pub fn set_syscall_kernel_rsp(rsp0: u64) {
-    unsafe {
-        *(&raw mut SYSCALL_KERNEL_RSP) = rsp0;
-    }
+    SYSCALL_KERNEL_RSP.store(rsp0, Ordering::Release);
 }
 
 pub fn default_syscall_rsp() -> u64 {
-    (&raw const SYSCALL_STACK as u64) + (4096 * 16) as u64
+    (SYSCALL_STACK.0.get() as u64) + (4096 * 16) as u64
 }
 
 pub fn init() {
