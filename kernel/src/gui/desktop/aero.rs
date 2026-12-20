@@ -361,7 +361,7 @@ impl Desktop {
                 self.save_theme_to_disk();
             } else {
                 let ci = drag.index - builtin_count;
-                if let Some((_, _, dx, dy)) = self.aero.custom_icons.get(ci).copied() {
+                if let Some((dx, dy)) = self.aero.custom_icons.get(ci).map(|(_, _, x, y)| (*x, *y)) {
                     let collides_builtin = (0..self.icon_positions.len()).any(|i| {
                         if (self.aero.icon_hidden & (1u32 << i)) != 0 { return false; }
                         let r = self.icon_rect(i);
