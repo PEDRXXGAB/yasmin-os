@@ -18,11 +18,12 @@
 - [x] v1.5 — Sockets TCP/TLS 1.3 (`embedded-tls` `no_std`) para Ring 3 + `WS2_32.DLL` + Navegador Gráfico (`BROWSER.ELF`) + Instalador Gráfico de Boot UEFI/Limine direto em SSD/HD (`SETUP.ELF` gravando `BOOTX64.EFI`/`YASMIN.ELF`/`limine.conf` na `EFI_SYSTEM` GPT)
 
 ## Em andamento / Concluído até 1.0.0-rc.1
-- [x] Drivers USB `xHCI`, `NVMe`, `SATA AHCI`, `Intel AC'97`/`HDA`, `e1000`/`e1000e` (nota: `virtio_net.rs` ainda é stub sem virtqueues)
+- [x] Drivers USB `xHCI`, `NVMe`, `SATA AHCI`, `Intel AC'97`/`HDA`, `e1000`/`e1000e` e `virtio_net.rs` (virtqueues RX/TX split 0.9.5 + `nic_link_up()`)
 - [x] Subsistema Linux ELF64 dinâmico (`glibc`, `EXT2`, Wayland, `SYS_execve`, `SYS_futex`, `SYS_wait4`, `.deb` / `ypkg`) e apps experimentais (Firefox ESR, NetSurf, LibreOffice)
 - [x] Release Candidate 1 (`1.0.0-rc.1`) — zero warnings no kernel Rust, versão unificada via `CARGO_PKG_VERSION`, proteção ESP/OTA no instalador e CI 17/17 PASS
 
 ## Próximos Passos (pós 1.0.0)
-- [ ] Implementar virtqueues reais no driver `virtio_net.rs`
-- [ ] Atualizar `sha2` para eliminar aviso de `future-incompat` e revisar `disk_c.tar` no repositório
+- [ ] Atualizar `sha2` (`0.10.9`) em conjunto com `pbkdf2`/`digest` via `cargo update` para eliminar aviso de `future-incompat`
+- [x] Removido `disk_c.tar` (~89 MB, tarball acidental contendo `disk_c.img`, `yasmin-os.iso` e `.git/`) do repositório
+- [ ] Suporte MMIO (VirtIO 1.0 modern `1AF4:1041`) no `virtio_net.rs`
 - [ ] Porte completo de `musl` libc / `rustc` target `x86_64-unknown-yasmin` e balanceamento multi-core SMP (`swapgs`)
