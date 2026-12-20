@@ -523,6 +523,7 @@ pub struct Desktop {
     pub update_progress: u8,
     welcome: welcome::Welcome,
     aero: aero::Aero,
+    pub(super) ui_scale_pct: usize,
     pub glass_tint: usize,
     auto_glass: bool,
     wallpaper_tint: (u8,u8,u8),
@@ -799,6 +800,7 @@ impl Desktop {
             update_progress: 0,
             welcome: welcome::Welcome::default(),
             aero: aero::Aero::default(),
+            ui_scale_pct: 100,
             file_previews: Vec::new(),
             glass_tint: 0,
             auto_glass: false,
@@ -1028,7 +1030,13 @@ impl Desktop {
         }
     }
 
+    #[allow(dead_code)]
+    pub(super) fn scale_px(&self, px: usize) -> usize {
+        (px * self.ui_scale_pct + 50) / 100
+    }
+
     fn draw_text_core(&mut self, x: usize, y: usize, text: &str, px: u16, bold: bool, color: (u8, u8, u8), opacity: u8, max_w: usize) {
+        let px = ((px as usize * self.ui_scale_pct + 50) / 100).max(8) as u16;
         let mut pen_x = x as i32;
         let max_x = (x + max_w).min(self.width) as i32;
         let top_y = y as i32;
@@ -1396,6 +1404,7 @@ impl Desktop {
         let _=writeln!(cfg,"POWER={}",self.power_mode);
         let _=writeln!(cfg,"GLASS_AUTO={}\nWALL_MODE={}",u8::from(self.auto_glass),self.wallpaper_collection.placement.key());
         let _=writeln!(cfg,"QUIET={}",u8::from(self.dnd_mode));
+        let _=writeln!(cfg,"SCALE={}",self.ui_scale_pct);
         let _=writeln!(cfg,"GADGETS={}",self.sidebar.mask);
         for (i, position) in self.sidebar.floating.iter().enumerate() {
             if let Some((x, y)) = position {
@@ -1505,6 +1514,7 @@ impl Desktop {
             if let Some(v)=l.strip_prefix("QUIET="){self.dnd_mode=v=="1";}
             if let Some(v)=l.strip_prefix("WELCOME="){self.welcome.startup=v!="0";}
             if let Some(v)=l.strip_prefix("DARK="){self.dark_theme=v=="1";}
+            if let Some(n)=l.strip_prefix("SCALE=").and_then(|v|v.parse::<usize>().ok()){self.ui_scale_pct=n.clamp(100,200);}
             if let Some(n)=l.strip_prefix("VOLUME=").and_then(|v|v.parse::<u8>().ok()){crate::drivers::audio::set_volume(n.min(100));}
             if let Some(val) = l.strip_prefix("WALLPAPER=") {
                 if let Ok(n) = val.trim().parse::<usize>() {

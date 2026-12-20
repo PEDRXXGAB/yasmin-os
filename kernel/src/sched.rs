@@ -68,9 +68,19 @@ impl FxArea {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+#[allow(dead_code)]
+pub enum TaskPriority {
+    High = 0,
+    Normal = 1,
+    Low = 2,
+}
+
 pub struct TaskSlot {
     pub state: ProcState,
     pub kind: ProcKind,
+    pub priority: TaskPriority,
+    pub last_event_tick: u64,
     pub pid: u64,
     pub name: String,
     pub cr3_phys: u64,
@@ -106,6 +116,8 @@ impl TaskSlot {
         Self {
             state: ProcState::Unused,
             kind: ProcKind::LinuxElf,
+            priority: TaskPriority::Normal,
+            last_event_tick: 0,
             pid: 0,
             name: String::new(),
             cr3_phys: 0,
@@ -338,6 +350,8 @@ pub fn register_spawned_task(
         *slot = TaskSlot {
             state: ProcState::Ready,
             kind,
+            priority: TaskPriority::Normal,
+            last_event_tick: 0,
             pid,
             name: name.to_string(),
             cr3_phys,
@@ -396,11 +410,13 @@ fn pick_next_locked(sched: &mut Scheduler, prefer_desktop: bool) -> Option<usize
     }
 
     let start = sched.rr_cursor.clamp(1, MAX_TASKS - 1);
-    for step in 0..(MAX_TASKS - 1) {
-        let idx = 1 + ((start - 1 + step) % (MAX_TASKS - 1));
-        if sched.tasks[idx].state == ProcState::Ready {
-            sched.rr_cursor = 1 + (idx % (MAX_TASKS - 1));
-            return Some(idx);
+    for prio in [TaskPriority::High, TaskPriority::Normal, TaskPriority::Low] {
+        for step in 0..(MAX_TASKS - 1) {
+            let idx = 1 + ((start - 1 + step) % (MAX_TASKS - 1));
+            if sched.tasks[idx].state == ProcState::Ready && sched.tasks[idx].priority == prio {
+                sched.rr_cursor = 1 + (idx % (MAX_TASKS - 1));
+                return Some(idx);
+            }
         }
     }
 
@@ -566,11 +582,12 @@ pub fn wait_window_event_for_current() -> AppEvent {
     loop {
         interrupts::disable();
         let win_slot = {
-            let sched = SCHED.lock();
+            let mut sched = SCHED.lock();
             let cur = sched.current;
             if cur == 0 {
                 return AppEvent::Quit;
             }
+            sched.tasks[cur].last_event_tick = crate::arch::idt::ticks();
             sched.tasks[cur].win_slot
         };
 
@@ -598,6 +615,19 @@ pub fn wait_window_event_for_current() -> AppEvent {
             unsafe { execute_switch(p); }
         }
     }
+}
+
+pub fn is_window_unresponsive(win_slot: usize) -> bool {
+    let now = crate::arch::idt::ticks();
+    interrupts::without_interrupts(|| {
+        let sched = SCHED.lock();
+        sched.tasks[1..MAX_TASKS].iter().any(|t| {
+            t.win_slot == Some(win_slot)
+                && matches!(t.state, ProcState::Ready | ProcState::Running)
+                && t.last_event_tick != 0
+                && now.saturating_sub(t.last_event_tick) > 500
+        })
+    })
 }
 
 pub fn wake_pid(pid: u64) {

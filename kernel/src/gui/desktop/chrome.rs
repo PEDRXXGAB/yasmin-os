@@ -52,7 +52,14 @@ impl Desktop {
             WindowId::Magnifier => String::from("Lupa Vista (200%)"),
             WindowId::RunDialog => String::from("Executar... (Win+R)"),
             WindowId::UsersApp => String::from("Contas de Usuário do Yasmin OS"),
-            WindowId::App(slot) => crate::gui::app_host::slot_title_and_kind(slot).0,
+            WindowId::App(slot) => {
+                let title = crate::gui::app_host::slot_title_and_kind(slot).0;
+                if crate::sched::is_window_unresponsive(slot) {
+                    format!("{} (Não está respondendo)", title)
+                } else {
+                    title
+                }
+            }
         }
     }
 
