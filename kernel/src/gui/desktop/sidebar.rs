@@ -355,13 +355,14 @@ impl Desktop {
                         (194, 35, 9),
                     );
                     self.gadget_center(x + a, y + b + 5, label, 9, true, INK);
+                    let val_col = if n >= 85 { (194, 35, 9) } else { INK };
                     self.gadget_center(
                         x + a,
                         y + b + if label == "RAM" { 13 } else { 16 },
                         &format!("{}%", n),
                         9,
                         true,
-                        INK,
+                        val_col,
                     );
                 }
             }

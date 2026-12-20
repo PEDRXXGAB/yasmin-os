@@ -53,6 +53,8 @@ impl Desktop {
         self.fill_rect_alpha(px, py, pw, ph, (18, 30, 46), 226);
         self.fill_rect_alpha(px, py, pw, 1, (214, 238, 255), 185);
         self.fill_rect_alpha(px, py + ph - 1, pw, 1, (10, 18, 28), 230);
+        self.fill_rect_alpha(px, py, 1, ph, (170, 212, 245), 120);
+        self.fill_rect_alpha(px + pw.saturating_sub(1), py, 1, ph, (170, 212, 245), 120);
 
         match kind {
             TrayPopup::Clock => {

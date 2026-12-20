@@ -250,14 +250,21 @@ impl Desktop {
             let (ex, ey) = self.snip_end;
             let (x, y) = (ax.min(ex), ay.min(ey));
             let (w, h) = (ax.abs_diff(ex) + 1, ay.abs_diff(ey) + 1);
-            for (x, y, w, h) in [
+            for (rx, ry, rw, rh) in [
                 (x, y, w, 1),
                 (x, y + h - 1, w, 1),
                 (x, y, 1, h),
                 (x + w - 1, y, 1, h),
             ] {
-                self.fill_rect(x, y, w, h, (255, 148, 0));
+                self.fill_rect(rx, ry, rw, rh, (255, 148, 0));
             }
+            let dim = format!("{} x {} px", w, h);
+            let dw = (self.font.measure_width(&dim, 11) + 14).max(76);
+            let dx = (x + w).min(self.width.saturating_sub(dw + 4));
+            let dy = (y + h + 4).min(self.bar_y.saturating_sub(24));
+            self.fill_rect_alpha(dx, dy, dw, 20, (16, 24, 36), 215);
+            self.fill_rect_alpha(dx, dy, dw, 1, (255, 176, 64), 200);
+            self.draw_text_bold(dx + 7, dy + 3, &dim, 11, (255, 246, 224), dw.saturating_sub(12));
         } else {
             self.draw_text_bold(
                 18,
@@ -496,11 +503,17 @@ impl Desktop {
         self.fill_rect(bx + 35, code_y, bw.saturating_sub(36), code_h, (18, 22, 30));
 
         let text_clone = self.code_text.clone();
+        let line_count = text_clone.split('\n').count();
         let mut cy = code_y + 8;
         for (idx, line) in text_clone.split('\n').enumerate() {
             if cy + 16 > code_y + code_h { break; }
+            let is_active_line = idx + 1 == line_count;
+            if is_active_line {
+                self.fill_rect(bx + 35, cy.saturating_sub(1), bw.saturating_sub(36), 17, (28, 36, 48));
+            }
             let lnum = format!("{:2}", idx + 1);
-            self.draw_text_aa(bx + 8, cy, &lnum, 11, (108, 124, 148), 24);
+            let num_col = if is_active_line { (222, 234, 252) } else { (108, 124, 148) };
+            self.draw_text_aa(bx + 8, cy, &lnum, 11, num_col, 24);
 
             // Syntax Highlighting por linha
             let trim = line.trim();
