@@ -198,6 +198,16 @@ impl Desktop {
                 self.fill_rect_alpha(br.x + 3, br.y + 1, br.w.saturating_sub(6), 1, (226, 246, 255), 200);
                 self.fill_rect_alpha(br.x + 3, br.y + br.h - 2, br.w.saturating_sub(6), 1, (115, 196, 232), 125);
             }
+            if *id == WindowId::Explorer {
+                if let Some(job) = &self.copy_job {
+                    let total = job.total().max(1);
+                    let fill_w = ((br.w.saturating_sub(4) as u64 * job.written.min(total) as u64) / total as u64) as usize;
+                    if fill_w > 0 {
+                        self.fill_rect_alpha(br.x + 2, br.y + 2, fill_w, br.h.saturating_sub(4), (34, 198, 94), 135);
+                        self.fill_rect_alpha(br.x + 2, br.y + br.h - 3, fill_w, 2, (96, 238, 144), 220);
+                    }
+                }
+            }
             if br.w<26{continue;}
             // Mini icone real dentro do botao da barra!
             let (bix, biy) = ((br.x + 6) as i32, (br.y + 4) as i32);

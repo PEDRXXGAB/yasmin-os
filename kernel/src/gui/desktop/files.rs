@@ -384,14 +384,20 @@ impl Desktop {
     }
     pub(super) fn draw_files_overlay(&mut self) {
         if let Some(job) = &self.copy_job {
+            let total = job.total().max(1);
             let label = format!(
                 "Copiando: {} / {} bytes   Esc: cancelar",
                 job.written,
-                job.total()
+                total
             );
             let y = self.bar_y.saturating_sub(36);
             self.fill_rect(0, y, 410, 36, (32, 61, 94));
-            self.draw_text_bold(12, y + 10, &label, 12, (255, 255, 255), 390);
+            let fill_w = ((406u64 * job.written.min(total) as u64) / total as u64) as usize;
+            self.fill_rect(2, y + 29, 406, 4, (18, 36, 58));
+            if fill_w > 0 {
+                self.fill_rect(2, y + 29, fill_w, 4, (54, 206, 108));
+            }
+            self.draw_text_bold(12, y + 8, &label, 12, (255, 255, 255), 390);
         }
         let Some(p) = self.picker.take() else {
             return;
