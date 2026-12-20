@@ -1963,9 +1963,14 @@ impl Desktop {
     }
 
     pub fn handle_left_click(&mut self, mx: usize, my: usize, sh: &mut Shell) -> ClickAction {
+        let close_thumb = self.peek_close_hit(mx, my);
         let thumbnail = self.peek_hit(mx,my);
         let dismiss_thumb = self.peek_is_showing();
         self.dismiss_peek();
+        if let Some(id) = close_thumb {
+            self.close_window(id, sh);
+            return ClickAction::None;
+        }
         if let Some(id) = thumbnail {
             self.open_or_focus(id,sh);
             return ClickAction::None;

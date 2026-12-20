@@ -155,8 +155,24 @@ impl Desktop {
         Some((WindowRect { x, y, w, h }, image))
     }
 
+    fn close_rect(r: WindowRect) -> WindowRect {
+        WindowRect {
+            x: r.x + r.w.saturating_sub(26),
+            y: r.y + 6,
+            w: 18,
+            h: 18,
+        }
+    }
+
     pub(super) fn peek_hit(&self, x: usize, y: usize) -> Option<WindowId> {
         self.peek_at(x, y, false)
+    }
+
+    pub(super) fn peek_close_hit(&self, x: usize, y: usize) -> Option<WindowId> {
+        let id = self.peek_at(x, y, false)?;
+        let opacity = self.peek.opacity(idt::ticks());
+        let (rect, _) = self.peek_rect(id, opacity)?;
+        Self::close_rect(rect).contains(x, y).then_some(id)
     }
 
     pub(super) fn peek_hover(&self, x: usize, y: usize) -> Option<WindowId> {
@@ -318,7 +334,24 @@ impl Desktop {
             16,
             16,
         );
-        self.draw_text_bold(x + 33, y + 8, &title, 12, (13, 30, 47), w - 44);
+        self.draw_text_bold(x + 33, y + 8, &title, 12, (13, 30, 47), w.saturating_sub(64));
+
+        // Botao Fechar (X) estilo Aero na miniatura do Peek
+        let cb = Self::close_rect(WindowRect { x, y, w, h });
+        let hot = cb.contains(self.cursor_x, self.cursor_y);
+        self.fill_rect_alpha(cb.x, cb.y, cb.w, cb.h, (28, 38, 52), 130);
+        self.fill_rect_alpha(
+            cb.x + 1,
+            cb.y + 1,
+            cb.w.saturating_sub(2),
+            cb.h.saturating_sub(2),
+            if hot { (222, 66, 52) } else { (176, 74, 68) },
+            if hot { 225 } else { 155 },
+        );
+        for k in 0..8 {
+            self.fill_rect(cb.x + 5 + k, cb.y + 5 + k, 2, 1, (255, 255, 255));
+            self.fill_rect(cb.x + 12 - k, cb.y + 5 + k, 2, 1, (255, 255, 255));
+        }
 
         if let Some((iw, ih)) = image {
             let left = x + (w - iw) / 2;
