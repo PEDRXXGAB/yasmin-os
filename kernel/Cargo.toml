@@ -6,7 +6,7 @@ edition = "2024"
 [dependencies]
 ab_glyph = { version = "0.2", default-features = false, features = ["libm"] }
 embedded-io = "0.7"
-embedded-tls = { version = "0.19", default-features = false, features = ["alloc"] }
+embedded-tls = { version = "0.19", default-features = false, features = ["alloc", "rustpki", "p384", "rsa"] }
 limine = "0.6.5"
 linked_list_allocator = "0.10"
 miniz_oxide = { version = "0.8", default-features = false, features = ["with-alloc"] }

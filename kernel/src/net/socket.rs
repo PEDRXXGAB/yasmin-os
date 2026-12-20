@@ -5,59 +5,34 @@ use alloc::format;
 use alloc::string::{String, ToString};
 use alloc::vec;
 use alloc::vec::Vec;
-use core::sync::atomic::{AtomicU64, Ordering};
 use embedded_io::{Read, Write};
-use embedded_tls::blocking::{Aes128GcmSha256, TlsConfig, TlsConnection, TlsContext, UnsecureProvider};
-use rand_core::{CryptoRng, RngCore};
+use embedded_tls::blocking::{Aes128GcmSha256, TlsClock, TlsConfig, TlsConnection, TlsContext};
 use spin::Mutex;
 
-use crate::arch::cpu_meter;
+use crate::net::tls_verify::VerifyingProvider;
 use crate::net::{self, TcpStream};
+use crate::rng::KernelRng;
 
 const MAX_SOCKETS: usize = 64;
 const TLS_BUF_SIZE: usize = 32768;
 
-pub struct HwRng(u64);
+/// Relógio para checar validade de certificados (RTC em UTC).
+/// Com RTC claramente errado (bateria CMOS morta => ano < 2024) a checagem de
+/// datas é pulada, mas assinaturas, cadeia e hostname continuam obrigatórios.
+struct RtcClock;
 
-impl HwRng {
-    pub fn new() -> Self {
-        static SEED_SEQ: AtomicU64 = AtomicU64::new(0x9E37_79B9_7F4A_7C15);
-        let s = SEED_SEQ.fetch_add(0xBF58_476D_1CE4_E5B9, Ordering::Relaxed) ^ cpu_meter::rdtsc();
-        Self(s.max(1))
-    }
-}
-
-impl RngCore for HwRng {
-    fn next_u32(&mut self) -> u32 {
-        self.next_u64() as u32
-    }
-
-    fn next_u64(&mut self) -> u64 {
-        let mut x = self.0 ^ cpu_meter::rdtsc().rotate_left(13);
-        x ^= x >> 12;
-        x ^= x << 25;
-        x ^= x >> 27;
-        self.0 = x.max(1);
-        x.wrapping_mul(0x2545_F491_4F6C_DD1D)
-    }
-
-    fn fill_bytes(&mut self, dest: &mut [u8]) {
-        let mut i = 0;
-        while i < dest.len() {
-            let v = self.next_u64().to_le_bytes();
-            let take = (dest.len() - i).min(8);
-            dest[i..i + take].copy_from_slice(&v[..take]);
-            i += take;
+impl TlsClock for RtcClock {
+    fn now() -> Option<u64> {
+        const JAN_2024: u64 = 1_704_067_200;
+        let now = crate::drivers::rtc::unix_seconds(crate::arch::idt::ticks());
+        if now < JAN_2024 {
+            crate::serial_println!("[TLS] AVISO: relogio RTC invalido; validade dos certificados nao checada");
+            None
+        } else {
+            Some(now)
         }
     }
-
-    fn try_fill_bytes(&mut self, dest: &mut [u8]) -> Result<(), rand_core::Error> {
-        self.fill_bytes(dest);
-        Ok(())
-    }
 }
-
-impl CryptoRng for HwRng {}
 
 struct TlsBox {
     conn: TlsConnection<'static, TcpStream, Aes128GcmSha256>,
@@ -121,9 +96,21 @@ pub fn connect(ip: [u8; 4], port: u16, use_tls: bool, server_name: Option<&str>)
                 cfg = cfg.with_server_name(sni);
             }
         }
-        let ctx = TlsContext::new(&cfg, UnsecureProvider::new::<Aes128GcmSha256>(HwRng::new()));
-        if conn.open(ctx).is_err() {
-            return Err("FALHA NO HANDSHAKE TLS 1.3");
+        let sni = match server_name {
+            Some(s) if !s.is_empty() => s,
+            // Sem nome não há como verificar a identidade do servidor.
+            _ => return Err("TLS EXIGE NOME DO SERVIDOR (SNI)"),
+        };
+        let _ = sni;
+        let mut provider: Box<VerifyingProvider<Aes128GcmSha256, RtcClock, KernelRng>> =
+            Box::new(VerifyingProvider::new(KernelRng, crate::net::ca_roots::ROOTS));
+        let ctx = TlsContext::new(&cfg, &mut *provider);
+        if let Err(e) = conn.open(ctx) {
+            crate::serial_println!("[TLS] Handshake/verificacao falhou: {:?}", e);
+            return Err(match e {
+                embedded_tls::blocking::TlsError::InvalidCertificate => "CERTIFICADO TLS INVALIDO OU NAO CONFIAVEL",
+                _ => "FALHA NO HANDSHAKE TLS 1.3",
+            });
         }
         SocketSlot::Tls(Box::new(TlsBox {
             conn,

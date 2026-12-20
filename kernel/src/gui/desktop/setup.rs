@@ -6,7 +6,7 @@ use sha2::Sha256;
 
 use super::{Desktop, ScreenMode, WindowId, WindowRect};
 use crate::{
-    arch::{acpi, cpu_meter},
+    arch::acpi,
     drivers::{
         keyboard::{self, KeyEvent},
         rtc,
@@ -170,7 +170,8 @@ impl Wizard {
 }
 
 fn hash_password(password: &str) -> String {
-    let salt = cpu_meter::rdtsc().to_le_bytes();
+    let mut salt = [0u8; 8];
+    crate::rng::fill(&mut salt);
     let mut digest = [0; 32];
     pbkdf2_hmac::<Sha256>(password.as_bytes(), &salt, 120_000, &mut digest);
     let mut text = String::with_capacity(80);

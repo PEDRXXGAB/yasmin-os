@@ -1,7 +1,9 @@
 //! Pilha TCP/IP Nativa do Yasmin OS v1.5:
 //! Ethernet II + ARP + IPv4 + ICMP (ping) + UDP/DHCP + DNS + TCP Stream + TLS 1.3 HTTPS
 
+pub mod ca_roots;
 pub mod socket;
+pub mod tls_verify;
 
 use alloc::collections::VecDeque;
 use alloc::format;
