@@ -322,19 +322,30 @@ pub fn read_sectors(lba: u64, count: u16, out: &mut [u8]) -> Result<(), &'static
 }
 
 pub fn write_sectors(lba: u64, count: u16, data: &[u8]) -> Result<(), &'static str> {
-    let res = AHCI_DRIVE.lock().as_ref().ok_or("SEM DISCO SATA AHCI")?.write_sectors(lba, count, data);
-    if res.is_ok() {
-        if let Some(ref mut cache) = *SECTOR_CACHE.lock() {
-            for i in 0..(count as usize) {
-                let cur = lba + i as u64;
-                let slot = (cur as usize) & (CACHE_SLOTS - 1);
-                if cache.tags[slot] == cur {
-                    cache.tags[slot] = u64::MAX;
-                }
+    // Invalida o cache antes da escrita para evitar dados antigos em caso de erro parcial.
+    if let Some(ref mut cache) = *SECTOR_CACHE.lock() {
+        for i in 0..(count as usize) {
+            let Some(cur) = lba.checked_add(i as u64) else {
+                break;
+            };
+            let slot = (cur as usize) & (CACHE_SLOTS - 1);
+            if cache.tags[slot] == cur {
+                cache.tags[slot] = u64::MAX;
             }
         }
     }
-    res
+    AHCI_DRIVE
+        .lock()
+        .as_ref()
+        .ok_or("SEM DISCO SATA AHCI")?
+        .write_sectors(lba, count, data)
+}
+
+#[allow(dead_code)]
+pub fn invalidate_cache() {
+    if let Some(ref mut cache) = *SECTOR_CACHE.lock() {
+        cache.tags.fill(u64::MAX);
+    }
 }
 
 pub fn active_port() -> Option<usize> {

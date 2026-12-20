@@ -11,10 +11,11 @@ pub fn read_bytes(ptr: u64, len: usize) -> Option<Vec<u8>> {
     if len == 0 {
         return Some(Vec::new());
     }
-    if !vmm::user_range_ok(ptr, len, false) {
+    if ptr == 0 || !vmm::user_range_ok(ptr, len, false) {
         return None;
     }
-    let mut out = Vec::with_capacity(len);
+    let mut out = Vec::new();
+    out.try_reserve_exact(len).ok()?;
     unsafe {
         out.extend_from_slice(core::slice::from_raw_parts(ptr as *const u8, len));
     }
@@ -25,7 +26,7 @@ pub fn write_bytes(ptr: u64, data: &[u8]) -> bool {
     if data.is_empty() {
         return true;
     }
-    if !vmm::user_range_ok(ptr, data.len(), true) {
+    if ptr == 0 || !vmm::user_range_ok(ptr, data.len(), true) {
         return false;
     }
     unsafe {
