@@ -581,6 +581,31 @@ pub unsafe extern "C" fn kmain() -> ! {
                         }
                         console_updated = true;
                     }
+                } else if r.exit_code != 0 {
+                    let mut detail = String::new();
+                    for line in r.output.split('\n').filter(|l| !l.trim().is_empty()).take(4) {
+                        if !detail.is_empty() {
+                            detail.push('\n');
+                        }
+                        detail.push_str(line.trim_end_matches('\r'));
+                    }
+                    let text = if detail.is_empty() {
+                        format!(
+                            "O aplicativo '{}' (PID {}) encerrou com erro (codigo {}).",
+                            r.name, r.pid, r.exit_code
+                        )
+                    } else {
+                        format!(
+                            "O aplicativo '{}' (PID {}) encerrou com codigo {}:\n{}",
+                            r.name, r.pid, r.exit_code, detail
+                        )
+                    };
+                    desktop.dialog = Some(subsystems::windows::WinMessageBox {
+                        title: format!("Erro em {}", r.name),
+                        text,
+                        flags: 0x10,
+                    });
+                    desktop.redraw_all(&sh);
                 } else if !r.had_gui_window {
                     let rep = match r.kind {
                         sched::ProcKind::WindowsPe => subsystems::windows::format_reaped_report(&r),
