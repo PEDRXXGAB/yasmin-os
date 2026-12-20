@@ -1027,6 +1027,18 @@ pub fn has_running_name(name: &str) -> bool {
     })
 }
 
+pub fn running_window_slot_by_name(name: &str) -> Option<usize> {
+    interrupts::without_interrupts(|| {
+        let sched = SCHED.lock();
+        sched.tasks.iter().find_map(|t| {
+            (!matches!(t.state, ProcState::Unused | ProcState::Zombie)
+                && (t.name == name || t.name.starts_with(name)))
+                .then_some(t.win_slot)
+                .flatten()
+        })
+    })
+}
+
 pub fn wait_for_exec_or_exit(pid: u64) {
     loop {
         let pending = interrupts::without_interrupts(|| {

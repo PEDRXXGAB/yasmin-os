@@ -452,7 +452,20 @@ impl Desktop {
         }
     }
 
+    fn focus_running_app(&mut self, names: &[&str], sh: &Shell) -> bool {
+        for name in names {
+            if let Some(slot) = crate::sched::running_window_slot_by_name(name) {
+                self.open_or_focus(WindowId::App(slot), sh);
+                return true;
+            }
+        }
+        false
+    }
+
     pub(super) fn launch_internet(&mut self, sh: &Shell) -> ClickAction {
+        if self.focus_running_app(&["netsurf-gtk", "netsurf-fb", "netsurf", "firefox"], sh) {
+            return ClickAction::None;
+        }
         if crate::subsystems::linux::is_netsurf_available() {
             match crate::subsystems::linux::spawn_netsurf(false) {
                 Ok(_) => self.show_toast("NetSurf", "Iniciando NetSurf via Wayland..."),
@@ -490,6 +503,9 @@ impl Desktop {
         match target {
             "@INTERNET" | "@FIREFOX" => self.launch_internet(sh),
             "@NETSURF" => {
+                if self.focus_running_app(&["netsurf-gtk", "netsurf-fb", "netsurf"], sh) {
+                    return ClickAction::None;
+                }
                 match crate::subsystems::linux::spawn_netsurf(false) {
                     Ok(_) => self.show_toast("NetSurf", "Iniciando navegador leve via Wayland..."),
                     Err(e) => self.show_toast("NetSurf", e),
@@ -498,6 +514,9 @@ impl Desktop {
                 ClickAction::None
             }
             "@LIBREOFFICE" => {
+                if self.focus_running_app(&["soffice.bin"], sh) {
+                    return ClickAction::None;
+                }
                 match crate::subsystems::linux::spawn_libreoffice(false) {
                     Ok(_) => self.show_toast("LibreOffice", "Iniciando Writer via Wayland..."),
                     Err(e) => self.show_toast("LibreOffice", e),
