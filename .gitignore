@@ -1,4 +1,5 @@
 /target
+tools/host-tests/target
 /iso_root
 /limine
 *.iso

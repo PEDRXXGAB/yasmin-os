@@ -1,0 +1,93 @@
+//! Testes unitários de host para lógica pura do Yasmin OS (sem dependência de hardware).
+
+#[cfg(test)]
+mod tests {
+    // 1. Checksum IPv4 / RFC 1071 (idêntico ao usado em kernel/src/net/mod.rs)
+    fn ipv4_checksum(data: &[u8]) -> u16 {
+        let mut sum: u32 = 0;
+        let mut i = 0;
+        while i + 1 < data.len() {
+            sum += u16::from_be_bytes([data[i], data[i + 1]]) as u32;
+            i += 2;
+        }
+        if i < data.len() {
+            sum += (data[i] as u32) << 8;
+        }
+        while (sum >> 16) != 0 {
+            sum = (sum & 0xFFFF) + (sum >> 16);
+        }
+        !(sum as u16)
+    }
+
+    // 2. Parser TLV DER mínimo (idêntico ao de kernel/src/net/tls_verify.rs)
+    fn read_tlv_len(buf: &[u8]) -> Option<(u8, &[u8], &[u8])> {
+        let tag = *buf.first()?;
+        if tag & 0x1F == 0x1F {
+            return None;
+        }
+        let first = *buf.get(1)?;
+        let (len, hdr) = if first & 0x80 == 0 {
+            (first as usize, 2)
+        } else {
+            let n = (first & 0x7F) as usize;
+            if n == 0 || n > 4 {
+                return None;
+            }
+            let mut len = 0usize;
+            for i in 0..n {
+                len = (len << 8) | *buf.get(2 + i)? as usize;
+            }
+            (len, 2 + n)
+        };
+        let end = hdr.checked_add(len)?;
+        if end > buf.len() {
+            return None;
+        }
+        Some((tag, &buf[hdr..end], &buf[end..]))
+    }
+
+    // 3. Calendário RTC (idêntico ao de kernel/src/drivers/rtc.rs)
+    fn days_in_month(year: u16, month: u8) -> u8 {
+        match month {
+            2 if year % 4 == 0 && (year % 100 != 0 || year % 400 == 0) => 29,
+            2 => 28,
+            4 | 6 | 9 | 11 => 30,
+            _ => 31,
+        }
+    }
+
+    #[test]
+    fn rfc1071_ipv4_header_checksum() {
+        // Cabeçalho IPv4 clássico da RFC 1071 / exemplo padrão (checksum = 0xb861)
+        let mut hdr = [
+            0x45, 0x00, 0x00, 0x73, 0x00, 0x00, 0x40, 0x00, 0x40, 0x11,
+            0x00, 0x00, 0xc0, 0xa8, 0x00, 0x01, 0xc0, 0xa8, 0x00, 0xc7,
+        ];
+        let csum = ipv4_checksum(&hdr);
+        assert_eq!(csum, 0xb861);
+        hdr[10..12].copy_from_slice(&csum.to_be_bytes());
+        assert_eq!(ipv4_checksum(&hdr), 0);
+    }
+
+    #[test]
+    fn der_tlv_parses_long_and_rejects_malformed() {
+        let buf = [0x30, 0x81, 0x02, 0xAA, 0xBB, 0xCC];
+        let (tag, val, rest) = read_tlv_len(&buf).unwrap();
+        assert_eq!(tag, 0x30);
+        assert_eq!(val, &[0xAA, 0xBB]);
+        assert_eq!(rest, &[0xCC]);
+
+        assert!(read_tlv_len(&[0x30, 0x05, 0x00]).is_none());
+        assert!(read_tlv_len(&[0x30, 0x85, 0, 0, 0, 0, 1]).is_none());
+        assert!(read_tlv_len(&[0x1F, 0x01, 0x00]).is_none());
+    }
+
+    #[test]
+    fn rtc_leap_years_correct() {
+        assert_eq!(days_in_month(2000, 2), 29);
+        assert_eq!(days_in_month(1900, 2), 28);
+        assert_eq!(days_in_month(2024, 2), 29);
+        assert_eq!(days_in_month(2026, 2), 28);
+        assert_eq!(days_in_month(2026, 4), 30);
+    }
+}
