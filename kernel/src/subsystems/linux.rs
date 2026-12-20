@@ -275,6 +275,9 @@ pub fn spawn_netsurf(from_shell: bool) -> Result<u64, &'static str> {
         if let Some(elf) = vfs::ramfs_read_file(exe)
             .or_else(|| crate::fs::ext2::read_file(exe, 16 * 1024 * 1024))
         {
+            for dir in ["/home/yasmin/.netsurf", "/home/yasmin/.cache", "/tmp", "/dev/shm"] {
+                vfs::ramfs_mkdir_p(dir);
+            }
             let name = exe.rsplit('/').next().unwrap_or("netsurf");
             return spawn_elf_with_env(name, &elf, &[exe], "/", None, from_shell);
         }
@@ -282,17 +285,27 @@ pub fn spawn_netsurf(from_shell: bool) -> Result<u64, &'static str> {
     Err("NetSurf ausente (instale com YASMIN_NETSURF=1 ou ypkg deb)")
 }
 
+const LIBREOFFICE_BINS: [&str; 2] = [
+    "/usr/lib/libreoffice/program/soffice.bin",
+    "/opt/libreoffice/program/soffice.bin",
+];
+
+pub fn is_libreoffice_available() -> bool {
+    LIBREOFFICE_BINS.iter().any(|exe| {
+        vfs::ramfs_exists(exe)
+            || (crate::fs::ext2::is_mounted() && crate::fs::ext2::stat_path(exe).is_some())
+    })
+}
+
 pub fn spawn_libreoffice(from_shell: bool) -> Result<u64, &'static str> {
     if sched::has_running_name("soffice.bin") {
         return Err("LibreOffice ja esta em execucao!");
     }
-    for exe in [
-        "/usr/lib/libreoffice/program/soffice.bin",
-        "/opt/libreoffice/program/soffice.bin",
-    ] {
+    for exe in LIBREOFFICE_BINS {
         if let Some(elf) = vfs::ramfs_read_file(exe)
             .or_else(|| crate::fs::ext2::read_file(exe, 32 * 1024 * 1024))
         {
+            vfs::ramfs_remove_matching("/home/yasmin/", ".~lock.");
             for path in ["sharedcache/uno_packages", "user/uno_packages/cache/uno_packages", "user/extensions/shared", "user/extensions/bundled", "user/extensions/tmp"] {
                 vfs::ramfs_mkdir_p(&alloc::format!("/home/yasmin/office/{}", path));
             }

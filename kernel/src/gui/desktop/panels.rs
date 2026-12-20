@@ -476,7 +476,14 @@ impl Desktop {
         }
         match crate::subsystems::linux::spawn_firefox(false) {
             Ok(_) => self.show_toast("Mozilla Firefox", "Carregando Firefox ESR…"),
-            Err(e) => self.show_toast("Mozilla Firefox", e),
+            Err(_) => {
+                if let Some(act) = self.try_launch_system_app("BROWSER.ELF") {
+                    self.show_toast("Internet", "NetSurf/Firefox ausentes — abrindo Yasmin Explorer.");
+                    self.redraw_all(sh);
+                    return act;
+                }
+                self.show_toast("Internet", "Nenhum navegador encontrado.");
+            }
         }
         self.redraw_all(sh);
         ClickAction::None
@@ -515,6 +522,12 @@ impl Desktop {
             }
             "@LIBREOFFICE" => {
                 if self.focus_running_app(&["soffice.bin"], sh) {
+                    return ClickAction::None;
+                }
+                if !crate::subsystems::linux::is_libreoffice_available() {
+                    self.open_or_focus(WindowId::WordPad, sh);
+                    self.show_toast("LibreOffice", "Rootfs EXT2 ausente — abrindo Yasmin WordPad.");
+                    self.redraw_all(sh);
                     return ClickAction::None;
                 }
                 match crate::subsystems::linux::spawn_libreoffice(false) {

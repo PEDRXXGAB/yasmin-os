@@ -130,6 +130,10 @@ pub fn ramfs_read_file(name: &str) -> Option<Vec<u8>> {
     RAMFS.lock().iter().find(|(n, _)| n == name).map(|(_, d)| d.clone())
 }
 
+pub fn ramfs_remove_matching(prefix: &str, needle: &str) {
+    RAMFS.lock().retain(|(n, _)| !(n.starts_with(prefix) && n.contains(needle)));
+}
+
 // Keep startup animations short on the software compositor.
 pub fn init_firefox_profile() {
     let prefs_path = "/home/yasmin/firefox/prefs.js";
