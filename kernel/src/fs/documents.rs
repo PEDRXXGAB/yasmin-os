@@ -13,9 +13,12 @@ fn key(path: &str) -> Option<(String, String)> {
     }
     let ext = name.rsplit_once('.')?.1.to_ascii_uppercase();
     let suffix = match ext.as_str() {
-        "ODT" | "TXT" | "RTF" | "PDF" | "DOC" | "ODS" | "ODP" | "OTT" => ext.as_str(),
+        "ODT" | "TXT" | "RTF" | "PDF" | "DOC" | "ODS" | "ODP" | "OTT" | "CSV" | "MD" | "PPT" => {
+            ext.as_str()
+        }
         "DOCX" => "DCX",
         "XLSX" => "XLX",
+        "PPTX" => "PTX",
         "HTML" => "HTM",
         _ => return None,
     };

@@ -567,6 +567,21 @@ pub unsafe extern "C" fn kmain() -> ! {
                         }
                     }
                 }
+                if r.exit_code != 0 {
+                    if let Ok(ydir) = fs::fat32::directory("C:/YASMIN") {
+                        let mut log = fs::fat32::find_entry(ydir, "APPS.LOG")
+                            .and_then(|e| fs::fat32::read_complete(&e, 16 * 1024).ok())
+                            .and_then(|b| String::from_utf8(b).ok())
+                            .unwrap_or_default();
+                        let snippet = r.output.lines().find(|l| !l.trim().is_empty()).unwrap_or("").trim();
+                        let entry = format!("[PID {}] {} exit={} {}\n", r.pid, r.name, r.exit_code, snippet);
+                        if log.len() + entry.len() > 14 * 1024 {
+                            log.clear();
+                        }
+                        log.push_str(&entry);
+                        let _ = fs::fat32::save_file_exact(ydir, "APPS.LOG", log.as_bytes());
+                    }
+                }
                 if let Some(mb) = r.message_box {
                     desktop.dialog = Some(mb);
                     desktop.redraw_all(&sh);

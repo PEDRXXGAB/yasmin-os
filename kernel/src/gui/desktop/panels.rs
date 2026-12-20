@@ -467,13 +467,17 @@ impl Desktop {
             return ClickAction::None;
         }
         if crate::subsystems::linux::is_netsurf_available() {
+            self.show_toast("NetSurf", "Carregando NetSurf via Wayland…");
+            self.redraw_all(sh);
             match crate::subsystems::linux::spawn_netsurf(false) {
-                Ok(_) => self.show_toast("NetSurf", "Iniciando NetSurf via Wayland..."),
+                Ok(_) => self.show_toast("NetSurf", "NetSurf iniciado via Wayland."),
                 Err(e) => self.show_toast("NetSurf", e),
             }
             self.redraw_all(sh);
             return ClickAction::None;
         }
+        self.show_toast("Mozilla Firefox", "Carregando Firefox ESR…");
+        self.redraw_all(sh);
         match crate::subsystems::linux::spawn_firefox(false) {
             Ok(_) => self.show_toast("Mozilla Firefox", "Carregando Firefox ESR…"),
             Err(_) => {
@@ -513,8 +517,10 @@ impl Desktop {
                 if self.focus_running_app(&["netsurf-gtk", "netsurf-fb", "netsurf"], sh) {
                     return ClickAction::None;
                 }
+                self.show_toast("NetSurf", "Carregando navegador leve via Wayland…");
+                self.redraw_all(sh);
                 match crate::subsystems::linux::spawn_netsurf(false) {
-                    Ok(_) => self.show_toast("NetSurf", "Iniciando navegador leve via Wayland..."),
+                    Ok(_) => self.show_toast("NetSurf", "NetSurf iniciado via Wayland."),
                     Err(e) => self.show_toast("NetSurf", e),
                 }
                 self.redraw_all(sh);
@@ -530,8 +536,10 @@ impl Desktop {
                     self.redraw_all(sh);
                     return ClickAction::None;
                 }
+                self.show_toast("LibreOffice", "Carregando Writer via Wayland…");
+                self.redraw_all(sh);
                 match crate::subsystems::linux::spawn_libreoffice(false) {
-                    Ok(_) => self.show_toast("LibreOffice", "Iniciando Writer via Wayland..."),
+                    Ok(_) => self.show_toast("LibreOffice", "Writer iniciado via Wayland."),
                     Err(e) => self.show_toast("LibreOffice", e),
                 }
                 self.redraw_all(sh);
