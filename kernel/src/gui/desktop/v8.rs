@@ -219,7 +219,11 @@ impl Desktop {
         self.draw_text_bold(bx + 18, by + 10, "Indice de Experiencia do Yasmin OS (Vista WEI)", 13, (255, 255, 255), bw - 36);
         self.draw_text_aa(bx + 18, by + 30, "Avalia e classifica os componentes de hardware do seu computador (1.0 a 7.9)", 11, (206, 236, 255), bw - 36);
 
-        self.fill_rect(bx + 1, by + 55, bw.saturating_sub(2), bh.saturating_sub(56), (246, 250, 255));
+        let bg = if self.dark_theme { (22, 28, 38) } else { (246, 250, 255) };
+        let card_bg = if self.dark_theme { (32, 42, 56) } else { (232, 242, 252) };
+        let title_col = if self.dark_theme { (224, 238, 255) } else { (20, 56, 98) };
+        let sub_col = if self.dark_theme { (154, 178, 204) } else { (78, 102, 126) };
+        self.fill_rect(bx + 1, by + 55, bw.saturating_sub(2), bh.saturating_sub(56), bg);
 
         let base = *self.wei_scores.iter().min().unwrap_or(&58);
         // Card azul oficial do Windows Vista com a nota base
@@ -240,11 +244,12 @@ impl Desktop {
         let lw = bw.saturating_sub(182);
         for (i, (title, sub, sc)) in rows.iter().enumerate() {
             let ry = by + 70 + i * 44;
-            self.fill_rect(bx + 16, ry, lw, 38, (232, 242, 252));
-            self.draw_text_bold(bx + 24, ry + 5, title, 12, (20, 56, 98), lw - 66);
-            self.draw_text_aa(bx + 24, ry + 21, sub, 10, (78, 102, 126), lw - 66);
+            self.fill_rect(bx + 16, ry, lw, 38, card_bg);
+            self.draw_text_bold(bx + 24, ry + 5, title, 12, title_col, lw - 66);
+            self.draw_text_aa(bx + 24, ry + 21, sub, 10, sub_col, lw - 66);
             let sc_s = format!("{}.{}", sc / 10, sc % 10);
-            self.fill_rect(bx + 16 + lw - 48, ry + 7, 40, 24, (36, 134, 84));
+            let badge_col = if *sc == base { (198, 122, 24) } else { (36, 134, 84) };
+            self.fill_rect(bx + 16 + lw - 48, ry + 7, 40, 24, badge_col);
             self.draw_text_bold(bx + 16 + lw - 38, ry + 12, &sc_s, 12, (255, 255, 255), 30);
         }
 

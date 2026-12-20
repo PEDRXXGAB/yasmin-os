@@ -18,7 +18,10 @@ impl Desktop {
         self.draw_text_bold(bx + 16, by + 8, "Gerenciador de Dispositivos do Yasmin OS", 13, (255, 255, 255), bw - 32);
         self.draw_text_aa(bx + 16, by + 26, "Hardware real detectado via ACPI, SMP, UEFI GOP e Barramento PCI", 10, (206, 236, 255), bw - 32);
 
-        self.fill_rect(bx + 1, by + 47, bw.saturating_sub(2), bh.saturating_sub(48), (249, 251, 255));
+        let bg = if self.dark_theme { (22, 28, 38) } else { (249, 251, 255) };
+        let hdr_col = if self.dark_theme { (148, 202, 255) } else { (22, 74, 134) };
+        let row_col = if self.dark_theme { (210, 224, 242) } else { (34, 52, 72) };
+        self.fill_rect(bx + 1, by + 47, bw.saturating_sub(2), bh.saturating_sub(48), bg);
 
         let mut rows: alloc::vec::Vec<(bool, String)> = alloc::vec::Vec::new();
         rows.push((true, format!("> Processadores ({} nucleos SMP online)", smp::online_cpus())));
@@ -33,7 +36,18 @@ impl Desktop {
         rows.push((false, dsk));
         rows.push((false, format!("    Audio: {} (DMA Ativo)", audio::device_name())));
         rows.push((true, String::from("> Adaptadores de Rede & Barramento PCI")));
-        rows.push((false, format!("    Intel e1000e Gigabit ({})", if e1000::is_link_up() { "Link UP" } else { "Sem Cabo" })));
+        let nic_desc = if crate::drivers::virtio_net::is_active() && e1000::mac_address().is_none() {
+            format!(
+                "    VirtIO-Net (Virtqueue {})",
+                if crate::drivers::virtio_net::is_link_up() { "Link UP" } else { "Sem Cabo" }
+            )
+        } else {
+            format!(
+                "    Intel e1000e Gigabit ({})",
+                if e1000::is_link_up() { "Link UP" } else { "Sem Cabo" }
+            )
+        };
+        rows.push((false, nic_desc));
 
         for d in pci::devices_snapshot().iter().take(6) {
             rows.push((false, format!("    PCI {:02X}:{:02X}.{}  {} {} ({:04X}:{:04X})", d.bus, d.dev, d.func, d.vendor_name(), d.class_name(), d.vendor_id, d.device_id)));
@@ -42,9 +56,9 @@ impl Desktop {
         for (i, (hdr, txt)) in rows.iter().take(15).enumerate() {
             let ry = by + 56 + i * 18;
             if *hdr {
-                self.draw_text_bold(bx + 14, ry, txt, 11, (22, 74, 134), bw - 28);
+                self.draw_text_bold(bx + 14, ry, txt, 11, hdr_col, bw - 28);
             } else {
-                self.draw_text_aa(bx + 14, ry, txt, 10, (34, 52, 72), bw - 28);
+                self.draw_text_aa(bx + 14, ry, txt, 10, row_col, bw - 28);
             }
         }
     }

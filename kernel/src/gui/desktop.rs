@@ -1167,6 +1167,55 @@ impl Desktop {
                 return;
             }
         }
+        let resize_hover = if self.screen_mode == ScreenMode::Desktop && !self.menu_open && self.dialog.is_none() {
+            self.z_order
+                .iter()
+                .rev()
+                .find(|&&id| {
+                    self.win_workspace[id.index()] == self.active_workspace
+                        && !self.minimized[id.index()]
+                        && self.rects[id.index()].contains(self.cursor_x, self.cursor_y)
+                })
+                .and_then(|&id| {
+                    if self.maximized[id.index()] {
+                        None
+                    } else {
+                        Self::detect_resize_edge(self.rects[id.index()], self.cursor_x, self.cursor_y)
+                    }
+                })
+        } else {
+            None
+        };
+        if let Some(edge) = resize_hover {
+            let (horiz, vert) = match edge {
+                ResizeEdge::Left | ResizeEdge::Right => (true, false),
+                ResizeEdge::Bottom => (false, true),
+                ResizeEdge::BottomLeft | ResizeEdge::BottomRight => (true, true),
+            };
+            let put_px = |px: usize, py: usize, r: u8, g: u8, b: u8| {
+                if px < self.width && py < self.height {
+                    let packed = ((r as u32) << self.r_shift) | ((g as u32) << self.g_shift) | ((b as u32) << self.b_shift);
+                    unsafe { (self.fb_addr.add(py * self.fb_pitch + px * 4) as *mut u32).write_volatile(packed); }
+                }
+            };
+            if horiz {
+                for dx in 0..13usize {
+                    let px = self.cursor_x.saturating_sub(6) + dx;
+                    put_px(px, self.cursor_y, 252, 254, 255);
+                    if self.cursor_y > 0 { put_px(px, self.cursor_y - 1, 10, 18, 28); }
+                    put_px(px, self.cursor_y + 1, 10, 18, 28);
+                }
+            }
+            if vert {
+                for dy in 0..13usize {
+                    let py = self.cursor_y.saturating_sub(6) + dy;
+                    put_px(self.cursor_x, py, 252, 254, 255);
+                    if self.cursor_x > 0 { put_px(self.cursor_x - 1, py, 10, 18, 28); }
+                    put_px(self.cursor_x + 1, py, 10, 18, 28);
+                }
+            }
+            return;
+        }
         for row in 0..CURSOR_H {
             let py = self.cursor_y + row;
             if py >= self.height { break; }
@@ -1190,7 +1239,7 @@ impl Desktop {
         let (old_x, old_y) = (self.cursor_x, self.cursor_y);
         self.cursor_x = new_x.min(self.width.saturating_sub(1));
         self.cursor_y = new_y.min(self.height.saturating_sub(1));
-        self.present_rect(old_x, old_y, CURSOR_W, CURSOR_H);
+        self.present_rect(old_x.saturating_sub(8), old_y.saturating_sub(8), CURSOR_W + 16, CURSOR_H + 16);
         self.draw_cursor_direct();
     }
 

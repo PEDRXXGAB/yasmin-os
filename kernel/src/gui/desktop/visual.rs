@@ -335,6 +335,7 @@ impl Desktop {
                 "Sons · {}",
                 ["Originais", "Discretos", "Desligados"][self.visual.sounds as usize]
             ),
+            format!("Escala DPI · {}%", self.ui_scale_pct),
         ];
         for (i, label) in labels.iter().enumerate() {
             self.gallery_button(l.option(i), label, false);
@@ -379,7 +380,7 @@ impl Desktop {
                 return;
             }
         }
-        for i in 0..6 {
+        for i in 0..7 {
             if !l.option(i).contains(mx, my) {
                 continue;
             }
@@ -398,7 +399,15 @@ impl Desktop {
                 }
                 3 => self.visual.contrast = !self.visual.contrast,
                 4 => self.visual.reduce_motion = !self.visual.reduce_motion,
-                _ => self.visual.sounds = (self.visual.sounds + 1) % 3,
+                5 => self.visual.sounds = (self.visual.sounds + 1) % 3,
+                _ => {
+                    self.ui_scale_pct = match self.ui_scale_pct {
+                        100 => 125,
+                        125 => 150,
+                        150 => 200,
+                        _ => 100,
+                    };
+                }
             }
             self.save_theme_to_disk();
             self.redraw_all(sh);
