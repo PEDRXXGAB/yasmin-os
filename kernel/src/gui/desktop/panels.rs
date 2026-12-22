@@ -112,6 +112,22 @@ impl Desktop {
     }
 
     pub(super) fn handle_tray_icon_click(&mut self, mx: usize, sh: &Shell) -> bool {
+        if mx >= self.width.saturating_sub(8) {
+            let any_visible = self.z_order.iter().any(|&id| {
+                self.win_workspace[id.index()] == self.active_workspace && !self.minimized[id.index()]
+            });
+            let ids = self.z_order.clone();
+            for id in ids {
+                if self.win_workspace[id.index()] == self.active_workspace {
+                    self.minimized[id.index()] = any_visible;
+                }
+            }
+            self.tray_popup = None;
+            self.menu_open = false;
+            self.context_menu = None;
+            self.redraw_all(sh);
+            return true;
+        }
         let tray_w = Self::TRAY_W;
         let x0 = self.width.saturating_sub(tray_w);
         if mx < x0 { return false; }

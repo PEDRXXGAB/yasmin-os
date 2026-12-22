@@ -234,15 +234,21 @@ impl Desktop {
         } else {
             self.fill_rect(inp_x, inp_y, inp_w, 28, (96, 134, 170));
             self.fill_rect(inp_x + 1, inp_y + 1, inp_w - 2, 26, (255, 255, 255));
-            let mut dots = String::new();
-            for _ in 0..self.login_input.chars().count().min(20) {
-                dots.push('*');
-            }
-            if dots.is_empty() {
-                self.draw_text_aa(inp_x + 10, inp_y + 7, "Senha...", 12, (132, 150, 168), inp_w - 16);
+            let shown = if self.login_show_pw {
+                self.login_input.clone()
             } else {
-                self.draw_text_bold(inp_x + 10, inp_y + 7, &dots, 14, (24, 38, 56), inp_w - 16);
+                "*".repeat(self.login_input.chars().count().min(20))
+            };
+            if shown.is_empty() {
+                self.draw_text_aa(inp_x + 10, inp_y + 7, "Senha...", 12, (132, 150, 168), inp_w - 42);
+            } else if self.login_show_pw {
+                self.draw_text_aa(inp_x + 10, inp_y + 7, &shown, 12, (24, 38, 56), inp_w - 42);
+            } else {
+                self.draw_text_bold(inp_x + 10, inp_y + 7, &shown, 14, (24, 38, 56), inp_w - 42);
             }
+            let eye_x = inp_x + inp_w - 28;
+            self.fill_rect(eye_x, inp_y + 3, 24, 22, if self.login_show_pw { (214, 234, 252) } else { (236, 242, 248) });
+            self.draw_text_bold(eye_x + 4, inp_y + 7, if self.login_show_pw { "O" } else { "*" }, 11, (38, 74, 114), 18);
 
             let btn_x = inp_x + inp_w + 8;
             self.fill_rect(btn_x, inp_y, 70, 28, (28, 92, 156));
@@ -336,6 +342,12 @@ impl Desktop {
                 return;
             }
         } else {
+            let eye_x = cx + 46 + 216 - 28;
+            if mx >= eye_x && mx < eye_x + 24 && my >= inp_y + 3 && my < inp_y + 25 {
+                self.login_show_pw = !self.login_show_pw;
+                self.redraw_all(sh);
+                return;
+            }
             let btn_x = cx + 46 + 216 + 8;
             if mx >= btn_x && mx < btn_x + 70 && my >= inp_y && my < inp_y + 28 {
                 self.try_unlock(sh);

@@ -199,7 +199,22 @@ impl Desktop {
                 _=>&self.theme.file,
             };
             qoi::blit_fit(self.back_buf,self.width,self.height,icon,x+9,row+5,15,15);
-            self.draw_text_aa(x+37,row+5,&item.label,12,fg,w-58);
+            let shortcut = match item.action {
+                ContextAction::ExplorerCopyEntry(_) => Some("Ctrl+C"),
+                ContextAction::ExplorerPaste => Some("Ctrl+V"),
+                ContextAction::ExplorerDeleteEntry(_) => Some("Del"),
+                ContextAction::OpenExplorer => Some("Win+E"),
+                ContextAction::OpenConsole => Some("Ctrl+T"),
+                ContextAction::WindowClose(_) => Some("Alt+F4"),
+                _ => None,
+            };
+            let label_max = if shortcut.is_some() { w.saturating_sub(96) } else { w.saturating_sub(58) };
+            self.draw_text_aa(x + 37, row + 5, &item.label, 12, fg, label_max);
+            if let Some(sc) = shortcut {
+                let sw = self.font.measure_width(sc, 10);
+                let sc_col = if self.dark_theme { (138, 162, 188) } else { (104, 126, 148) };
+                self.draw_text_aa(x + w.saturating_sub(sw + 12), row + 6, sc, 10, sc_col, sw + 4);
+            }
             if item.action==ContextAction::DesktopView {
                 self.draw_text_bold(x+w-21,row+4,"›",14,(25,67,101),14);
             }
@@ -723,16 +738,23 @@ impl Desktop {
             }
             let ix = (tx + tw / 2 - 12) as i32;
             let iy = (ty + 14) as i32;
-            match wid {
-                WindowId::Explorer => qoi::blit_rgba(self.back_buf, self.width, self.height, &self.theme.computer, ix - 8, iy - 4),
-                WindowId::Notepad => qoi::blit_rgba(self.back_buf, self.width, self.height, &self.theme.notepad, ix - 8, iy - 4),
-                WindowId::Console => qoi::blit_rgba(self.back_buf, self.width, self.height, &self.theme.console, ix - 8, iy - 4),
-                WindowId::Personalize => qoi::blit_rgba(self.back_buf, self.width, self.height, &self.theme.control, ix - 8, iy - 4),
-                WindowId::PhotoViewer => qoi::blit_rgba(self.back_buf, self.width, self.height, &self.theme.notepad, ix - 8, iy - 4),
-                WindowId::App(slot) if crate::gui::app_host::slot_title_and_kind(slot).1 => {
-                    qoi::blit_rgba(self.back_buf, self.width, self.height, &self.theme.winapp, ix - 8, iy - 4);
+            if let Some((pw_t, ph_t)) = self.thumbnail_dimensions(wid, tw.saturating_sub(12), 46) {
+                let px_t = tx + (tw.saturating_sub(pw_t)) / 2;
+                let py_t = ty + 8 + (46usize.saturating_sub(ph_t)) / 2;
+                self.fill_rect_alpha(px_t.saturating_sub(1), py_t.saturating_sub(1), pw_t + 2, ph_t + 2, (18, 36, 56), 170);
+                self.blit_preview(wid, super::WindowRect { x: px_t, y: py_t, w: pw_t, h: ph_t }, 240);
+            } else {
+                match wid {
+                    WindowId::Explorer => qoi::blit_rgba(self.back_buf, self.width, self.height, &self.theme.computer, ix - 8, iy - 4),
+                    WindowId::Notepad => qoi::blit_rgba(self.back_buf, self.width, self.height, &self.theme.notepad, ix - 8, iy - 4),
+                    WindowId::Console => qoi::blit_rgba(self.back_buf, self.width, self.height, &self.theme.console, ix - 8, iy - 4),
+                    WindowId::Personalize => qoi::blit_rgba(self.back_buf, self.width, self.height, &self.theme.control, ix - 8, iy - 4),
+                    WindowId::PhotoViewer => qoi::blit_rgba(self.back_buf, self.width, self.height, &self.theme.notepad, ix - 8, iy - 4),
+                    WindowId::App(slot) if crate::gui::app_host::slot_title_and_kind(slot).1 => {
+                        qoi::blit_rgba(self.back_buf, self.width, self.height, &self.theme.winapp, ix - 8, iy - 4);
+                    }
+                    _ => qoi::blit_rgba(self.back_buf, self.width, self.height, &self.theme.logo_orb, ix - 8, iy - 4),
                 }
-                _ => qoi::blit_rgba(self.back_buf, self.width, self.height, &self.theme.logo_orb, ix - 8, iy - 4),
             }
             let lbl = wid.taskbar_label();
             let short: String = lbl.chars().take(13).collect();
