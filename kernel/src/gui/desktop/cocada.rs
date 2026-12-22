@@ -133,15 +133,27 @@ impl Desktop {
     }
 
     pub(super) fn draw_sticky_content(&mut self, bx: usize, by: usize, bw: usize, bh: usize) {
-        self.fill_rect(bx + 1, by + 1, bw.saturating_sub(2), 28, (244, 214, 78));
-        self.draw_text_bold(bx + 10, by + 7, "Nota Rapida (Sticky Note)", 11, (88, 66, 12), bw - 82);
+        let (hdr_bg, hdr_fg, body_bg, body_fg) = if self.dark_theme {
+            ((128, 102, 24), (255, 244, 198), (58, 48, 22), (250, 236, 178))
+        } else {
+            ((244, 214, 78), (88, 66, 12), (255, 246, 168), (62, 48, 12))
+        };
+        self.fill_rect(bx + 1, by + 1, bw.saturating_sub(2), 28, hdr_bg);
+        self.draw_text_bold(bx + 10, by + 7, "Nota Rapida (Sticky Note)", 11, hdr_fg, bw - 82);
         self.fill_rect(bx + bw.saturating_sub(68), by + 4, 58, 20, (196, 152, 24));
         self.draw_text_bold(bx + bw.saturating_sub(58), by + 7, "Salvar", 10, (255, 255, 255), 48);
 
-        self.fill_rect(bx + 1, by + 29, bw.saturating_sub(2), bh.saturating_sub(30), (255, 246, 168));
+        self.fill_rect(bx + 1, by + 29, bw.saturating_sub(2), bh.saturating_sub(30), body_bg);
         let txt = self.sticky_text.clone();
+        let active = self.is_sticky_active();
+        let last_idx = txt.split('\n').take(10).count().saturating_sub(1);
         for (i, line) in txt.split('\n').take(10).enumerate() {
-            self.draw_text_aa(bx + 12, by + 40 + i * 18, line, 12, (62, 48, 12), bw.saturating_sub(24));
+            if active && i == last_idx {
+                let with_cur = format!("{}|", line);
+                self.draw_text_aa(bx + 12, by + 40 + i * 18, &with_cur, 12, body_fg, bw.saturating_sub(24));
+            } else {
+                self.draw_text_aa(bx + 12, by + 40 + i * 18, line, 12, body_fg, bw.saturating_sub(24));
+            }
         }
     }
 
@@ -220,11 +232,16 @@ impl Desktop {
         self.fill_rect(bx + 1, by + 1, bw.saturating_sub(2), 34, (196, 86, 36));
         self.draw_text_bold(bx + 14, by + 10, "Yasmin Slides 2007  |  Apresentacao", 12, (255, 255, 255), bw - 210);
 
-        self.fill_rect(bx + bw.saturating_sub(186), by + 5, 54, 24, (132, 54, 20));
+        let (mx, my) = (self.cursor_x, self.cursor_y);
+        let h_btn = |x: usize, w: usize| mx >= x && mx < x + w && my >= by + 5 && my < by + 29;
+        let b1_x = bx + bw.saturating_sub(186);
+        let b2_x = bx + bw.saturating_sub(126);
+        let b3_x = bx + bw.saturating_sub(62);
+        self.fill_rect(b1_x, by + 5, 54, 24, if h_btn(b1_x, 54) { (168, 72, 28) } else { (132, 54, 20) });
         self.draw_text_bold(bx + bw.saturating_sub(176), by + 10, "< Ant", 11, (255, 255, 255), 44);
-        self.fill_rect(bx + bw.saturating_sub(126), by + 5, 58, 24, (132, 54, 20));
+        self.fill_rect(b2_x, by + 5, 58, 24, if h_btn(b2_x, 58) { (168, 72, 28) } else { (132, 54, 20) });
         self.draw_text_bold(bx + bw.saturating_sub(116), by + 10, "Prox >", 11, (255, 255, 255), 48);
-        self.fill_rect(bx + bw.saturating_sub(62), by + 5, 52, 24, (44, 128, 72));
+        self.fill_rect(b3_x, by + 5, 52, 24, if h_btn(b3_x, 52) { (58, 158, 92) } else { (44, 128, 72) });
         self.draw_text_bold(bx + bw.saturating_sub(54), by + 10, "Tema", 11, (255, 255, 255), 44);
 
         let slides: [(&str, &str, &str); 3] = [
@@ -243,7 +260,12 @@ impl Desktop {
         self.draw_text_bold(bx + 36, by + 126, slides[idx].1, 14, (196, 232, 255), bw - 72);
         self.draw_text_aa(bx + 36, by + 166, slides[idx].2, 12, (238, 246, 255), bw - 72);
         let foot = format!("Slide {} de {}  •  Yasmin Slides", idx + 1, slides.len());
-        self.draw_text_aa(bx + 36, by + bh.saturating_sub(34), &foot, 11, (206, 222, 242), bw - 72);
+        self.draw_text_aa(bx + 36, by + bh.saturating_sub(34), &foot, 11, (206, 222, 242), bw - 120);
+        for d in 0..slides.len() {
+            let dx = bx + bw.saturating_sub(74) + d * 14;
+            let dy = by + bh.saturating_sub(31);
+            self.fill_rect(dx, dy, 8, 8, if d == idx { (255, 255, 255) } else { (126, 142, 168) });
+        }
     }
 
     pub(super) fn handle_slides_click(&mut self, lx: usize, ly: usize, bw: usize, sh: &Shell) -> ClickAction {
@@ -305,15 +327,21 @@ impl Desktop {
 
     // ---- #16 LEITOR DE DOCUMENTOS PDF BASICO (YASMIN READER) ----
     pub(super) fn draw_pdf_content(&mut self, bx: usize, by: usize, bw: usize, bh: usize) {
+        let (mx, my) = (self.cursor_x, self.cursor_y);
+        let p1_x = bx + bw.saturating_sub(116);
+        let p2_x = bx + bw.saturating_sub(62);
+        let p1_hov = mx >= p1_x && mx < p1_x + 48 && my >= by + 5 && my < by + 29;
+        let p2_hov = mx >= p2_x && mx < p2_x + 50 && my >= by + 5 && my < by + 29;
         self.fill_rect(bx + 1, by + 1, bw.saturating_sub(2), 34, (164, 28, 34));
         self.draw_text_bold(bx + 14, by + 10, "Yasmin Reader (PDF)  |  Manual_Yasmin_Cocada.pdf", 12, (255, 255, 255), bw - 140);
-        self.fill_rect(bx + bw.saturating_sub(116), by + 5, 48, 24, (112, 18, 24));
+        self.fill_rect(p1_x, by + 5, 48, 24, if p1_hov { (148, 28, 34) } else { (112, 18, 24) });
         self.draw_text_bold(bx + bw.saturating_sub(106), by + 10, "< Pg", 11, (255, 255, 255), 40);
-        self.fill_rect(bx + bw.saturating_sub(62), by + 5, 50, 24, (112, 18, 24));
+        self.fill_rect(p2_x, by + 5, 50, 24, if p2_hov { (148, 28, 34) } else { (112, 18, 24) });
         self.draw_text_bold(bx + bw.saturating_sub(52), by + 10, "Pg >", 11, (255, 255, 255), 42);
 
         self.fill_rect(bx + 1, by + 35, bw.saturating_sub(2), bh.saturating_sub(36), (82, 86, 92));
-        // Folha A4 branca centralizada
+        // Sombra projetada + Folha A4 branca centralizada
+        self.fill_rect(bx + 30, by + 50, bw.saturating_sub(52), bh.saturating_sub(60), (54, 58, 64));
         self.fill_rect(bx + 26, by + 46, bw.saturating_sub(52), bh.saturating_sub(60), (255, 255, 255));
         if self.pdf_page % 2 == 0 {
             self.draw_text_bold(bx + 44, by + 64, "1. Guia Rapido do Yasmin OS 'Cocada'", 15, (24, 52, 92), bw - 88);

@@ -474,21 +474,23 @@ impl Desktop {
         // Barra de ferramentas superior estilo VS Code / Vista
         self.fill_rect(bx + 1, by + 1, bw.saturating_sub(2), 34, (32, 38, 48));
         self.fill_rect(bx + 1, by + 35, bw.saturating_sub(2), 1, (64, 78, 98));
+        let (mx, my) = (self.cursor_x, self.cursor_y);
+        let hov = |x: usize, w: usize| mx >= x && mx < x + w && my >= by + 6 && my < by + 30;
 
         // Botao Executar (Verde)
-        self.fill_rect(bx + 10, by + 6, 94, 24, (34, 152, 76));
+        self.fill_rect(bx + 10, by + 6, 94, 24, if hov(bx + 10, 94) { (46, 178, 92) } else { (34, 152, 76) });
         self.draw_text_bold(bx + 20, by + 11, "> Executar", 11, (255, 255, 255), 82);
 
         // Botao Salvar
-        self.fill_rect(bx + 112, by + 6, 74, 24, (46, 96, 158));
+        self.fill_rect(bx + 112, by + 6, 74, 24, if hov(bx + 112, 74) { (62, 118, 188) } else { (46, 96, 158) });
         self.draw_text_bold(bx + 116, by + 11, "Salvar como", 11, (255, 255, 255), 60);
 
         // Botao Copiar (Clipboard)
-        self.fill_rect(bx + 194, by + 6, 74, 24, (74, 86, 108));
+        self.fill_rect(bx + 194, by + 6, 74, 24, if hov(bx + 194, 74) { (96, 112, 138) } else { (74, 86, 108) });
         self.draw_text_bold(bx + 208, by + 11, "Copiar", 11, (238, 246, 255), 60);
 
         // Botao Colar
-        self.fill_rect(bx + 276, by + 6, 66, 24, (74, 86, 108));
+        self.fill_rect(bx + 276, by + 6, 66, 24, if hov(bx + 276, 66) { (96, 112, 138) } else { (74, 86, 108) });
         self.draw_text_bold(bx + 292, by + 11, "Colar", 11, (238, 246, 255), 54);
 
         // Nome do arquivo a direita

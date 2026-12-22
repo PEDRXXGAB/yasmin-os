@@ -63,7 +63,19 @@ impl Desktop {
 
         let vol = audio::volume();
         let st = format!("Volume: {}%  |  Estado: {}", vol, if self.media_playing { "Reproduzindo (AC'97 DMA)" } else { "Pronto" });
-        self.draw_text_aa(bx + 16, cy + 10, &st, 11, (194, 224, 248), bw - 32);
+        self.draw_text_aa(bx + 16, cy + 8, &st, 11, (194, 224, 248), bw - 32);
+
+        // Barra de progresso da faixa (WMP 11)
+        let bar_w = bw.saturating_sub(32);
+        self.fill_rect(bx + 16, cy + 26, bar_w, 5, (32, 46, 66));
+        let prog_w = if self.media_playing {
+            ((t * 3) % bar_w.max(1)).max(16).min(bar_w)
+        } else {
+            0
+        };
+        if prog_w > 0 {
+            self.fill_rect(bx + 16, cy + 26, prog_w, 5, (78, 182, 252));
+        }
 
         let btns = ["Tocar WAV", "Vídeo/Anim", "Mudo", "Vol -", "Vol +"];
         let mut xcur = bx + 16;
