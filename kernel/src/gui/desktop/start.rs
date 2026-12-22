@@ -384,7 +384,7 @@ impl Desktop {
                 let is_match = !self.start_search.is_empty()
                     && name.to_ascii_lowercase().contains(&self.start_search.to_ascii_lowercase());
                 if is_match {
-                    self.draw_text_bold(r.x + 32, r.y + 6, name, 12, (20, 90, 168), r.w - 36);
+                    self.draw_text_bold(r.x + 32, r.y + 6, name, 12, (96, 52, 198), r.w - 36);
                 } else {
                     self.draw_text_aa(r.x + 32, r.y + 6, name, 12, ink, r.w - 36);
                 }
@@ -456,27 +456,28 @@ impl Desktop {
             l.w - 48,
         );
         let y = m.base;
-        self.fill_rect(l.x, y, l.w, 24, (48, 60, 69));
+        let search_active = !self.start_search.is_empty();
+        self.fill_rect(l.x, y, l.w, 24, if search_active { (112, 64, 216) } else { (62, 54, 88) });
         self.fill_vgrad(
             l.x + 1,
             y + 1,
             l.w - 2,
             22,
-            (225, 234, 239),
+            if search_active { (238, 232, 255) } else { (232, 230, 242) },
             (255, 255, 255),
         );
         self.fill_rect(l.x + 2, y + 4, l.w - 4, 18, (255, 255, 255));
-        if self.start_search.is_empty() {
+        if !search_active {
             self.draw_text_aa(
                 l.x + 7,
                 y + 5,
                 "Iniciar pesquisa",
                 12,
-                (108, 117, 124),
+                (108, 108, 124),
                 l.w - 32,
             );
         } else {
-            self.draw_text_aa(
+            self.draw_text_bold(
                 l.x + 7,
                 y + 5,
                 &self.start_search.clone(),
@@ -490,12 +491,12 @@ impl Desktop {
             for j in 0usize..9 {
                 let d = i.abs_diff(4).pow(2) + j.abs_diff(4).pow(2);
                 if (9..=18).contains(&d) {
-                    self.put_px(cx + i - 4, y + 6 + j, 44, 109, 162);
+                    self.put_px(cx + i - 4, y + 6 + j, 104, 56, 212);
                 }
             }
         }
         for i in 0..5 {
-            self.fill_rect(cx - 4 - i, y + 13 + i, 2, 2, (40, 86, 131));
+            self.fill_rect(cx - 4 - i, y + 13 + i, 2, 2, (96, 52, 198));
         }
     }
     fn menu_right(&mut self, m: &Menu) {
@@ -618,15 +619,15 @@ impl Desktop {
             }
         }
         if self.power_options {
-            self.fill_rect(r.x - 1, m.base - 83, r.w + 2, 80, (44, 54, 61));
+            self.fill_rect(r.x - 1, m.base - 83, r.w + 2, 80, (62, 46, 108));
             for (i, label) in ["Bloquear", "Reiniciar", "Desligar"].iter().enumerate() {
                 let b = m.option(i);
                 let hov = self.menu_hover == Some((true, 80 + i));
-                self.fill_rect(b.x, b.y, b.w, b.h, if hov { (216, 236, 252) } else { (249, 250, 251) });
+                self.fill_rect(b.x, b.y, b.w, b.h, if hov { (232, 222, 255) } else { (249, 248, 253) });
                 if hov {
                     self.start_highlight(b, true);
                 }
-                self.draw_text_aa(b.x + 10, b.y + 6, label, 12, (15, 23, 29), b.w - 18);
+                self.draw_text_bold(b.x + 10, b.y + 6, label, 12, (28, 22, 48), b.w - 18);
             }
         }
     }

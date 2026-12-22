@@ -312,7 +312,7 @@ impl Desktop {
                 );
             }
         }
-        self.fill_rect_alpha(x + 7, y + HEADER - 3, w - 14, 1, (227, 247, 255), 124);
+        self.fill_rect_alpha(x + 7, y + HEADER - 3, w - 14, 1, (226, 212, 255), 145);
         let title = self.window_title(id, sh);
         let icon = match id {
             WindowId::Explorer => &self.theme.folder,
@@ -356,8 +356,8 @@ impl Desktop {
         if let Some((iw, ih)) = image {
             let left = x + (w - iw) / 2;
             let top = y + HEADER;
-            self.fill_rect_alpha(left - 2, top - 2, iw + 4, ih + 4, (223, 241, 254), 174);
-            self.fill_rect(left - 1, top - 1, iw + 2, ih + 2, (22, 39, 57));
+            self.fill_rect_alpha(left - 2, top - 2, iw + 4, ih + 4, (226, 212, 255), 190);
+            self.fill_rect(left - 1, top - 1, iw + 2, ih + 2, (96, 56, 178));
             self.blit_preview(
                 id,
                 WindowRect {

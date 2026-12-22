@@ -675,22 +675,27 @@ impl Desktop {
             }
         }
         let top = y + 30;
+        let (nav_top, nav_bot, nav_div, hdr_top, hdr_bot) = if self.dark_theme {
+            ((30, 30, 46), (22, 22, 34), (62, 64, 88), (44, 38, 68), (30, 28, 48))
+        } else {
+            ((248, 247, 253), (232, 229, 245), (192, 188, 214), (250, 248, 255), (226, 218, 248))
+        };
         self.fill_vgrad(
             x + 1,
             top,
             l.nav,
             l.foot - top,
-            (247, 251, 254),
-            (226, 237, 247),
+            nav_top,
+            nav_bot,
         );
-        self.fill_rect(x + l.nav + 1, top, 1, l.foot - top, (175, 198, 216));
+        self.fill_rect(x + l.nav + 1, top, 1, l.foot - top, nav_div);
         self.fill_vgrad(
             x + 2,
             top + 2,
             l.nav - 2,
             27,
-            (252, 254, 255),
-            (218, 232, 245),
+            hdr_top,
+            hdr_bot,
         );
         self.draw_text_bold(x + 12, top + 8, "Links Favoritos", 12, blue, l.nav - 16);
         let path = self.explorer.cwd_path.clone();
@@ -708,7 +713,7 @@ impl Desktop {
                 _ => path.starts_with("D:"),
             };
             if selected {
-                gfx::draw_vista_selection_pill(
+                gfx::draw_yasmin_pill(
                     self.back_buf,
                     self.width,
                     self.height,
@@ -717,6 +722,8 @@ impl Desktop {
                     r.w,
                     r.h,
                     true,
+                    false,
+                    self.dark_theme,
                 );
             }
             let icon = match i {
@@ -741,7 +748,7 @@ impl Desktop {
         }
         let tree = top + 217;
         if tree + 95 < l.foot {
-            self.fill_vgrad(x + 2, tree, l.nav - 2, 26, (253, 255, 255), (214, 230, 243));
+            self.fill_vgrad(x + 2, tree, l.nav - 2, 26, hdr_top, hdr_bot);
             self.draw_text_bold(x + 12, tree + 6, "Pastas", 12, blue, l.nav - 20);
             for (i, label) in ["Computador", "Disco Local (C:)", "Usuários", "Yasmin OS"]
                 .iter()
