@@ -176,19 +176,27 @@ impl Desktop {
         self.draw_text_bold(bx + 16, by + 8, "Central de Backup & Restauracao do Sistema", 13, (255, 255, 255), bw - 32);
         self.draw_text_aa(bx + 16, by + 27, "Protege CONFIG.INI, REGISTRY.INI, OOBE.INI e AGENDA.INI em C:\\YASMIN\\BACKUP\\", 10, (206, 250, 236), bw - 32);
 
-        self.fill_rect(bx + 1, by + 49, bw.saturating_sub(2), bh.saturating_sub(50), (246, 251, 250));
+        let (bg, st_fg, card_bg, card_fg, sub_fg) = if self.dark_theme {
+            ((20, 26, 36), (126, 232, 196), (30, 40, 54), (222, 240, 234), (156, 186, 176))
+        } else {
+            ((246, 251, 250), (20, 74, 58), (232, 244, 240), (22, 62, 52), (54, 88, 78))
+        };
+        self.fill_rect(bx + 1, by + 49, bw.saturating_sub(2), bh.saturating_sub(50), bg);
         let st = self.restore_status.clone();
-        self.draw_text_bold(bx + 16, by + 64, &st, 12, (20, 74, 58), bw - 32);
+        self.draw_text_bold(bx + 16, by + 64, &st, 12, st_fg, bw - 32);
 
-        self.fill_rect(bx + 16, by + 96, bw.saturating_sub(32), 78, (232, 244, 240));
-        self.draw_text_bold(bx + 26, by + 106, &format!("Ponto de Restauracao: Yasmin OS {} (Estado Estavel)", crate::OS_VERSION), 11, (22, 62, 52), bw - 52);
-        self.draw_text_aa(bx + 26, by + 126, "Arquivos incluidos: CONFIG.INI, REGISTRY.INI, OOBE.INI, NOTES.INI", 10, (54, 88, 78), bw - 52);
-        self.draw_text_aa(bx + 26, by + 146, "Destino: C:\\YASMIN\\BACKUP.INI (FAT32 persistente)", 10, (54, 88, 78), bw - 52);
+        self.fill_rect(bx + 16, by + 96, bw.saturating_sub(32), 78, card_bg);
+        self.draw_text_bold(bx + 26, by + 106, &format!("Ponto de Restauracao: Yasmin OS {} (Estado Estavel)", crate::OS_VERSION), 11, card_fg, bw - 52);
+        self.draw_text_aa(bx + 26, by + 126, "Arquivos incluidos: CONFIG.INI, REGISTRY.INI, OOBE.INI, NOTES.INI", 10, sub_fg, bw - 52);
+        self.draw_text_aa(bx + 26, by + 146, "Destino: C:\\YASMIN\\BACKUP.INI (FAT32 persistente)", 10, sub_fg, bw - 52);
 
-        self.fill_vgrad(bx + 16, by + 194, 186, 30, (36, 152, 92), (22, 108, 64));
+        let (mx, my) = (self.cursor_x, self.cursor_y);
+        let b1_hov = mx >= bx + 16 && mx < bx + 202 && my >= by + 194 && my < by + 224;
+        let b2_hov = mx >= bx + 216 && mx < bx + 402 && my >= by + 194 && my < by + 224;
+        self.fill_vgrad(bx + 16, by + 194, 186, 30, if b1_hov { (48, 178, 108) } else { (36, 152, 92) }, (22, 108, 64));
         self.draw_text_bold(bx + 28, by + 202, "Criar Ponto de Backup", 12, (255, 255, 255), 166);
 
-        self.fill_vgrad(bx + 216, by + 194, 186, 30, (46, 114, 186), (26, 76, 138));
+        self.fill_vgrad(bx + 216, by + 194, 186, 30, if b2_hov { (62, 134, 212) } else { (46, 114, 186) }, (26, 76, 138));
         self.draw_text_bold(bx + 234, by + 202, "Restaurar Sistema", 12, (255, 255, 255), 156);
     }
 
@@ -370,7 +378,8 @@ impl Desktop {
 
     // ---- #8 LUPA DE ACESSIBILIDADE 2x (MAGNIFIER VISTA) ----
     pub(super) fn draw_magnifier_content(&mut self, bx: usize, by: usize, bw: usize, bh: usize) {
-        self.fill_rect(bx + 1, by + 1, bw.saturating_sub(2), 26, (34, 72, 118));
+        let bar_bg = if self.dark_theme { (22, 44, 74) } else { (34, 72, 118) };
+        self.fill_rect(bx + 1, by + 1, bw.saturating_sub(2), 26, bar_bg);
         self.draw_text_bold(bx + 10, by + 6, "Lupa Vista (Zoom 200% seguindo o cursor)", 11, (255, 255, 255), bw - 20);
         let gw = bw.saturating_sub(2);
         let gh = bh.saturating_sub(28);

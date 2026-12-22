@@ -140,8 +140,10 @@ impl Desktop {
 
         let btns = ["Salvar CSV", "Abrir CSV", "Limpar"];
         let mut cx = bx + bw.saturating_sub(268);
+        let (mx, my) = (self.cursor_x, self.cursor_y);
         for b in btns {
-            self.fill_rect_alpha(cx, by + 4, 82, 22, (255, 255, 255), 42);
+            let hov = mx >= cx && mx < cx + 82 && my >= by + 4 && my < by + 26;
+            self.fill_rect_alpha(cx, by + 4, 82, 22, (255, 255, 255), if hov { 78 } else { 42 });
             self.draw_text_shadow(cx + 10, by + 8, b, 11, (255, 255, 255), 74);
             cx += 88;
         }
@@ -188,8 +190,14 @@ impl Desktop {
             for c in 0..CALC_COLS {
                 let x = bx + 8 + row_hdr_w + c * col_w;
                 let selected = self.calc_sel == (c, r);
+                let cell_hov = !selected && mx >= x && mx < x + col_w && my >= ry && my < ry + row_h;
+                let bg = if cell_hov {
+                    if self.dark_theme { (32, 44, 62) } else { (236, 246, 254) }
+                } else {
+                    cell_bg
+                };
                 self.fill_rect(x, ry, col_w, row_h, if selected { (34, 146, 82) } else { grid_col });
-                self.fill_rect(x + 1, ry + 1, col_w - 2, row_h - 2, cell_bg);
+                self.fill_rect(x + 1, ry + 1, col_w - 2, row_h - 2, bg);
 
                 let raw = &cells_snap[r * CALC_COLS + c];
                 let disp = if raw.trim_start().starts_with('=') {

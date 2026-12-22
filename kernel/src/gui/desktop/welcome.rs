@@ -379,6 +379,10 @@ impl Desktop {
             }
             for i in s * 6..s * 6 + 6 {
                 let r = l.cell(i);
+                if r.contains(self.cursor_x, self.cursor_y) {
+                    let hov_c = if self.dark_theme { (58, 96, 142) } else { (214, 234, 252) };
+                    self.fill_rect_alpha(r.x, r.y, r.w, r.h, hov_c, 120);
+                }
                 let size = r.h.saturating_sub(4).min(46);
                 if size >= 40 && matches!(i, 4 | 10 | 11) {
                     self.welcome_symbol(i, r.x + (size - 40) / 2, r.y + (r.h - 40) / 2);

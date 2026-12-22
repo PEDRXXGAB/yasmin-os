@@ -298,12 +298,16 @@ impl Desktop {
         let tw = self.font.measure_width(s, 12);
         let dw = self.font.measure_width(ds, 10);
         let text_x = self.width.saturating_sub(tw.max(dw) + 18);
+        let sd_x = self.width.saturating_sub(8);
+        let clk_hov = self.cursor_x >= text_x.saturating_sub(6) && self.cursor_x < sd_x && self.cursor_y >= self.bar_y;
+        if clk_hov {
+            self.fill_rect_alpha(text_x.saturating_sub(6), self.bar_y + 2, sd_x.saturating_sub(text_x.saturating_sub(6)), self.bar_h.saturating_sub(4), (210, 236, 255), 52);
+        }
         self.fill_rect_alpha(text_x.saturating_sub(7), self.bar_y + 5, 1, self.bar_h - 10, (255,255,255), 72);
         self.draw_text_shadow(text_x, self.bar_y + 4, s, 12, (248, 253, 255), tray_w);
         self.draw_text_shadow(text_x + tw.saturating_sub(dw), self.bar_y + 17, ds, 10, (204, 222, 236), tray_w);
 
         // Botao "Mostrar Area de Trabalho" no extremo direito da barra (estilo Vista/Win7)
-        let sd_x = self.width.saturating_sub(8);
         self.fill_rect_alpha(sd_x, self.bar_y + 1, 1, self.bar_h.saturating_sub(2), (210, 236, 255), 110);
         self.fill_rect_alpha(sd_x + 1, self.bar_y + 1, 7, self.bar_h.saturating_sub(2), (180, 218, 248), 38);
     }
