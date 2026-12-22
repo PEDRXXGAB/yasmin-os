@@ -90,4 +90,14 @@ mod tests {
         assert_eq!(days_in_month(2026, 2), 28);
         assert_eq!(days_in_month(2026, 4), 30);
     }
+
+    #[test]
+    fn heap_usage_percent_bounds() {
+        let calc = |used: usize, total: usize| -> u8 {
+            if total == 0 { 0 } else { ((used * 100) / total).min(100) as u8 }
+        };
+        assert_eq!(calc(0, 0), 0);
+        assert_eq!(calc(32, 64), 50);
+        assert_eq!(calc(100, 64), 100);
+    }
 }
