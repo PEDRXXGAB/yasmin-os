@@ -187,37 +187,55 @@ impl Desktop {
 
     // ---- #12 TECLADO VIRTUAL NA TELA (OSK) ----
 
-    pub(super) fn draw_osk_content(&mut self, bx: usize, by: usize, bw: usize, _bh: usize) {
+    pub(super) fn draw_osk_content(&mut self, bx: usize, by: usize, bw: usize, bh: usize) {
+        let (bg, key_edge, key_top, key_bot, key_fg, hov_top, hov_bot) = if self.dark_theme {
+            ((20, 26, 36), (62, 78, 98), (42, 52, 68), (30, 38, 52), (232, 242, 255), (62, 92, 132), (44, 68, 102))
+        } else {
+            ((246, 250, 254), (148, 174, 198), (252, 254, 255), (222, 234, 246), (20, 48, 78), (218, 238, 255), (176, 212, 244))
+        };
+        self.fill_rect(bx + 1, by + 1, bw.saturating_sub(2), bh.saturating_sub(2), bg);
         self.draw_vista_command_bar(bx, by, bw, "Teclado Virtual (OSK)   •   Clique nas teclas para digitar");
         let start_y = by + 36;
         let kw = (bw.saturating_sub(32)) / 10;
         let kh = 34usize;
+        let (mx, my) = (self.cursor_x, self.cursor_y);
         for (row_idx, row) in OSK_ROWS.iter().enumerate() {
             for (col_idx, ch) in row.chars().enumerate() {
                 let kx = bx + 12 + col_idx * kw;
                 let ky = start_y + row_idx * (kh + 6);
-                self.fill_rect(kx, ky, kw.saturating_sub(4), kh, (148, 174, 198));
-                self.fill_vgrad(kx + 1, ky + 1, kw.saturating_sub(6), kh - 2, (252, 254, 255), (222, 234, 246));
+                let kw_box = kw.saturating_sub(4);
+                let hovered = mx >= kx && mx < kx + kw_box && my >= ky && my < ky + kh;
+                self.fill_rect(kx, ky, kw_box, kh, key_edge);
+                self.fill_vgrad(
+                    kx + 1,
+                    ky + 1,
+                    kw.saturating_sub(6),
+                    kh - 2,
+                    if hovered { hov_top } else { key_top },
+                    if hovered { hov_bot } else { key_bot },
+                );
                 let mut lbl = StackStr::<4>::new();
                 if ch == '<' {
                     let _ = lbl.write_str("BK");
                 } else {
                     let _ = lbl.write_char(ch);
                 }
-                self.draw_text_bold(kx + kw / 2 - 7, ky + 9, lbl.as_str(), 12, (20, 48, 78), kw);
+                self.draw_text_bold(kx + kw / 2 - 7, ky + 9, lbl.as_str(), 12, key_fg, kw);
             }
         }
         // Barra de Espaco + Enter
         let sp_y = start_y + 4 * (kh + 6);
         let sp_w = (bw.saturating_sub(36)) * 65 / 100;
-        self.fill_rect(bx + 12, sp_y, sp_w, 32, (148, 174, 198));
-        self.fill_vgrad(bx + 13, sp_y + 1, sp_w - 2, 30, (252, 254, 255), (222, 234, 246));
-        self.draw_text_bold(bx + 12 + sp_w / 2 - 26, sp_y + 8, "ESPACO", 12, (20, 48, 78), 80);
+        let sp_hov = mx >= bx + 12 && mx < bx + 12 + sp_w && my >= sp_y && my < sp_y + 32;
+        self.fill_rect(bx + 12, sp_y, sp_w, 32, key_edge);
+        self.fill_vgrad(bx + 13, sp_y + 1, sp_w - 2, 30, if sp_hov { hov_top } else { key_top }, if sp_hov { hov_bot } else { key_bot });
+        self.draw_text_bold(bx + 12 + sp_w / 2 - 26, sp_y + 8, "ESPACO", 12, key_fg, 80);
 
         let en_x = bx + 18 + sp_w;
         let en_w = bw.saturating_sub(30 + sp_w);
+        let en_hov = mx >= en_x && mx < en_x + en_w && my >= sp_y && my < sp_y + 32;
         self.fill_rect(en_x, sp_y, en_w, 32, (36, 112, 184));
-        self.fill_vgrad(en_x + 1, sp_y + 1, en_w.saturating_sub(2), 30, (78, 166, 238), (32, 108, 180));
+        self.fill_vgrad(en_x + 1, sp_y + 1, en_w.saturating_sub(2), 30, if en_hov { (98, 182, 248) } else { (78, 166, 238) }, (32, 108, 180));
         self.draw_text_shadow_bold(en_x + 16, sp_y + 8, "ENTER", 12, (255, 255, 255), en_w);
     }
 
@@ -269,6 +287,12 @@ impl Desktop {
 
     pub(super) fn draw_store_content(&mut self, bx: usize, by: usize, bw: usize, bh: usize) {
         use crate::packages::{self, CATALOG};
+        let (bg, sel_bg, id_fg, desc_fg, hint_fg) = if self.dark_theme {
+            ((20, 26, 36), (42, 68, 102), (148, 202, 255), (176, 196, 218), (156, 194, 236))
+        } else {
+            ((250, 252, 255), (220, 234, 250), (24, 58, 108), (60, 80, 100), (24, 58, 108))
+        };
+        self.fill_rect(bx + 1, by + 1, bw.saturating_sub(2), bh.saturating_sub(2), bg);
         self.draw_vista_command_bar(bx, by, bw, "Yasmin Store   |   Pacotes locais");
         let mask = packages::installed();
         let rows = bh.saturating_sub(60) / 30;
@@ -276,21 +300,24 @@ impl Desktop {
         for (row, (id, _, desc)) in CATALOG.iter().skip(offset).take(rows).enumerate() {
             let y = by + 34 + row * 30;
             if self.store_selection == offset + row {
-                self.fill_rect(bx + 4, y - 2, bw - 8, 24, (220, 234, 250));
+                self.fill_rect(bx + 4, y - 2, bw - 8, 24, sel_bg);
             }
-            self.draw_text_bold(bx + 12, y, id, 12, (24, 58, 108), 74);
-            self.draw_text_aa(bx + 90, y, desc, 10, (60, 80, 100), bw.saturating_sub(248));
+            self.draw_text_bold(bx + 12, y, id, 12, id_fg, 74);
+            self.draw_text_aa(bx + 90, y, desc, 10, desc_fg, bw.saturating_sub(248));
             let installed = mask.is_ok_and(|m| m & (1 << (offset + row)) != 0);
+            let pill_bg = if installed { (34, 124, 194) } else { (38, 146, 84) };
+            self.fill_rect(bx + bw - 154, y - 1, 68, 20, pill_bg);
             self.draw_text_bold(
-                bx + bw - 148,
-                y,
+                bx + bw - 144,
+                y + 1,
                 if installed { "Abrir" } else { "Instalar" },
                 11,
-                (24, 90, 144),
-                64,
+                (255, 255, 255),
+                56,
             );
             if installed {
-                self.draw_text_bold(bx + bw - 76, y, "Remover", 11, (144, 64, 52), 68);
+                self.fill_rect(bx + bw - 80, y - 1, 68, 20, (176, 52, 46));
+                self.draw_text_bold(bx + bw - 72, y + 1, "Remover", 11, (255, 255, 255), 58);
             }
         }
         self.draw_text_bold(
@@ -298,7 +325,7 @@ impl Desktop {
             by + bh - 24,
             "< Anterior       Proxima >     Enter: instalar/abrir    Backspace: remover",
             11,
-            (24, 58, 108),
+            hint_fg,
             bw.saturating_sub(24),
         );
     }

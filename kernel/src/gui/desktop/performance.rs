@@ -199,22 +199,40 @@ impl Desktop {
         self.fill_rect(x + w - 1, y, 1, h, c);
     }
     fn perf_button(&mut self, x: usize, y: usize, w: usize, label: &str, enabled: bool) {
-        self.perf_frame(x, y, w, 25, if enabled { (78, 119, 149) } else { EDGE });
-        self.fill_vgrad(x + 1, y + 1, w - 2, 11, WHITE, (233, 241, 246));
-        self.fill_vgrad(x + 1, y + 12, w - 2, 12, (211, 224, 233), (236, 243, 248));
-        self.perf_center(
-            x,
-            y + 5,
-            w,
-            label,
-            if enabled { INK } else { (136, 146, 154) },
-        );
+        let (frame, top1, bot1, top2, bot2, fg) = if self.dark_theme {
+            (
+                if enabled { (88, 128, 168) } else { (60, 72, 88) },
+                (48, 60, 78),
+                (38, 48, 64),
+                (32, 42, 56),
+                (42, 54, 70),
+                if enabled { (232, 242, 255) } else { (126, 140, 158) },
+            )
+        } else {
+            (
+                if enabled { (78, 119, 149) } else { EDGE },
+                WHITE,
+                (233, 241, 246),
+                (211, 224, 233),
+                (236, 243, 248),
+                if enabled { INK } else { (136, 146, 154) },
+            )
+        };
+        self.perf_frame(x, y, w, 25, frame);
+        self.fill_vgrad(x + 1, y + 1, w - 2, 11, top1, bot1);
+        self.fill_vgrad(x + 1, y + 12, w - 2, 12, top2, bot2);
+        self.perf_center(x, y + 5, w, label, fg);
     }
     fn perf_group(&mut self, x: usize, y: usize, w: usize, h: usize, title: &str) {
-        self.perf_frame(x, y + 7, w, h - 7, (194, 199, 205));
+        let (frame, bg, fg) = if self.dark_theme {
+            ((66, 82, 102), (28, 36, 48), (220, 234, 250))
+        } else {
+            ((194, 199, 205), (248, 249, 250), INK)
+        };
+        self.perf_frame(x, y + 7, w, h - 7, frame);
         let tw = self.font.measure_width(title, 12).min(w - 22);
-        self.fill_rect(x + 8, y + 5, tw + 8, 5, (248, 249, 250));
-        self.draw_text_aa(x + 12, y, title, 12, INK, w - 20);
+        self.fill_rect(x + 8, y + 5, tw + 8, 5, bg);
+        self.draw_text_aa(x + 12, y, title, 12, fg, w - 20);
     }
     fn perf_chart(&mut self, x: usize, y: usize, w: usize, h: usize, i: usize, peak: u64) {
         let color = if i == 3 { CYAN } else { GREEN };
@@ -289,7 +307,12 @@ impl Desktop {
         self.perf_center(x, y + h - 19, w, label, lit);
     }
     fn perf_table(&mut self, x: usize, y: usize, w: usize, h: usize, resource: bool) {
-        self.fill_rect(x, y, w, h, WHITE);
+        let (tbl_bg, hdr_top, hdr_bot, hdr_act, hdr_fg, row_fg, frame_col, sel_top, sel_bot, sel_edge) = if self.dark_theme {
+            ((20, 26, 36), (34, 44, 58), (26, 34, 46), (42, 68, 98), (148, 202, 255), (222, 234, 248), (62, 78, 98), (46, 74, 112), (34, 56, 86), (92, 146, 204))
+        } else {
+            (WHITE, WHITE, (231, 238, 246), (194, 226, 249), BLUE, INK, EDGE, (241, 251, 255), (202, 233, 252), (131, 185, 225))
+        };
+        self.fill_rect(x, y, w, h, tbl_bg);
         let cols = [0, w - 344, w - 288, w - 222, w - 160, w - 78, w];
         let cap = (h - 25) / 22;
         let offset = if resource {
@@ -320,14 +343,10 @@ impl Desktop {
                 y,
                 cw - 1,
                 24,
-                WHITE,
-                if active {
-                    (194, 226, 249)
-                } else {
-                    (231, 238, 246)
-                },
+                hdr_top,
+                if active { hdr_act } else { hdr_bot },
             );
-            self.draw_text_aa(x + cols[j] + 6, y + 5, label, 12, BLUE, cw - 7);
+            self.draw_text_aa(x + cols[j] + 6, y + 5, label, 12, hdr_fg, cw - 7);
             if active {
                 for k in 0..3 {
                     self.fill_rect(
@@ -340,7 +359,7 @@ impl Desktop {
                             },
                         5 - k * 2,
                         1,
-                        BLUE,
+                        hdr_fg,
                     );
                 }
             }
@@ -382,8 +401,8 @@ impl Desktop {
         for (k, (pid, fields)) in rows.iter().enumerate() {
             let ty = y + 25 + k * 22;
             if !resource && Some(*pid) == self.performance.selected {
-                self.fill_vgrad(x + 1, ty, w - 2, 22, (241, 251, 255), (202, 233, 252));
-                self.perf_frame(x + 1, ty, w - 2, 22, (131, 185, 225));
+                self.fill_vgrad(x + 1, ty, w - 2, 22, sel_top, sel_bot);
+                self.perf_frame(x + 1, ty, w - 2, 22, sel_edge);
             }
             for (j, field) in fields.iter().enumerate() {
                 self.draw_text_aa(
@@ -391,14 +410,19 @@ impl Desktop {
                     ty + 4,
                     field,
                     12,
-                    INK,
+                    row_fg,
                     cols[j + 1] - cols[j] - 9,
                 );
             }
         }
-        self.perf_frame(x, y, w, h, EDGE);
+        self.perf_frame(x, y, w, h, frame_col);
     }
     fn app_table(&mut self, x: usize, y: usize, w: usize, h: usize, sh: &Shell) -> usize {
+        let (tbl_bg, hdr_top, hdr_bot, hdr_fg, row_fg, frame_col, sel_top, sel_bot, sel_edge) = if self.dark_theme {
+            ((20, 26, 36), (34, 44, 58), (26, 34, 46), (148, 202, 255), (222, 234, 248), (62, 78, 98), (46, 74, 112), (34, 56, 86), (92, 146, 204))
+        } else {
+            (WHITE, WHITE, (231, 238, 246), BLUE, INK, EDGE, (241, 251, 255), (202, 233, 252), (131, 185, 225))
+        };
         let windows: Vec<_> = self
             .z_order
             .iter()
@@ -413,10 +437,10 @@ impl Desktop {
         if !windows.iter().any(|id| Some(*id) == self.performance.app) {
             self.performance.app = None;
         }
-        self.fill_rect(x, y, w, h, WHITE);
-        self.fill_vgrad(x, y, w, 24, WHITE, (231, 238, 246));
-        self.draw_text_aa(x + 8, y + 5, "Tarefa", 12, BLUE, w - 145);
-        self.draw_text_aa(x + w - 126, y + 5, "Status", 12, BLUE, 120);
+        self.fill_rect(x, y, w, h, tbl_bg);
+        self.fill_vgrad(x, y, w, 24, hdr_top, hdr_bot);
+        self.draw_text_aa(x + 8, y + 5, "Tarefa", 12, hdr_fg, w - 145);
+        self.draw_text_aa(x + w - 126, y + 5, "Status", 12, hdr_fg, 120);
         for (i, &id) in windows
             .iter()
             .skip(self.performance.offset)
@@ -425,11 +449,11 @@ impl Desktop {
         {
             let ty = y + 25 + i * 22;
             if Some(id) == self.performance.app {
-                self.fill_vgrad(x + 1, ty, w - 2, 22, (241, 251, 255), (202, 233, 252));
-                self.perf_frame(x + 1, ty, w - 2, 22, (131, 185, 225));
+                self.fill_vgrad(x + 1, ty, w - 2, 22, sel_top, sel_bot);
+                self.perf_frame(x + 1, ty, w - 2, 22, sel_edge);
             }
             let title = self.window_title(id, sh);
-            self.draw_text_aa(x + 8, ty + 4, &title, 12, INK, w - 145);
+            self.draw_text_aa(x + 8, ty + 4, &title, 12, row_fg, w - 145);
             self.draw_text_aa(
                 x + w - 126,
                 ty + 4,
@@ -439,11 +463,11 @@ impl Desktop {
                     "Em execução"
                 },
                 12,
-                INK,
+                row_fg,
                 120,
             );
         }
-        self.perf_frame(x, y, w, h, EDGE);
+        self.perf_frame(x, y, w, h, frame_col);
         windows.len()
     }
     pub(super) fn draw_taskmgr_content(
@@ -454,15 +478,20 @@ impl Desktop {
         h: usize,
         sh: &Shell,
     ) {
-        self.fill_rect(x, y, w, h, (239, 241, 243));
+        let (outer_bg, panel_bg, edge_col, tab_top, tab_inact, tab_fg, mut_fg, stat_top, stat_bot) = if self.dark_theme {
+            ((22, 28, 38), (28, 36, 48), (62, 78, 98), (38, 48, 64), (24, 30, 42), (222, 234, 248), (148, 172, 198), (32, 42, 56), (22, 28, 38))
+        } else {
+            ((239, 241, 243), (248, 249, 250), EDGE, WHITE, (217, 224, 230), INK, (72, 89, 103), WHITE, (222, 230, 238))
+        };
+        self.fill_rect(x, y, w, h, outer_bg);
         if w < 480 || h < 360 {
-            self.perf_center(x, y + 12, w, "Amplie a janela para ver o desempenho.", BLUE);
+            self.perf_center(x, y + 12, w, "Amplie a janela para ver o desempenho.", if self.dark_theme { (148, 202, 255) } else { BLUE });
             return;
         }
         let s = self.performance.history[N - 1];
         let tab = self.performance.tab;
-        self.fill_rect(x + 7, y + 31, w - 14, h - 60, (248, 249, 250));
-        self.perf_frame(x + 7, y + 31, w - 14, h - 60, EDGE);
+        self.fill_rect(x + 7, y + 31, w - 14, h - 60, panel_bg);
+        self.perf_frame(x + 7, y + 31, w - 14, h - 60, edge_col);
         for (j, title) in TABS.iter().enumerate() {
             let tx = x + 7 + 108 * j;
             let active = tab == j;
@@ -472,19 +501,15 @@ impl Desktop {
                 y + top,
                 109,
                 32 - top,
-                WHITE,
-                if active {
-                    (248, 249, 250)
-                } else {
-                    (217, 224, 230)
-                },
+                tab_top,
+                if active { panel_bg } else { tab_inact },
             );
-            self.perf_frame(tx, y + top, 109, 32 - top, EDGE);
+            self.perf_frame(tx, y + top, 109, 32 - top, edge_col);
             if active {
                 self.fill_rect(tx + 1, y + top + 1, 107, 2, (71, 166, 226));
-                self.fill_rect(tx + 1, y + 31, 107, 1, (248, 249, 250));
+                self.fill_rect(tx + 1, y + 31, 107, 1, panel_bg);
             }
-            self.perf_center(tx, y + 12, 108, title, INK);
+            self.perf_center(tx, y + 12, 108, title, tab_fg);
         }
         if tab == 2 {
             let gh = (h - 196) / 2;
@@ -543,8 +568,8 @@ impl Desktop {
                 self.perf_group(tx, ty, gw, 82, heading);
                 for (k, (name, num)) in lines.iter().enumerate() {
                     let tw = self.font.measure_width(num, 12);
-                    self.draw_text_aa(tx + 12, ty + 20 + k * 18, name, 12, INK, gw - 90);
-                    self.draw_text_aa(tx + gw - 12 - tw, ty + 20 + k * 18, num, 12, INK, tw + 2);
+                    self.draw_text_aa(tx + 12, ty + 20 + k * 18, name, 12, tab_fg, gw - 90);
+                    self.draw_text_aa(tx + gw - 12 - tw, ty + 20 + k * 18, num, 12, tab_fg, tw + 2);
                 }
             }
             self.draw_text_aa(
@@ -552,7 +577,7 @@ impl Desktop {
                 y + h - 60,
                 "Histórico dos últimos 60 segundos",
                 12,
-                (72, 89, 103),
+                mut_fg,
                 w - 225,
             );
             self.perf_button(x + w - 185, y + h - 66, 168, "Monitor de Recursos...", true);
@@ -570,7 +595,7 @@ impl Desktop {
                 y + h - 60,
                 &format!("Exibindo {} a {} de {}", (start + 1).min(n), end, n),
                 12,
-                INK,
+                tab_fg,
                 w - 205,
             );
             self.perf_button(
@@ -589,7 +614,7 @@ impl Desktop {
                 },
             );
         }
-        self.fill_vgrad(x, y + h - 24, w, 24, WHITE, (222, 230, 238));
+        self.fill_vgrad(x, y + h - 24, w, 24, stat_top, stat_bot);
         for (k, label) in [
             format!("Processos: {}", self.performance.rows.len()),
             format!("Uso da CPU: {}%", s.cpu),
@@ -600,15 +625,15 @@ impl Desktop {
         {
             let tx = x + k * (w / 3);
             if k > 0 {
-                self.fill_rect(tx, y + h - 22, 1, 19, EDGE);
+                self.fill_rect(tx, y + h - 22, 1, 19, edge_col);
             }
-            self.draw_text_aa(tx + 10, y + h - 19, label, 12, INK, w / 3 - 12);
+            self.draw_text_aa(tx + 10, y + h - 19, label, 12, tab_fg, w / 3 - 12);
         }
     }
     pub(super) fn draw_resmon_content(&mut self, x: usize, y: usize, w: usize, h: usize) {
-        self.fill_rect(x, y, w, h, (241, 245, 249));
+        self.fill_rect(x, y, w, h, if self.dark_theme { (22, 28, 38) } else { (241, 245, 249) });
         if w < 480 || h < 360 {
-            self.perf_center(x, y + 12, w, "Amplie a janela para ver os recursos.", BLUE);
+            self.perf_center(x, y + 12, w, "Amplie a janela para ver os recursos.", if self.dark_theme { (148, 202, 255) } else { BLUE });
             return;
         }
         let s = self.performance.history[N - 1];

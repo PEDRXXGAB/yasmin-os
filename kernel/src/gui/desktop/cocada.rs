@@ -79,18 +79,23 @@ impl Desktop {
     }
 
     pub(super) fn draw_news_content(&mut self, bx: usize, by: usize, bw: usize, bh: usize) {
+        let (bg, row_a, row_b, txt_fg) = if self.dark_theme {
+            ((20, 26, 36), (30, 38, 52), (24, 32, 44), (228, 238, 252))
+        } else {
+            ((248, 250, 254), (236, 242, 250), (244, 248, 254), (24, 42, 68))
+        };
         self.fill_vgrad(bx + 1, by + 1, bw.saturating_sub(2), 44, (172, 26, 38), (118, 16, 26));
         self.draw_text_bold(bx + 16, by + 13, "Yasmin News  |  Manchetes RSS Ao Vivo", 13, (255, 255, 255), bw - 140);
         self.fill_rect(bx + bw.saturating_sub(118), by + 10, 104, 24, (42, 128, 206));
         self.draw_text_bold(bx + bw.saturating_sub(108), by + 15, "Atualizar RSS", 11, (255, 255, 255), 90);
 
-        self.fill_rect(bx + 1, by + 45, bw.saturating_sub(2), bh.saturating_sub(46), (248, 250, 254));
+        self.fill_rect(bx + 1, by + 45, bw.saturating_sub(2), bh.saturating_sub(46), bg);
         let items = self.news_items.clone();
         for (i, item) in items.iter().take(6).enumerate() {
             let iy = by + 56 + i * 38;
-            self.fill_rect(bx + 14, iy, bw.saturating_sub(28), 32, if i % 2 == 0 { (236, 242, 250) } else { (244, 248, 254) });
+            self.fill_rect(bx + 14, iy, bw.saturating_sub(28), 32, if i % 2 == 0 { row_a } else { row_b });
             self.fill_rect(bx + 14, iy, 4, 32, (186, 32, 46));
-            self.draw_text_bold(bx + 26, iy + 8, item, 11, (24, 42, 68), bw.saturating_sub(46));
+            self.draw_text_bold(bx + 26, iy + 8, item, 11, txt_fg, bw.saturating_sub(46));
         }
     }
 
@@ -259,9 +264,14 @@ impl Desktop {
 
     // ---- #15 AGENDADOR DE TAREFAS (TASK SCHEDULER -> AUTOEXEC.BAT) ----
     pub(super) fn draw_scheduler_content(&mut self, bx: usize, by: usize, bw: usize, bh: usize) {
+        let (bg, card_bg, task_fg, ok_fg) = if self.dark_theme {
+            ((20, 26, 36), (30, 40, 56), (222, 234, 252), (96, 224, 144))
+        } else {
+            ((246, 250, 255), (232, 242, 252), (20, 52, 92), (32, 128, 72))
+        };
         self.fill_vgrad(bx + 1, by + 1, bw.saturating_sub(2), 44, (42, 86, 148), (22, 52, 98));
         self.draw_text_bold(bx + 16, by + 13, "Agendador de Tarefas (C:\\YASMIN\\AUTOEXEC.BAT)", 13, (255, 255, 255), bw - 32);
-        self.fill_rect(bx + 1, by + 45, bw.saturating_sub(2), bh.saturating_sub(46), (246, 250, 255));
+        self.fill_rect(bx + 1, by + 45, bw.saturating_sub(2), bh.saturating_sub(46), bg);
 
         let tasks = [
             ("1. Inicializacao de Rede DHCP", "No Boot  •  Ativa"),
@@ -271,9 +281,9 @@ impl Desktop {
         ];
         for (i, (t, s)) in tasks.iter().enumerate() {
             let ty = by + 56 + i * 36;
-            self.fill_rect(bx + 14, ty, bw.saturating_sub(28), 30, (232, 242, 252));
-            self.draw_text_bold(bx + 24, ty + 7, t, 11, (20, 52, 92), 260);
-            self.draw_text_aa(bx + bw.saturating_sub(168), ty + 7, s, 11, (32, 128, 72), 146);
+            self.fill_rect(bx + 14, ty, bw.saturating_sub(28), 30, card_bg);
+            self.draw_text_bold(bx + 24, ty + 7, t, 11, task_fg, 260);
+            self.draw_text_aa(bx + bw.saturating_sub(168), ty + 7, s, 11, ok_fg, 146);
         }
         self.fill_vgrad(bx + 14, by + 210, 236, 28, (46, 146, 86), (26, 102, 58));
         self.draw_text_bold(bx + 26, by + 217, "+ Adicionar Tarefa ao AUTOEXEC.BAT", 11, (255, 255, 255), 216);
