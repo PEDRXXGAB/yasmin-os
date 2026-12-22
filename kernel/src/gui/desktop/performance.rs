@@ -308,9 +308,9 @@ impl Desktop {
     }
     fn perf_table(&mut self, x: usize, y: usize, w: usize, h: usize, resource: bool) {
         let (tbl_bg, hdr_top, hdr_bot, hdr_act, hdr_fg, row_fg, frame_col, sel_top, sel_bot, sel_edge) = if self.dark_theme {
-            ((20, 26, 36), (34, 44, 58), (26, 34, 46), (42, 68, 98), (148, 202, 255), (222, 234, 248), (62, 78, 98), (46, 74, 112), (34, 56, 86), (92, 146, 204))
+            ((22, 24, 34), (34, 36, 52), (26, 28, 42), (72, 50, 126), (186, 156, 255), (232, 234, 248), (62, 64, 88), (82, 54, 144), (58, 38, 106), (164, 124, 255))
         } else {
-            (WHITE, WHITE, (231, 238, 246), (194, 226, 249), BLUE, INK, EDGE, (241, 251, 255), (202, 233, 252), (131, 185, 225))
+            (WHITE, WHITE, (238, 236, 248), (222, 210, 252), (96, 52, 198), INK, EDGE, (244, 238, 255), (222, 208, 252), (124, 78, 224))
         };
         self.fill_rect(x, y, w, h, tbl_bg);
         let cols = [0, w - 344, w - 288, w - 222, w - 160, w - 78, w];
@@ -419,9 +419,9 @@ impl Desktop {
     }
     fn app_table(&mut self, x: usize, y: usize, w: usize, h: usize, sh: &Shell) -> usize {
         let (tbl_bg, hdr_top, hdr_bot, hdr_fg, row_fg, frame_col, sel_top, sel_bot, sel_edge) = if self.dark_theme {
-            ((20, 26, 36), (34, 44, 58), (26, 34, 46), (148, 202, 255), (222, 234, 248), (62, 78, 98), (46, 74, 112), (34, 56, 86), (92, 146, 204))
+            ((22, 24, 34), (34, 36, 52), (26, 28, 42), (186, 156, 255), (232, 234, 248), (62, 64, 88), (82, 54, 144), (58, 38, 106), (164, 124, 255))
         } else {
-            (WHITE, WHITE, (231, 238, 246), BLUE, INK, EDGE, (241, 251, 255), (202, 233, 252), (131, 185, 225))
+            (WHITE, WHITE, (238, 236, 248), (96, 52, 198), INK, EDGE, (244, 238, 255), (222, 208, 252), (124, 78, 224))
         };
         let windows: Vec<_> = self
             .z_order
@@ -506,7 +506,7 @@ impl Desktop {
             );
             self.perf_frame(tx, y + top, 109, 32 - top, edge_col);
             if active {
-                self.fill_rect(tx + 1, y + top + 1, 107, 2, (71, 166, 226));
+                self.fill_rect(tx + 1, y + top + 1, 107, 2, if self.dark_theme { (168, 130, 255) } else { (112, 64, 216) });
                 self.fill_rect(tx + 1, y + 31, 107, 1, panel_bg);
             }
             self.perf_center(tx, y + 12, 108, title, tab_fg);

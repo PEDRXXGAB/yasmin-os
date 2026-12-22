@@ -443,13 +443,13 @@ pub unsafe extern "C" fn kmain() -> ! {
                 if ms.right_pressed {desktop.cancel_flip3d(&sh);}
                 else if ms.left_pressed {desktop.handle_flip3d_click(ms.x,ms.y,&sh);}
                 else if ms.scroll!=0 {desktop.handle_scroll(ms.scroll,&sh);}
-                desktop.move_cursor(ms.x,ms.y);
+                desktop.move_cursor(ms.x, ms.y, &sh);
             } else if desktop.volume_drag(&ms,&sh) {
-                desktop.move_cursor(ms.x,ms.y);
+                desktop.move_cursor(ms.x, ms.y, &sh);
             } else if desktop.gallery_mouse(&ms,&sh) {
-                desktop.move_cursor(ms.x,ms.y);
+                desktop.move_cursor(ms.x, ms.y, &sh);
             } else if desktop.snip_mouse(&ms,&sh) {
-                desktop.move_cursor(ms.x,ms.y);
+                desktop.move_cursor(ms.x, ms.y, &sh);
             } else {
             if ms.left_pressed || ms.right_pressed {desktop.finish_note();}
             if ms.scroll != 0 {
@@ -531,7 +531,7 @@ pub unsafe extern "C" fn kmain() -> ! {
             }
 
             if ms.moved {
-                desktop.move_cursor(ms.x, ms.y);
+                desktop.move_cursor(ms.x, ms.y, &sh);
             }
             }
         }

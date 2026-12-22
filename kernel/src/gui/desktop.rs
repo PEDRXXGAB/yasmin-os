@@ -1271,10 +1271,14 @@ impl Desktop {
         }
     }
 
-    pub fn move_cursor(&mut self, new_x: usize, new_y: usize) {
+    pub fn move_cursor(&mut self, new_x: usize, new_y: usize, sh: &Shell) {
         let (old_x, old_y) = (self.cursor_x, self.cursor_y);
         self.cursor_x = new_x.min(self.width.saturating_sub(1));
         self.cursor_y = new_y.min(self.height.saturating_sub(1));
+        if self.screen_mode == ScreenMode::Desktop && self.av_hover_changed(old_x, old_y) {
+            self.redraw_all(sh);
+            return;
+        }
         self.present_rect(old_x.saturating_sub(8), old_y.saturating_sub(8), CURSOR_W + 16, CURSOR_H + 16);
         self.draw_cursor_direct();
     }
@@ -1291,19 +1295,27 @@ impl Desktop {
     // ---- CONTEUDO INTERNO DAS JANELAS (WELCOME CENTER, EXPLORER COM PAINEL ESQUERDO, NOTEPAD, CONSOLE) ----
 
     pub(super) fn draw_notepad_content(&mut self, bx: usize, by: usize, bw: usize, bh: usize) {
-        self.fill_vgrad(bx + 1, by + 1, bw.saturating_sub(2), 24, (246, 250, 254), (222, 232, 242));
+        let dark = self.notepad.dark_mode || self.dark_theme;
+        let (bar_t, bar_b, bar_fg, sep_col) = if dark {
+            ((34, 36, 52), (26, 28, 42), (232, 234, 248), (62, 64, 88))
+        } else {
+            ((248, 248, 253), (228, 228, 242), (24, 26, 38), (196, 198, 218))
+        };
+        self.fill_vgrad(bx + 1, by + 1, bw.saturating_sub(2), 24, bar_t, bar_b);
         for (i, &(label, tx, tw)) in NOTEPAD_TABS.iter().enumerate() {
-            if self.notepad.open_menu == Some(i) {
-                gfx::draw_vista_selection_pill(self.back_buf, self.width, self.height, bx + tx, by + 2, tw, 21, true);
+            let hov = self.cursor_x >= bx + tx && self.cursor_x < bx + tx + tw && self.cursor_y >= by + 2 && self.cursor_y < by + 23;
+            let open = self.notepad.open_menu == Some(i);
+            if open || hov {
+                gfx::draw_yasmin_pill(self.back_buf, self.width, self.height, bx + tx, by + 2, tw, 21, open, hov, dark);
             }
-            self.draw_text_aa(bx + tx + 8, by + 5, label, 13, (22, 42, 64), tw);
+            self.draw_text_aa(bx + tx + 8, by + 5, label, 13, bar_fg, tw);
         }
-        self.fill_rect(bx + 1, by + 25, bw.saturating_sub(2), 1, (186, 204, 220));
+        self.fill_rect(bx + 1, by + 25, bw.saturating_sub(2), 1, sep_col);
 
         let status_h = if self.notepad.show_statusbar { 24 } else { 0 };
         let paper_y = by + 26;
         let paper_h = bh.saturating_sub(27 + status_h);
-        let (bg_col, fg_col) = if self.notepad.dark_mode { ((18, 26, 36), (232, 244, 252)) } else { ((255, 255, 255), (20, 32, 44)) };
+        let (bg_col, fg_col) = if dark { ((22, 24, 34), (238, 240, 250)) } else { ((255, 255, 255), (24, 26, 38)) };
         self.fill_rect(bx + 1, paper_y, bw.saturating_sub(2), paper_h, bg_col);
 
         let fsz = self.notepad.font_size;

@@ -58,24 +58,34 @@ impl Desktop {
 
         match kind {
             TrayPopup::Clock => {
+                let dark = self.dark_theme;
+                let (ink, accent, muted_fg, line) = if dark {
+                    ((238, 240, 250), (168, 130, 255), (164, 168, 192), (62, 64, 88))
+                } else {
+                    ((24, 26, 38), (104, 56, 212), (84, 86, 108), (204, 206, 222))
+                };
+                self.tray_glass(px, py, pw, ph);
                 let dt = rtc::read_datetime();
                 let mut ts = StackStr::<16>::new();
                 let _ = write!(ts, "{:02}:{:02}:{:02}", dt.hour, dt.minute, dt.second);
-                self.draw_text_shadow_bold(px + 34, py + 18, ts.as_str(), 30, (255, 255, 255), pw - 40);
+                let tw = self.font.measure_width_ex(ts.as_str(), 30, true);
+                self.draw_text_bold(px + (pw.saturating_sub(tw)) / 2, py + 18, ts.as_str(), 30, ink, pw - 24);
 
                 let mut ds = StackStr::<40>::new();
                 let _ = write!(ds, "{}, {:02} {} {}", rtc::weekday_pt(dt.year, dt.month, dt.day), dt.day, rtc::month_short(dt.month), dt.year);
-                self.draw_text_aa(px + 20, py + 62, ds.as_str(), 12, (206, 230, 248), pw - 28);
+                let dw = self.font.measure_width(ds.as_str(), 12);
+                self.draw_text_aa(px + (pw.saturating_sub(dw)) / 2, py + 60, ds.as_str(), 12, accent, pw - 24);
 
                 let up = idt::uptime_seconds();
                 let mut us = StackStr::<40>::new();
                 let _ = write!(us, "Ligado há: {} min {} s", up / 60, up % 60);
-                self.draw_text_aa(px + 20, py + 88, us.as_str(), 11, (168, 212, 242), pw - 28);
-                self.fill_rect_alpha(px + 14, py + 110, pw - 28, 1, (148, 184, 212), 110);
+                self.draw_text_aa(px + 20, py + 84, us.as_str(), 11, muted_fg, pw - 36);
+                self.fill_rect(px + 16, py + 106, pw - 32, 1, line);
                 let note = self.agenda_note.clone();
-                self.draw_text_bold(px + 16, py + 118, &note, 11, (255, 234, 156), pw - 32);
-                self.fill_rect(px + 16, py + 144, pw - 32, 26, (38, 104, 168));
-                self.draw_text_shadow_bold(px + 28, py + 150, "Alternar & Salvar Lembrete", 11, (255, 255, 255), pw - 44);
+                self.draw_text_bold(px + 18, py + 114, &note, 11, ink, pw - 36);
+                let btn_hov = self.cursor_x >= px + 16 && self.cursor_x < px + pw - 16 && self.cursor_y >= py + 140 && self.cursor_y < py + 168;
+                gfx::draw_yasmin_pill(self.back_buf, self.width, self.height, px + 16, py + 140, pw - 32, 28, true, btn_hov, dark);
+                self.draw_text_bold(px + 28, py + 147, "Alternar & Salvar Lembrete", 11, if dark { (248, 244, 255) } else { (68, 32, 152) }, pw - 48);
             }
             _ => unreachable!(),
         }

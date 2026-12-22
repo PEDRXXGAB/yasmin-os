@@ -13,7 +13,6 @@ use crate::{
 };
 use alloc::{format, string::String, vec::Vec};
 
-const TEXT: (u8, u8, u8) = (27, 45, 64);
 const BLUE: (u8, u8, u8) = (8, 78, 146);
 const MUTED: (u8, u8, u8) = (78, 96, 113);
 const EDGE: (u8, u8, u8) = (179, 197, 214);
@@ -205,10 +204,10 @@ impl Desktop {
         subtitle: &str,
     ) {
         self.tray_glass(x, y, w, h);
-        self.fill_vgrad(x + 7, y + 7, w - 14, 26, (120, 173, 210), (49, 111, 158));
-        self.fill_vgrad(x + 7, y + 33, w - 14, 26, (26, 79, 121), (53, 121, 160));
-        self.fill_rect_alpha(x + 7, y + 7, w - 14, 1, WHITE, 180);
-        self.fill_rect(x + 7, y + 59, w - 14, 1, (34, 79, 114));
+        self.fill_vgrad(x + 7, y + 7, w - 14, 26, (118, 86, 198), (74, 44, 148));
+        self.fill_vgrad(x + 7, y + 33, w - 14, 26, (54, 32, 112), (82, 48, 156));
+        self.fill_rect_alpha(x + 7, y + 7, w - 14, 1, (226, 212, 255), 185);
+        self.fill_rect(x + 7, y + 59, w - 14, 1, (54, 32, 108));
         gfx::draw_vista_round_orb(
             self.back_buf,
             self.width,
@@ -233,30 +232,17 @@ impl Desktop {
     }
 
     fn messages_button(&mut self, x: usize, y: usize, w: usize, label: &str, enabled: bool) {
-        let (frame, t1, b1, t2, b2, fg) = if self.dark_theme {
-            (
-                if enabled { (88, 128, 168) } else { (60, 72, 88) },
-                (48, 60, 78),
-                (38, 48, 64),
-                (32, 42, 56),
-                (42, 54, 70),
-                if enabled { (222, 238, 255) } else { (124, 140, 160) },
-            )
+        let hovered = enabled && self.cursor_x >= x && self.cursor_x < x + w && self.cursor_y >= y && self.cursor_y < y + 24;
+        gfx::draw_yasmin_pill(self.back_buf, self.width, self.height, x, y, w, 24, false, hovered, self.dark_theme);
+        let fg = if !enabled {
+            if self.dark_theme { (124, 126, 152) } else { (132, 134, 156) }
+        } else if self.dark_theme {
+            (226, 216, 255)
         } else {
-            (
-                if enabled { (106, 143, 173) } else { EDGE },
-                WHITE,
-                (237, 246, 252),
-                (217, 232, 243),
-                (244, 250, 255),
-                if enabled { BLUE } else { MUTED },
-            )
+            (88, 46, 182)
         };
-        self.fill_rect(x, y, w, 24, frame);
-        self.fill_vgrad(x + 1, y + 1, w - 2, 10, t1, b1);
-        self.fill_vgrad(x + 1, y + 11, w - 2, 12, t2, b2);
         let len = self.font.measure_width(label, 11).min(w - 8);
-        self.draw_text_aa(x + (w - len) / 2, y + 5, label, 11, fg, len + 1);
+        self.draw_text_bold(x + (w - len) / 2, y + 5, label, 11, fg, len + 1);
     }
 
     fn messages_footer(&mut self, x: usize, y: usize, w: usize, h: usize, rows: usize) {
@@ -288,9 +274,9 @@ impl Desktop {
             Failed => "Falha ao consultar o adaptador",
         };
         let (hdr_t, hdr_b, txt_fg, mut_fg, sel_bg, row_a, row_b) = if self.dark_theme {
-            ((34, 46, 62), (26, 34, 46), (228, 238, 252), (148, 172, 198), (44, 72, 108), (28, 36, 48), (22, 28, 38))
+            ((40, 36, 62), (28, 26, 44), (238, 240, 250), (164, 168, 192), (72, 50, 126), (30, 32, 46), (24, 26, 36))
         } else {
-            ((249, 253, 255), (229, 241, 251), TEXT, MUTED, (217, 239, 255), (247, 251, 254), WHITE)
+            ((246, 242, 255), (232, 224, 252), (24, 26, 38), (84, 86, 108), (228, 216, 255), (248, 246, 252), WHITE)
         };
         self.fill_vgrad(x + 7, y + 60, w - 14, 37, hdr_t, hdr_b);
         self.draw_text_bold(x + 16, y + 70, title, 12, txt_fg, w - 32);
@@ -449,9 +435,9 @@ impl Desktop {
             "Histórico de avisos do sistema",
         );
         let (hdr_t, hdr_b, txt_fg, mut_fg, sep_col, row_a, row_b) = if self.dark_theme {
-            ((34, 46, 62), (24, 32, 44), (228, 238, 252), (148, 172, 198), (58, 74, 94), (28, 36, 48), (22, 28, 38))
+            ((40, 36, 62), (28, 26, 44), (238, 240, 250), (164, 168, 192), (62, 64, 88), (30, 32, 46), (24, 26, 36))
         } else {
-            ((252, 255, 255), (229, 242, 252), TEXT, MUTED, EDGE, (248, 252, 255), WHITE)
+            ((248, 244, 255), (232, 224, 252), (24, 26, 38), (84, 86, 108), (204, 206, 222), (248, 246, 252), WHITE)
         };
         self.fill_vgrad(x + 7, y + 60, w - 14, 51, hdr_t, hdr_b);
         let quiet = self.dnd_mode;

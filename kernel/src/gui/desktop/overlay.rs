@@ -189,7 +189,7 @@ impl Desktop {
                 self.fill_rect_alpha(x + 34, row, w.saturating_sub(42), 1, (140, 168, 194), 45);
             }
             if cm.hover==Some(i){
-                gfx::draw_vista_selection_pill(self.back_buf,self.width,self.height,x+6,row,w-12,25,true);
+                gfx::draw_yasmin_pill(self.back_buf,self.width,self.height,x+6,row,w-12,25,true,true,self.dark_theme);
             }
             let icon=match item.action{
                 ContextAction::OpenExplorer|ContextAction::NewFolderDesktop|ContextAction::ExplorerNewFolder=>&self.theme.folder,
@@ -732,8 +732,8 @@ impl Desktop {
             let tw = tile_w - 8;
             let is_sel = i == at.selected;
             if is_sel {
-                gfx::draw_vista_selection_pill(self.back_buf, self.width, self.height, tx, ty, tw, tile_h, true);
-                self.fill_rect_alpha(tx + 1, ty + 1, tw.saturating_sub(2), 1, (226, 246, 255), 210);
+                gfx::draw_yasmin_pill(self.back_buf, self.width, self.height, tx, ty, tw, tile_h, true, true, self.dark_theme);
+                self.fill_rect_alpha(tx + 1, ty + 1, tw.saturating_sub(2), 1, (226, 212, 255), 220);
             } else {
                 self.fill_rect_alpha(tx, ty, tw, tile_h, (255, 255, 255), 115);
             }

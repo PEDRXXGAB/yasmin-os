@@ -593,14 +593,17 @@ impl Desktop {
         self.draw_text_aa(x, y, text, 13, tone, w);
     }
     fn setup_button(&mut self, r: WindowRect, text: &str, primary: bool) {
-        self.fill_rect(r.x, r.y, r.w, r.h, if primary { ACCENT } else { LINE });
-        self.fill_rect(
-            r.x + 1,
-            r.y + 1,
-            r.w - 2,
-            r.h - 2,
-            if primary { ACCENT } else { WHITE },
-        );
+        let hovered = r.contains(self.cursor_x, self.cursor_y);
+        let fill = if primary {
+            if hovered { (118, 72, 186) } else { ACCENT }
+        } else if hovered {
+            (238, 232, 252)
+        } else {
+            WHITE
+        };
+        let border = if primary || hovered { ACCENT } else { LINE };
+        self.fill_rect(r.x, r.y, r.w, r.h, border);
+        self.fill_rect(r.x + 1, r.y + 1, r.w - 2, r.h - 2, fill);
         let tw = self.font.measure_width_ex(text, 13, true);
         self.draw_text_bold(
             r.x + r.w.saturating_sub(tw) / 2,

@@ -246,7 +246,7 @@ impl Desktop {
     }
     fn start_highlight(&mut self, r: WindowRect, light: bool) {
         if light {
-            gfx::draw_vista_selection_pill(
+            gfx::draw_yasmin_pill(
                 self.back_buf,
                 self.width,
                 self.height,
@@ -255,12 +255,15 @@ impl Desktop {
                 r.w,
                 r.h,
                 true,
+                true,
+                self.dark_theme,
             );
         } else {
-            self.fill_rect_alpha(r.x, r.y, r.w, r.h, (0, 7, 13), 148);
-            self.fill_rect_alpha(r.x + 1, r.y + 1, r.w - 2, r.h - 2, (243, 251, 255), 94);
-            self.fill_rect_alpha(r.x + 2, r.y + 2, r.w - 4, r.h - 4, (8, 17, 26), 146);
-            self.fill_rect_alpha(r.x + 2, r.y + 2, r.w - 4, r.h / 2 - 2, (248, 255, 255), 44);
+            self.fill_rect_alpha(r.x, r.y, r.w, r.h, (24, 18, 42), 165);
+            self.fill_rect_alpha(r.x + 1, r.y + 1, r.w - 2, r.h - 2, (194, 168, 255), 115);
+            self.fill_rect_alpha(r.x + 2, r.y + 2, r.w - 4, r.h - 4, (56, 38, 102), 162);
+            self.fill_rect_alpha(r.x + 2, r.y + 2, r.w - 4, r.h / 2 - 2, (238, 228, 255), 42);
+            self.fill_rect_alpha(r.x + 2, r.y + 4, 2, r.h.saturating_sub(8), (194, 160, 255), 235);
         }
     }
     fn start_icon(&mut self, i: usize, x: usize, y: usize, s: usize) {
@@ -572,8 +575,8 @@ impl Desktop {
             let c = match (i, hot) {
                 (0, true) => (194, 64, 17),
                 (0, false) => (74, 55, 26),
-                (_, true) => (26, 105, 163),
-                _ => (18, 25, 30),
+                (_, true) => (116, 68, 212),
+                _ => (24, 22, 36),
             };
             self.fill_rect_alpha(b.x + 2, b.y + 2, b.w - 4, b.h - 4, c, 214);
             for dy in 0..10 {

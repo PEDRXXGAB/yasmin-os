@@ -1,4 +1,4 @@
-use super::{Desktop, KeyEvent, TrayPopup};
+use super::{Desktop, KeyEvent, TrayPopup, WindowRect};
 use crate::{
     drivers::{
         audio,
@@ -10,10 +10,71 @@ use crate::{
 };
 use alloc::format;
 const WHITE: (u8, u8, u8) = (255, 255, 255);
-const INK: (u8, u8, u8) = (20, 35, 49);
-const BLUE: (u8, u8, u8) = (0, 80, 159);
-const LINE: (u8, u8, u8) = (188, 202, 215);
 const PLANS: [&str; 3] = ["Economia de energia", "Equilibrado", "Alto desempenho"];
+const MUTE_BUTTON: WindowRect = WindowRect { x: 24, y: 214, w: 48, h: 30 };
+const SLIDER_HIT: WindowRect = WindowRect { x: 22, y: 67, w: 53, h: 148 };
+const SLIDER_TOP_Y: usize = 76;
+const SLIDER_SPAN: usize = 130;
+
+#[derive(PartialEq, Eq)]
+enum AvTarget {
+    PowerPlan(usize),
+    Mute,
+    Slider,
+    Footer,
+    TestSound,
+    MicMute,
+}
+
+fn power_plan_rect(width: usize, index: usize) -> WindowRect {
+    WindowRect { x: 16, y: 118 + index * 34, w: width.saturating_sub(32), h: 31 }
+}
+
+fn footer_rect(width: usize, height: usize) -> WindowRect {
+    WindowRect { x: 7, y: height.saturating_sub(43), w: width.saturating_sub(14), h: 36 }
+}
+
+fn test_sound_rect(width: usize) -> WindowRect {
+    WindowRect { x: 109, y: 100, w: width.saturating_sub(130), h: 30 }
+}
+
+fn mic_mute_rect(width: usize) -> WindowRect {
+    WindowRect { x: 109, y: 191, w: width.saturating_sub(130), h: 31 }
+}
+
+fn av_target_at(kind: TrayPopup, width: usize, height: usize, expanded: bool, x: usize, y: usize) -> Option<AvTarget> {
+    if footer_rect(width, height).contains(x, y) {
+        return Some(AvTarget::Footer);
+    }
+    match kind {
+        TrayPopup::Battery => (0..PLANS.len())
+            .find(|&i| power_plan_rect(width, i).contains(x, y))
+            .map(AvTarget::PowerPlan),
+        TrayPopup::Audio => {
+            if MUTE_BUTTON.contains(x, y) {
+                Some(AvTarget::Mute)
+            } else if SLIDER_HIT.contains(x, y) {
+                Some(AvTarget::Slider)
+            } else if expanded && test_sound_rect(width).contains(x, y) {
+                Some(AvTarget::TestSound)
+            } else if expanded && mic_mute_rect(width).contains(x, y) {
+                Some(AvTarget::MicMute)
+            } else {
+                None
+            }
+        }
+        _ => None,
+    }
+}
+
+fn av_palette(dark: bool) -> ((u8, u8, u8), (u8, u8, u8), (u8, u8, u8), (u8, u8, u8), (u8, u8, u8)) {
+    if dark {
+        // (surface, ink, accent_purple, muted_text, divider)
+        ((24, 26, 36), (238, 240, 250), (168, 130, 255), (164, 168, 192), (62, 64, 88))
+    } else {
+        ((248, 249, 252), (24, 26, 38), (104, 56, 212), (84, 86, 108), (204, 206, 222))
+    }
+}
 
 #[derive(Default)]
 pub(super) struct Controls {
@@ -21,10 +82,32 @@ pub(super) struct Controls {
     dragging: bool,
 }
 impl Desktop {
+    pub(super) fn av_hover_changed(&self, old_x: usize, old_y: usize) -> bool {
+        let Some(kind @ (TrayPopup::Audio | TrayPopup::Battery)) = self.tray_popup else {
+            return false;
+        };
+        let (x, y, w, h) = self.tray_popup_rect(kind);
+        let expanded = self.controls.expanded;
+        let target = |mx: usize, my: usize| {
+            av_target_at(kind, w, h, expanded, mx.checked_sub(x)?, my.checked_sub(y)?)
+        };
+        target(old_x, old_y) != target(self.cursor_x, self.cursor_y)
+    }
+
+    fn av_local_hover(&self, x: usize, y: usize, rect: WindowRect) -> bool {
+        match (self.cursor_x.checked_sub(x), self.cursor_y.checked_sub(y)) {
+            (Some(mx), Some(my)) => rect.contains(mx, my),
+            _ => false,
+        }
+    }
+
     pub(super) fn tray_glass(&mut self, x: usize, y: usize, w: usize, h: usize) {
-        let white = WHITE;
+        let dark = self.dark_theme;
+        let (surface, _, _, _, _) = av_palette(dark);
         self.blur_rect(x, y, w, h, self.aero.blur);
         let tint = self.glass_tint_colors().0;
+        let rim = if dark { (112, 92, 168) } else { (42, 46, 72) };
+        let sheen = if dark { (194, 178, 232) } else { WHITE };
         for j in 0..h {
             for i in 0..w {
                 let d = i.min(j).min(w - 1 - i).min(h - 1 - j);
@@ -33,27 +116,39 @@ impl Desktop {
                 }
                 let cov = gfx::rrect_coverage(i as i32, j as i32, w as i32, h as i32, 7, 7);
                 let (c, a) = match d {
-                    0 | 6 => ((34, 54, 75), 204u32),
-                    1 | 5 => (white, 189),
+                    0 | 6 => (rim, 212u32),
+                    1 | 5 => (sheen, if dark { 112 } else { 196 }),
                     _ => (
-                        gfx::lerp_rgb(tint, white, if j < 100 { 110 } else { 42 }),
-                        self.glass_alpha(133) as u32,
+                        gfx::lerp_rgb(tint, sheen, if j < 100 { 96 } else { 38 }),
+                        self.glass_alpha(if dark { 155 } else { 138 }) as u32,
                     ),
                 };
                 self.blend_px(x + i, y + j, c.0, c.1, c.2, (cov as u32 * a / 255) as u8);
             }
         }
-        self.fill_rect(x + 7, y + 7, w - 14, h - 14, white);
+        self.fill_rect(x + 7, y + 7, w - 14, h - 14, surface);
     }
 
     fn tray_footer(&mut self, x: usize, y: usize, w: usize, h: usize, text: &str) {
-        let f = y + h - 43;
-        self.fill_rect(x + 7, f, w - 14, 1, LINE);
-        self.fill_vgrad(x + 7, f + 1, w - 14, 35, (250, 252, 255), (226, 239, 251));
+        let dark = self.dark_theme;
+        let (_, _, accent, _, line) = av_palette(dark);
+        let fr = footer_rect(w, h);
+        let hovered = self.av_local_hover(x, y, fr);
+        self.fill_rect(x + fr.x, y + fr.y, fr.w, 1, line);
+        let (top, bot) = if dark {
+            if hovered { ((58, 44, 98), (42, 32, 74)) } else { ((32, 34, 48), (24, 26, 38)) }
+        } else if hovered {
+            ((238, 232, 255), (218, 206, 248))
+        } else {
+            ((248, 248, 253), (232, 232, 244))
+        };
+        self.fill_vgrad(x + fr.x, y + fr.y + 1, fr.w, fr.h.saturating_sub(1), top, bot);
         let tw = self.font.measure_width(text, 13);
-        self.draw_text_aa(x + (w - tw) / 2, f + 10, text, 13, BLUE, tw + 1);
+        self.draw_text_bold(x + (w.saturating_sub(tw)) / 2, y + fr.y + 10, text, 13, accent, tw + 2);
     }
     pub(super) fn draw_power(&mut self, x: usize, y: usize, w: usize, h: usize) {
+        let dark = self.dark_theme;
+        let (_, ink, accent, muted_fg, line) = av_palette(dark);
         self.tray_glass(x, y, w, h);
         let radio = &self.network.radio;
         let (charge, caption, detail) = match radio.battery {
@@ -78,52 +173,58 @@ impl Desktop {
                 },
             ),
         };
-        self.draw_text_bold(x + 81, y + 23, &caption, 16, INK, 206);
-        self.draw_text_aa(x + 81, y + 46, detail, 13, (65, 81, 95), 210);
+        self.draw_text_bold(x + 81, y + 21, &caption, 16, ink, w.saturating_sub(96));
+        self.draw_text_aa(x + 81, y + 45, detail, 12, muted_fg, w.saturating_sub(96));
+        let plan_badge = format!("Plano: {}", PLANS[self.power_mode as usize]);
+        self.draw_text_aa(x + 81, y + 61, &plan_badge, 10, accent, w.saturating_sub(96));
+
         // Battery shell, terminals and the measured charge.
         let (a, b) = (x + 32, y + 21);
         self.fill_vgrad(a + 9, b - 4, 13, 5, (197, 209, 215), (68, 76, 85));
-        self.fill_rect(a, b, 31, 45, (53, 66, 73));
-        self.fill_vgrad(a + 1, b + 1, 29, 43, (213, 223, 229), (123, 136, 142));
-        self.fill_rect(a + 3, b + 3, 25, 39, (32, 49, 52));
+        self.fill_rect(a, b, 31, 45, (53, 60, 74));
+        self.fill_vgrad(a + 1, b + 1, 29, 43, (213, 221, 232), (123, 132, 148));
+        self.fill_rect(a + 3, b + 3, 25, 39, (28, 32, 46));
         if let Some(p) = charge {
             let n = (p as usize * 37 + 50) / 100;
             let (top, bot) = if p <= 15 {
                 ((253, 144, 61), (202, 42, 21))
             } else {
-                ((168, 244, 67), (34, 140, 22))
+                ((168, 132, 255), (104, 56, 212))
             };
             if n > 0 {
                 self.fill_vgrad(a + 4, b + 41 - n, 23, n, top, bot);
             }
         } else {
-            self.draw_text_bold(a + 11, b + 11, "?", 18, WHITE, 14);
+            self.draw_text_bold(a + 10, b + 11, "?", 18, WHITE, 14);
         }
-        self.fill_rect_alpha(a + 5, b + 2, 6, 41, WHITE, 80);
-        self.fill_rect_alpha(a + 12, b + 2, 2, 41, WHITE, 45);
-        self.fill_rect(x + 7, y + 80, w - 14, 1, LINE);
-        self.draw_text_aa(
+        self.fill_rect_alpha(a + 5, b + 2, 6, 41, WHITE, 72);
+        self.fill_rect_alpha(a + 12, b + 2, 2, 41, WHITE, 40);
+        self.fill_rect(x + 7, y + 82, w - 14, 1, line);
+        self.draw_text_bold(
             x + 21,
-            y + 92,
+            y + 93,
             "Selecione um plano de energia",
-            13,
-            BLUE,
+            12,
+            accent,
             w - 40,
         );
         for (i, label) in PLANS.iter().enumerate() {
             let selected = self.power_mode == i as u8;
-            let cy = y + 118 + i * 34;
-            let hovered = !selected && self.cursor_x >= x + 16 && self.cursor_x < x + w - 16 && self.cursor_y >= cy && self.cursor_y < cy + 31;
+            let row = power_plan_rect(w, i);
+            let cy = y + row.y;
+            let hovered = self.av_local_hover(x, y, row);
             if selected || hovered {
-                gfx::draw_vista_selection_pill(
+                gfx::draw_yasmin_pill(
                     self.back_buf,
                     self.width,
                     self.height,
-                    x + 16,
+                    x + row.x,
                     cy,
-                    w - 32,
-                    31,
+                    row.w,
+                    row.h,
                     selected,
+                    hovered,
+                    dark,
                 );
             }
             for j in -7i32..=7 {
@@ -131,9 +232,11 @@ impl Desktop {
                     let d = j * j + k * k;
                     if d <= 42 {
                         let color = if d <= 10 && selected {
-                            (24, 131, 216)
+                            accent
                         } else if d >= 30 {
-                            (98, 117, 135)
+                            if selected { accent } else { muted_fg }
+                        } else if dark {
+                            (34, 36, 50)
                         } else {
                             WHITE
                         };
@@ -147,11 +250,15 @@ impl Desktop {
                     }
                 }
             }
-            self.draw_text_core(x + 60, cy + 8, label, 13, selected, INK, 255, w - 82);
+            let text_max = row.w.saturating_sub(if selected { 86 } else { 48 });
+            self.draw_text_core(x + 56, cy + 8, label, 12, selected, ink, 255, text_max);
+            if selected {
+                self.draw_text_bold(x + row.x + row.w.saturating_sub(42), cy + 9, "ATIVO", 10, accent, 38);
+            }
         }
         if self.controls.expanded {
-            self.fill_rect(x + 18, y + 229, w - 36, 1, LINE);
-            self.draw_text_aa(x + 23, y + 242, "Animações do Yasmin OS", 13, BLUE, w - 40);
+            self.fill_rect(x + 18, y + 229, w - 36, 1, line);
+            self.draw_text_bold(x + 23, y + 242, "Taxa de atualização do desktop", 12, accent, w - 40);
             self.draw_text_aa(
                 x + 23,
                 y + 266,
@@ -161,7 +268,7 @@ impl Desktop {
                     "Alto desempenho  •  até 100 quadros/s",
                 ][self.power_mode as usize],
                 12,
-                INK,
+                ink,
                 w - 38,
             );
         }
@@ -178,7 +285,13 @@ impl Desktop {
         );
     }
     pub(super) fn speaker(&mut self, x: usize, y: usize, scale: usize, light: bool) {
-        let color = if light { WHITE } else { (43, 88, 136) };
+        let color = if light {
+            WHITE
+        } else if self.dark_theme {
+            (204, 184, 255)
+        } else {
+            (62, 42, 124)
+        };
         let s = scale;
         self.fill_vgrad(
             x,
@@ -186,7 +299,7 @@ impl Desktop {
             4 * s,
             6 * s,
             color,
-            if light { (168, 198, 225) } else { (20, 46, 78) },
+            if light { (194, 178, 240) } else if self.dark_theme { (128, 92, 224) } else { (34, 24, 72) },
         );
         for j in 0..5 {
             self.fill_rect(x + (3 + j) * s, y + (5 - j) * s, s, (6 + j * 2) * s, color);
@@ -211,108 +324,130 @@ impl Desktop {
         }
     }
     pub(super) fn draw_volume(&mut self, x: usize, y: usize, w: usize, h: usize) {
+        let dark = self.dark_theme;
+        let (_, ink, accent, muted_fg, line) = av_palette(dark);
         self.tray_glass(x, y, w, h);
         let cx = x + 48;
         let v = audio::volume() as usize;
         let muted = audio::is_muted();
         self.speaker(cx - 15, y + 14, 2, false);
         let label = if muted { format!("Mudo") } else { format!("{}%", v) };
-        let lbl_col = if muted { (194, 38, 32) } else { INK };
-        let tw = self.font.measure_width(&label, 13);
-        self.draw_text_aa(cx - tw / 2, y + 49, &label, 13, lbl_col, 50);
-        self.fill_rect(cx - 4, y + 73, 8, 136, (127, 145, 159));
-        self.fill_rect(cx - 3, y + 74, 6, 134, (233, 239, 244));
+        let lbl_col = if muted { (216, 62, 56) } else { ink };
+        let tw = self.font.measure_width_ex(&label, 14, true);
+        self.draw_text_bold(cx - tw / 2, y + 48, &label, 14, lbl_col, 62);
+
+        let track_edge = if dark { (86, 88, 116) } else { (148, 150, 174) };
+        let track_bg = if dark { (40, 42, 60) } else { (228, 228, 240) };
+        let slider_hov = self.av_local_hover(x, y, SLIDER_HIT);
+        self.fill_rect(cx - 4, y + 73, 8, 136, track_edge);
+        self.fill_rect(cx - 3, y + 74, 6, 134, track_bg);
         for j in 0..=10 {
             let tick = if j % 5 == 0 { 9 } else { 5 };
-            self.fill_rect(cx - 10 - tick, y + 76 + j * 13, tick, 1, (120, 135, 146));
+            self.fill_rect(cx - 10 - tick, y + SLIDER_TOP_Y + j * 13, tick, 1, muted_fg);
         }
-        let level = (v * 130 + 50) / 100;
-        let thumb = y + 206 - level;
+        let level = (v * SLIDER_SPAN + 50) / 100;
+        let thumb = y + SLIDER_TOP_Y + SLIDER_SPAN - level;
         if level > 0 && !muted {
-            self.fill_vgrad(cx - 2, thumb, 4, level, (157, 232, 78), (53, 156, 31));
+            self.fill_vgrad(cx - 2, thumb, 4, level, (168, 132, 255), (104, 56, 212));
         }
-        self.fill_rect(cx - 12, thumb - 6, 24, 13, (46, 93, 132));
-        self.fill_vgrad(cx - 11, thumb - 5, 22, 11, (251, 254, 255), (97, 179, 239));
-        self.fill_rect(cx - 10, thumb, 20, 1, (64, 150, 208));
+        let thumb_border = if slider_hov || self.controls.dragging { accent } else { (86, 62, 158) };
+        let thumb_top = if slider_hov || self.controls.dragging { (236, 226, 255) } else { (252, 250, 255) };
+        let thumb_bot = if slider_hov || self.controls.dragging { (172, 142, 248) } else { (168, 144, 226) };
+        self.fill_rect(cx - 13, thumb - 6, 26, 13, thumb_border);
+        self.fill_vgrad(cx - 12, thumb - 5, 24, 11, thumb_top, thumb_bot);
+        self.fill_rect(cx - 10, thumb, 20, 1, accent);
         for j in 0..3 {
-            self.fill_rect(cx - 3 + j * 3, thumb - 2, 1, 5, (56, 105, 143));
+            self.fill_rect(cx - 3 + j * 3, thumb - 2, 1, 5, (72, 52, 138));
         }
-        let mute_hov = self.cursor_x >= cx - 17 && self.cursor_x < cx + 17 && self.cursor_y >= y + 216 && self.cursor_y < y + 244;
-        if muted || mute_hov {
-            gfx::draw_vista_selection_pill(
-                self.back_buf,
-                self.width,
-                self.height,
-                cx - 17,
-                y + 216,
-                34,
-                28,
-                muted,
-            );
-        }
-        self.speaker(cx - 7, y + 222, 1, false);
+        let mute = WindowRect {
+            x: x + MUTE_BUTTON.x,
+            y: y + MUTE_BUTTON.y,
+            ..MUTE_BUTTON
+        };
+        let mute_hov = self.av_local_hover(x, y, MUTE_BUTTON);
+        gfx::draw_yasmin_pill(
+            self.back_buf,
+            self.width,
+            self.height,
+            mute.x,
+            mute.y,
+            mute.w,
+            mute.h,
+            muted,
+            mute_hov,
+            dark,
+        );
+        self.speaker(cx - 8, mute.y + 7, 1, false);
         if self.controls.expanded {
-            self.fill_rect(x + 92, y + 18, 1, 217, LINE);
-            self.draw_text_aa(x + 110, y + 22, "Alto-falantes", 15, BLUE, 170);
-            self.draw_text_aa(x + 110, y + 47, audio::device_name(), 12, INK, w - 123);
-            self.draw_text_aa(
+            self.fill_rect(x + 92, y + 18, 1, 217, line);
+            self.draw_text_bold(x + 110, y + 22, "Alto-falantes", 14, accent, 170);
+            self.draw_text_aa(x + 110, y + 46, audio::device_name(), 12, ink, w - 123);
+            self.draw_text_bold(
                 x + 110,
-                y + 75,
+                y + 74,
                 if muted {
-                    "Som desativado"
+                    "Som desativado [Mudo]"
                 } else {
                     "Som ativado"
                 },
-                13,
-                INK,
-                166,
+                12,
+                if muted { (216, 62, 56) } else { ink },
+                w - 123,
             );
-            gfx::draw_vista_selection_pill(
+            let ts_r = test_sound_rect(w);
+            let ts_hov = self.av_local_hover(x, y, ts_r);
+            gfx::draw_yasmin_pill(
                 self.back_buf,
                 self.width,
                 self.height,
-                x + 109,
-                y + 100,
-                w - 130,
-                30,
+                x + ts_r.x,
+                y + ts_r.y,
+                ts_r.w,
+                ts_r.h,
                 false,
+                ts_hov && !muted,
+                dark,
             );
             self.draw_text_aa(
-                x + 127,
-                y + 108,
+                x + ts_r.x + 14,
+                y + ts_r.y + 8,
                 if muted {
                     "Ative o som para testar"
                 } else {
                     "Testar som"
                 },
                 12,
-                if muted { (88, 103, 120) } else { BLUE },
-                147,
+                if muted { muted_fg } else { accent },
+                ts_r.w.saturating_sub(20),
             );
-            self.fill_rect(x + 108, y + 148, w - 128, 1, LINE);
-            self.draw_text_aa(x + 110, y + 164, "Microfone", 14, BLUE, 164);
+            self.fill_rect(x + 108, y + 148, w - 128, 1, line);
+            self.draw_text_bold(x + 110, y + 164, "Microfone", 14, accent, 164);
             let off = audio::is_mic_muted();
-            gfx::draw_vista_selection_pill(
+            let mm_r = mic_mute_rect(w);
+            let mm_hov = self.av_local_hover(x, y, mm_r);
+            gfx::draw_yasmin_pill(
                 self.back_buf,
                 self.width,
                 self.height,
-                x + 109,
-                y + 191,
-                w - 130,
-                31,
+                x + mm_r.x,
+                y + mm_r.y,
+                mm_r.w,
+                mm_r.h,
                 off,
+                mm_hov,
+                dark,
             );
             self.draw_text_aa(
-                x + 122,
-                y + 199,
+                x + mm_r.x + 12,
+                y + mm_r.y + 8,
                 if off {
                     "Ativar microfone"
                 } else {
                     "Silenciar microfone"
                 },
-                13,
-                INK,
-                156,
+                12,
+                ink,
+                mm_r.w.saturating_sub(18),
             );
         }
         self.tray_footer(
@@ -329,7 +464,7 @@ impl Desktop {
     }
     fn set_slider(&mut self, my: usize, sh: &Shell) {
         let (_, y, _, _) = self.tray_popup_rect(TrayPopup::Audio);
-        let pct = ((y + 206).saturating_sub(my).min(130) * 100 + 65) / 130;
+        let pct = ((y + SLIDER_TOP_Y + SLIDER_SPAN).saturating_sub(my).min(SLIDER_SPAN) * 100 + SLIDER_SPAN / 2) / SLIDER_SPAN;
         if pct != audio::volume() as usize || (pct > 0 && audio::is_muted()) {
             audio::set_volume(pct as u8);
             self.redraw_all(sh);
@@ -386,25 +521,26 @@ impl Desktop {
     }
     pub(super) fn av_click(&mut self, kind: TrayPopup, x: usize, y: usize, my: usize, sh: &Shell) {
         let (_, _, w, h) = self.tray_popup_rect(kind);
-        if (h - 43..h - 7).contains(&y) {
-            self.controls.expanded = !self.controls.expanded;
-        } else if kind == TrayPopup::Battery {
-            if (118..220).contains(&y) && (16..w - 16).contains(&x) {
-                self.power_mode = ((y - 118) / 34) as u8;
+        let Some(target) = av_target_at(kind, w, h, self.controls.expanded, x, y) else {
+            return;
+        };
+        match target {
+            AvTarget::Footer => self.controls.expanded = !self.controls.expanded,
+            AvTarget::PowerPlan(i) => {
+                self.power_mode = i as u8;
                 self.save_theme_to_disk();
             }
-        } else if (22..75).contains(&x) && (67..215).contains(&y) {
-            self.controls.dragging = true;
-            self.set_slider(my, sh);
-            return;
-        } else if (28..68).contains(&x) && (216..245).contains(&y) {
-            audio::toggle_mute();
-        } else if self.controls.expanded && (109..w - 21).contains(&x) {
-            if (191..222).contains(&y) {
-                audio::toggle_mic_mute();
+            AvTarget::Mute => audio::toggle_mute(),
+            AvTarget::Slider => {
+                self.controls.dragging = true;
+                self.set_slider(my, sh);
+                return;
             }
-            if (100..130).contains(&y) && !audio::is_muted() {
-                self.system_sound(audio::SystemSound::Start);
+            AvTarget::MicMute => audio::toggle_mic_mute(),
+            AvTarget::TestSound => {
+                if !audio::is_muted() {
+                    self.system_sound(audio::SystemSound::Start);
+                }
             }
         }
         self.redraw_all(sh);

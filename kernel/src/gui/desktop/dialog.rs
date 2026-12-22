@@ -127,21 +127,9 @@ impl Desktop {
         let ok_x = bx + bw - ok_w - 14;
         let ok_y = by + bh - foot_h + 9;
         let ok_hov = self.cursor_x >= ok_x && self.cursor_x < ok_x + ok_w && self.cursor_y >= ok_y && self.cursor_y < ok_y + ok_h;
-        let (ok_border, ok_t1, ok_t2, ok_b1, ok_b2, ok_fg) = if self.dark_theme {
-            if ok_hov {
-                ((98, 168, 232), (62, 108, 156), (44, 82, 124), (36, 68, 104), (48, 88, 134), (244, 250, 255))
-            } else {
-                ((74, 114, 156), (46, 64, 88), (36, 50, 70), (30, 42, 60), (40, 56, 78), (224, 238, 252))
-            }
-        } else if ok_hov {
-            ((60, 148, 218), (232, 246, 255), (206, 232, 252), (186, 218, 248), (172, 210, 244), (16, 46, 78))
-        } else {
-            ((60, 127, 177), (244, 249, 254), (226, 238, 248), (214, 230, 244), (196, 220, 240), (18, 42, 66))
-        };
-        self.fill_rect(ok_x, ok_y, ok_w, ok_h, ok_border);
-        self.fill_vgrad(ok_x + 1, ok_y + 1, ok_w - 2, ok_h / 2 - 1, ok_t1, ok_t2);
-        self.fill_vgrad(ok_x + 1, ok_y + ok_h / 2, ok_w - 2, ok_h / 2 - 1, ok_b1, ok_b2);
-        self.draw_text_aa(ok_x + 33, ok_y + 5, "OK", 14, ok_fg, 36);
+        crate::gui::gfx::draw_yasmin_pill(self.back_buf, self.width, self.height, ok_x, ok_y, ok_w, ok_h, true, ok_hov, self.dark_theme);
+        let ok_fg = if self.dark_theme { (248, 244, 255) } else { (68, 32, 152) };
+        self.draw_text_bold(ok_x + 33, ok_y + 5, "OK", 14, ok_fg, 36);
     }
 
     pub(super) fn handle_dialog_click(&mut self, mx: usize, my: usize) -> bool {

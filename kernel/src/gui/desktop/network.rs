@@ -202,10 +202,11 @@ impl Desktop {
         if w < 265 || h < 300 {
             return;
         }
-        let ink = (18, 32, 49);
-        let blue = (0, 79, 153);
-        let gray = (69, 86, 100);
-        let line = (194, 204, 214);
+        let (ink, blue, gray, line) = if self.dark_theme {
+            ((238, 240, 250), (168, 130, 255), (164, 168, 192), (62, 64, 88))
+        } else {
+            ((24, 26, 38), (104, 56, 212), (84, 86, 108), (204, 206, 222))
+        };
         self.tray_glass(x, y, w, h);
         let status = net::status();
         let link = status.as_ref().is_some_and(|s| s.link_up);
@@ -334,16 +335,10 @@ impl Desktop {
             for (i, t) in ["Renovar DHCP", "Abrir navegador"].iter().enumerate() {
                 let bx = x + 18 + i * (w / 2 - 12);
                 let by = y + h - 96;
-                self.fill_rect(bx, by, w / 2 - 24, 30, (124, 159, 189));
-                self.fill_vgrad(
-                    bx + 1,
-                    by + 1,
-                    w / 2 - 26,
-                    28,
-                    (252, 254, 255),
-                    (200, 225, 245),
-                );
-                self.draw_text_aa(bx + 17, by + 7, t, 12, ink, w / 2 - 37);
+                let bw = w / 2 - 24;
+                let hov = self.cursor_x >= bx && self.cursor_x < bx + bw && self.cursor_y >= by && self.cursor_y < by + 30;
+                gfx::draw_yasmin_pill(self.back_buf, self.width, self.height, bx, by, bw, 30, i == 1, hov, self.dark_theme);
+                self.draw_text_bold(bx + 15, by + 7, t, 12, ink, bw.saturating_sub(20));
             }
         } else {
             self.draw_text_aa(x + 20, y + 105, "Conexão de rede sem fio", 13, gray, w - 74);

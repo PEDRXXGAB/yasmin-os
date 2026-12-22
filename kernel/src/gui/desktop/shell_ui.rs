@@ -197,8 +197,10 @@ impl Desktop {
                 }
             }
             if is_act {
-                self.fill_rect_alpha(br.x + 3, br.y + 1, br.w.saturating_sub(6), 1, (226, 246, 255), 200);
-                self.fill_rect_alpha(br.x + 3, br.y + br.h - 2, br.w.saturating_sub(6), 1, (115, 196, 232), 125);
+                self.fill_rect_alpha(br.x + 3, br.y + 1, br.w.saturating_sub(6), 1, (226, 212, 255), 215);
+                self.fill_rect_alpha(br.x + 4, br.y + br.h - 3, br.w.saturating_sub(8), 2, (164, 124, 255), 220);
+            } else if hovered {
+                self.fill_rect_alpha(br.x + 4, br.y + br.h - 2, br.w.saturating_sub(8), 1, (194, 168, 255), 160);
             }
             if *id == WindowId::Explorer {
                 if let Some(job) = &self.copy_job {
@@ -245,8 +247,9 @@ impl Desktop {
         let ws=self.width.saturating_sub(Self::TRAY_W+52);
         for i in 0..4{
             let x=ws+i*12;
-            self.fill_rect_alpha(x,y+11,10,8,(225,240,252),135);
-            self.fill_vgrad(x+1,y+12,8,6,if self.active_workspace as usize==i{(82,212,255)}else{(98,111,126)},(12,27,42));
+            let active_ws = self.active_workspace as usize == i;
+            self.fill_rect_alpha(x,y+11,10,8,if active_ws { (216, 198, 255) } else { (225, 240, 252) },if active_ws { 200 } else { 135 });
+            self.fill_vgrad(x+1,y+12,8,6,if active_ws { (168, 128, 255) } else { (98, 111, 126) },if active_ws { (96, 52, 196) } else { (12, 27, 42) });
         }
         // The open menu paints the orb above its lower edge.
         if !self.menu_open { self.start_orb(0); }

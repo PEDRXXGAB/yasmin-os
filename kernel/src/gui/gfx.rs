@@ -176,6 +176,58 @@ pub fn draw_vista_selection_pill(buf: &mut [u32], bw: usize, bh: usize, x: usize
     }
 }
 
+/// Botao/item em pilula Aero com identidade roxa do Yasmin OS (selecao, foco, hover).
+pub fn draw_yasmin_pill(
+    buf: &mut [u32],
+    bw: usize,
+    bh: usize,
+    x: usize,
+    y: usize,
+    w: usize,
+    h: usize,
+    selected: bool,
+    hovered: bool,
+    dark: bool,
+) {
+    let wi = w as i32;
+    let hi = h as i32;
+    let (border, inner, top, bot, alpha_mul) = match (dark, selected, hovered) {
+        (true, true, _) => ((172, 134, 255), (218, 198, 255), (96, 62, 178), (64, 42, 128), 245u32),
+        (true, false, true) => ((138, 108, 212), (186, 166, 232), (62, 48, 102), (46, 36, 78), 215u32),
+        (false, true, _) => ((112, 66, 214), (242, 234, 255), (232, 222, 255), (208, 192, 248), 245u32),
+        (false, false, true) => ((148, 118, 224), (248, 244, 255), (242, 236, 255), (226, 216, 252), 210u32),
+        (true, false, false) => ((74, 76, 102), (108, 110, 140), (42, 44, 62), (34, 36, 52), 185u32),
+        (false, false, false) => ((192, 194, 214), (248, 248, 252), (246, 246, 252), (232, 234, 244), 195u32),
+    };
+    for ly in 0..hi {
+        let top_half = ly < hi / 2;
+        for lx in 0..wi {
+            let cov = rrect_coverage(lx, ly, wi, hi, 4, 4);
+            if cov == 0 { continue; }
+            let is_border = lx == 0 || lx == wi - 1 || ly == 0 || ly == hi - 1;
+            let is_inner = lx == 1 || lx == wi - 2 || ly == 1 || ly == hi - 2;
+            let (col, base_a) = if is_border {
+                (border, 238u32)
+            } else if is_inner {
+                (inner, if selected { 165u32 } else { 110u32 })
+            } else if top_half {
+                (top, if selected { 210u32 } else { 165u32 })
+            } else {
+                (bot, if selected { 220u32 } else { 175u32 })
+            };
+            let a = ((cov as u32 * base_a * alpha_mul) / (255 * 255)) as u8;
+            blend_px(buf, bw, bh, x as i32 + lx, y as i32 + ly, col, a);
+        }
+    }
+    if selected && w > 8 && h > 10 {
+        let bar_col = if dark { (194, 164, 255) } else { (104, 56, 212) };
+        for ly in 5..h.saturating_sub(5) {
+            blend_px(buf, bw, bh, x as i32 + 2, y as i32 + ly as i32, bar_col, 245);
+            blend_px(buf, bw, bh, x as i32 + 3, y as i32 + ly as i32, bar_col, 245);
+        }
+    }
+}
+
 /// Botao circular de vidro azul brilhante do Windows Vista (< Voltar / > Avancar / ? Ajuda)
 pub fn draw_vista_round_orb(buf: &mut [u32], bw: usize, bh: usize, cx: i32, cy: i32, r: i32, enabled: bool) {
     let r2_4 = (r * 2) * (r * 2);

@@ -232,9 +232,8 @@ impl Desktop {
         if !self.password_required() {
             let bx = cx + (cw_box - 180) / 2;
             let hov = mx >= bx && mx < bx + 180 && my >= inp_y && my < inp_y + 32;
-            self.fill_rect(bx, inp_y, 180, 32, (28, 92, 156));
-            self.fill_vgrad(bx + 1, inp_y + 1, 178, 30, if hov { (114, 190, 250) } else { (88, 168, 236) }, (34, 108, 184));
-            self.draw_text_shadow_bold(bx + 36, inp_y + 8, "Desbloquear", 13, (255, 255, 255), 150);
+            gfx::draw_yasmin_pill(self.back_buf, self.width, self.height, bx, inp_y, 180, 32, true, hov, true);
+            self.draw_text_shadow_bold(bx + 42, inp_y + 8, "Desbloquear", 13, (255, 255, 255), 140);
         } else {
             self.fill_rect(inp_x, inp_y, inp_w, 28, (96, 134, 170));
             self.fill_rect(inp_x + 1, inp_y + 1, inp_w - 2, 26, (255, 255, 255));
@@ -256,8 +255,7 @@ impl Desktop {
 
             let btn_x = inp_x + inp_w + 8;
             let btn_hov = mx >= btn_x && mx < btn_x + 70 && my >= inp_y && my < inp_y + 28;
-            self.fill_rect(btn_x, inp_y, 70, 28, (28, 92, 156));
-            self.fill_vgrad(btn_x + 1, inp_y + 1, 68, 26, if btn_hov { (114, 190, 250) } else { (88, 168, 236) }, (34, 108, 184));
+            gfx::draw_yasmin_pill(self.back_buf, self.width, self.height, btn_x, inp_y, 70, 28, true, btn_hov, true);
             self.draw_text_shadow_bold(btn_x + 15, inp_y + 7, "Entrar", 12, (255, 255, 255), 60);
         }
 
