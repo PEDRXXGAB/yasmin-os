@@ -83,6 +83,7 @@ struct NetStack {
     dns: [u8; 4],
     dhcp_ok: bool,
     arp_cache: Vec<([u8; 4], [u8; 6])>,
+    dns_cache: Vec<(String, [u8; 4], u64)>,
     rx_packets: u64,
     tx_packets: u64,
     next_ephemeral_port: u16,
@@ -421,6 +422,7 @@ pub fn init() {
         dhcp_ok: false,
         pending_tcp: VecDeque::new(),
         arp_cache: Vec::new(),
+        dns_cache: Vec::new(),
         rx_packets: 0,
         tx_packets: 0,
         next_ephemeral_port: 49152,
@@ -628,8 +630,14 @@ pub fn resolve_dns(host: &str) -> Result<[u8; 4], &'static str> {
     if let Some(ip) = parse_ip(host) {
         return Ok(ip);
     }
+    let key = host.trim().to_ascii_lowercase();
+    let now = idt::ticks();
     let mut guard = NET.lock();
     let net = guard.as_mut().ok_or("REDE INDISPONIVEL")?;
+    net.dns_cache.retain(|(_, _, exp)| *exp > now);
+    if let Some((_, ip, _)) = net.dns_cache.iter().find(|(h, _, _)| *h == key) {
+        return Ok(*ip);
+    }
     let dns_ip = if net.dns == [0; 4] { [10, 0, 2, 3] } else { net.dns };
     let hop = net.next_hop_ip(dns_ip);
     let dst_mac = net.resolve_mac(hop).ok_or("FALHA ARP PARA DNS")?;
@@ -686,7 +694,12 @@ pub fn resolve_dns(host: &str) -> Result<[u8; 4], &'static str> {
                 let rdlen = be16(dns, off + 8) as usize;
                 off += 10;
                 if rtype == 1 && rdlen == 4 && off + 4 <= dns.len() {
-                    return Ok([dns[off], dns[off + 1], dns[off + 2], dns[off + 3]]);
+                    let resolved = [dns[off], dns[off + 1], dns[off + 2], dns[off + 3]];
+                    if net.dns_cache.len() >= 32 {
+                        net.dns_cache.remove(0);
+                    }
+                    net.dns_cache.push((key, resolved, idt::ticks() + 6000));
+                    return Ok(resolved);
                 }
                 off += rdlen;
             }
