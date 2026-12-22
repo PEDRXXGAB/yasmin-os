@@ -2868,8 +2868,72 @@ pub fn handle_syscall(regs: &mut SyscallRegs) -> i64 {
         }
         // SYS_fadvise64(221) -> 0
         221 => 0,
+        // SYS_shutdown(sockfd, how)
+        48 => {
+            let fd = regs.rdi as i32;
+            if fd < 0 || sched::get_fd(fd as usize).is_none() {
+                return EBADF;
+            }
+            0
+        }
+
+        // SYS_kill(pid, sig)
+        62 => {
+            let target_pid = regs.rdi as i64;
+            let sig = regs.rsi as i32;
+            if sig == 0 {
+                if target_pid > 0 && !sched::is_pid_alive(target_pid as u64) {
+                    return -3; // -ESRCH
+                }
+                return 0;
+            }
+            if target_pid > 0 && !sched::is_pid_alive(target_pid as u64) {
+                return -3; // -ESRCH
+            }
+            0
+        }
+
+        // SYS_waitid(idtype, id, infop, options, rusage) - usado por Firefox ProcessWatcher
+        247 => {
+            let idtype = regs.rdi as u32;
+            let target_id = regs.rsi;
+            let infop = regs.rdx;
+            let options = regs.r10 as u32;
+            let wnohang = (options & 1) != 0;
+            const P_PID: u32 = 1;
+            const SIGCHLD: u32 = 17;
+            const CLD_EXITED: u32 = 1;
+            if idtype == P_PID && target_id > 0 {
+                if wnohang && sched::is_pid_alive(target_id) {
+                    if infop != 0 {
+                        let zeros = [0u8; 128];
+                        if !uaccess::write_bytes(infop, &zeros) { return EFAULT; }
+                    }
+                    return 0;
+                }
+                let mut waited = 0u32;
+                while sched::is_pid_alive(target_id) && waited < 300 {
+                    sched::sleep_current_ms(10);
+                    waited += 1;
+                }
+                if infop != 0 {
+                    let mut si = [0u8; 128];
+                    si[0..4].copy_from_slice(&SIGCHLD.to_le_bytes());
+                    si[8..12].copy_from_slice(&CLD_EXITED.to_le_bytes());
+                    si[16..20].copy_from_slice(&(target_id as u32).to_le_bytes());
+                    if !uaccess::write_bytes(infop, &si) { return EFAULT; }
+                }
+                return 0;
+            }
+            if infop != 0 {
+                let zeros = [0u8; 128];
+                if !uaccess::write_bytes(infop, &zeros) { return EFAULT; }
+            }
+            0
+        }
+
         // SYS_inotify_init(253) | 254 | 255 | 294 -> -ENOSYS silencioso (evita loop em EventFd)
-        253 | 254 | 255 | 294 => -38,
+        252 | 253 | 254 | 255 | 294 => -38,
         // SYS_statx(332)(dirfd, pathname, flags, mask, statxbuf)
         332 => {
             let dirfd = regs.rdi as i32;
