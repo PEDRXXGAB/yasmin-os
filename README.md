@@ -27,7 +27,7 @@
 
 <img src="docs/screenshots/desktop-aero.png" alt="Yasmin OS 1.0.0-rc.2 — Desktop Aero Tradicional" width="92%">
 
-<sub><em>Yasmin OS 1.0.0-rc.2 rodando em 1280×800 no compositor Aero próprio com vidro translúcido, barra lateral de gadgets, ícones livres e identidade visual roxa.</em></sub>
+<sub><em>Yasmin OS 1.0.0-rc.2 rodando em 1280×800 no compositor Aero próprio com papel de parede Windows Vista Aurora, vidro translúcido, barra lateral de gadgets e ícones livres.</em></sub>
 
 </div>
 
@@ -35,49 +35,63 @@
 
 ## Interface Gráfica
 
-O **Yasmin OS** oferece **dois modos completos de experiência**, selecionáveis no assistente inicial (**OOBE**) e alternáveis a qualquer instante pelo **Menu Iniciar** ou pelo **Painel de Controle**:
+O **Yasmin OS** combina a estética clássica do **Windows Vista Aero** (no bootloader, área de trabalho, Painel de Controle, Gerenciador de Arquivos e papéis de parede) com o novo **Modo Tablet em blocos**, selecionável no **OOBE**, no **Menu Iniciar** e no **Painel de Controle**:
 
 <table>
   <tr>
     <td width="50%" align="center">
-      <img src="docs/screenshots/desktop-aero.png" alt="Modo Aero Tradicional" width="100%">
+      <img src="docs/screenshots/bootloader-vista.png" alt="Bootloader estilo Windows Vista" width="100%">
       <br>
-      <b>Modo Aero Tradicional</b><br>
-      <sub>Barra de tarefas clássica, área de trabalho com ícones arrastáveis, prévia Aero Peek, vidro translúcido e barra lateral de gadgets.</sub>
+      <b>Bootloader (Tela de Inicialização Vista)</b><br>
+      <sub>Barra de progresso verde-esmeralda clássica do Windows Vista em framebuffer UEFI GOP antes da abertura do compositor.</sub>
+    </td>
+    <td width="50%" align="center">
+      <img src="docs/screenshots/desktop-aero.png" alt="Desktop Aero — Windows Vista Aurora" width="100%">
+      <br>
+      <b>Desktop Aero (Windows Vista Aurora)</b><br>
+      <sub>Papel de parede Aurora Vista, vidro translúcido, barra de tarefas clássica, prévia Aero Peek e barra lateral de gadgets.</sub>
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" align="center">
+      <img src="docs/screenshots/control-panel-vista.png" alt="Painel de Controle estilo Windows Vista" width="100%">
+      <br>
+      <b>Painel de Controle (Estilo Windows Vista)</b><br>
+      <sub>Barra de comando verde-petróleo, categorias clássicas, seleção em pílula azul-vidro Vista e alternância direta Aero ↔ Tablet.</sub>
+    </td>
+    <td width="50%" align="center">
+      <img src="docs/screenshots/explorer-vista.png" alt="Gerenciador de Arquivos estilo Windows Vista" width="100%">
+      <br>
+      <b>Gerenciador de Arquivos (Explorador Vista)</b><br>
+      <sub>Navegação com abas, painel lateral azul-gelo (Links Favoritos e Pastas), prévia de arquivos e seleção azul-vidro Vista.</sub>
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" align="center">
+      <img src="docs/screenshots/wallpapers-vista.png" alt="Galeria de Papéis de Parede — Vista Clássico e Vista Beta" width="100%">
+      <br>
+      <b>Papéis de Parede & Personalização Vista</b><br>
+      <sub>Coleções <b>Vista Clássico</b> (Aurora, Oceano, Esmeralda) e <b>Vista Beta (7)</b> com prévia ao vivo, modos Preencher/Ajustar/Centralizar e controle de vidro.</sub>
     </td>
     <td width="50%" align="center">
       <img src="docs/screenshots/tablet-start.png" alt="Modo Tablet — Tela Inicial em Blocos" width="100%">
       <br>
       <b>Modo Tablet (Tela Inicial em Blocos)</b><br>
-      <sub>Inspirado no Windows 8 / Windows 10 Tablet: Live Tiles com todos os apps do sistema, rolagem horizontal, menus rápidos no topo e <b>sem barra lateral</b>.</sub>
+      <sub>Inspirado no Windows 8 / Windows 10 Tablet: Live Tiles com todos os apps do sistema, rolagem horizontal, menus rápidos e <b>sem barra lateral</b>.</sub>
     </td>
   </tr>
   <tr>
     <td width="50%" align="center">
       <img src="docs/screenshots/tablet-scroll.png" alt="Modo Tablet — Rolagem Horizontal" width="100%">
       <br>
-      <b>Rolagem Horizontal & Live Tiles de Sistema</b><br>
-      <sub>Barra horizontal arrastável (e rolagem pelo scroll do mouse) revelando Produtividade, Internet, Ferramentas e medidor de CPU/RAM ao vivo.</sub>
+      <b>Modo Tablet — Rolagem Horizontal & Sistema</b><br>
+      <sub>Barra horizontal arrastável revelando Produtividade, Internet, Ferramentas e medidor de CPU/RAM ao vivo.</sub>
     </td>
     <td width="50%" align="center">
-      <img src="docs/screenshots/tablet-tray.png" alt="Painéis Rápidos Aero Glass no Modo Tablet" width="100%">
-      <br>
-      <b>Menus Rápidos de Bateria, Rede, Bluetooth e Som</b><br>
-      <sub>Acesso imediato aos painéis translúcidos de energia, Wi-Fi, Bluetooth, volume/mixer, notificações e relógio tanto no Modo Aero quanto no Modo Tablet.</sub>
-    </td>
-  </tr>
-  <tr>
-    <td width="50%" align="center">
-      <img src="docs/screenshots/start-menu-aero.png" alt="Menu Iniciar Aero com Modo Tablet" width="100%">
+      <img src="docs/screenshots/start-menu-aero.png" alt="Menu Iniciar Aero com Alternância para Modo Tablet" width="100%">
       <br>
       <b>Menu Iniciar Aero com Alternância Rápida</b><br>
-      <sub>Busca instantânea, atalhos organizados, ações de energia e alternância em 1 clique para o <b>Modo Tablet</b>.</sub>
-    </td>
-    <td width="50%" align="center">
-      <img src="docs/screenshots/apps-multitask.png" alt="Multitarefa Aero — Explorador e Gerenciador de Tarefas" width="100%">
-      <br>
-      <b>Multitarefa Preemptiva & Aplicativos Nativos</b><br>
-      <sub>Explorador com abas, Gerenciador de Tarefas com histórico real de CPU/RAM, Painel de Controle, Bloco de Notas e processos isolados em Ring 3.</sub>
+      <sub>Busca instantânea, atalhos em duas colunas, ações de energia e alternância em 1 clique para o <b>Modo Tablet</b>.</sub>
     </td>
   </tr>
 </table>
@@ -93,8 +107,7 @@ O **Yasmin OS** oferece **dois modos completos de experiência**, selecionáveis
   - **Sombras com LUT pré-computada (233 B em `.rodata`):** **7× mais rápidas** (`−85,7%` ciclos) preservando resultado bit-a-bit idêntico.
   - **Gestão de memória e cache:** liberação imediata do cache de miniaturas ao fechar janelas (`−260 KB` retidos no cenário de teste), eliminação de `100%` dos `z_order.clone()` por quadro e aritmética verificada na alocação de buffers.
   - **CPU em repouso:** agrupamento por prazo no loop principal, guardas atômicas sem lock e suspensão de gadgets ociosos — **0,3% de CPU** em repouso puro (`100%` das iterações em `HLT`).
-- **Identidade Visual Aero Refinada:** padronização de vidro translúcido, superfícies de leitura mais opacas e destaque roxo Yasmin na bandeja, Menu Iniciar, Barra de Tarefas, Explorador, Painel de Controle, Login, Bloqueio, Galeria de Papéis de Parede e Barra Lateral.
-- **Tela de Boot & Áudio AC'97:** nova barra de progresso roxa na inicialização e reprodução de som de login PCM via **Intel AC'97 DMA** multi-descritor.
+- **Visual Windows Vista Clássico Restaurado:** bootloader com barra de progresso verde-esmeralda, papel de parede padrão **Windows Vista Aurora** (além da coleção **Vista Beta**), Painel de Controle com barra verde-petróleo e seleção azul-vidro Vista, Gerenciador de Arquivos com painel lateral azul-gelo e galeria de papéis de parede no estilo Vista — mantendo o som de login PCM via **Intel AC'97 DMA** e a nova tela de bloqueio deslizante.
 - **Instalador `.deb` & ABI Linux para Firefox ESR:** validação estrita de pacotes `amd64` (arquitetura, metadados, proteção contra path traversal e detecção de scripts de manutenção) + implementação de `SYS_waitid(247)`, `SYS_shutdown(48)` e `SYS_kill(62)`.
 
 ---

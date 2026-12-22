@@ -42,9 +42,9 @@ impl Desktop {
         const BLOCK_STEP: usize = 10;
         const BRIGHTNESS: [u8; 5] = [255, 225, 190, 150, 105];
 
-        self.fill_rect(x, y, BAR_WIDTH, BAR_HEIGHT, (76, 65, 91));
-        self.fill_rect(x + 1, y + 1, BAR_WIDTH - 2, BAR_HEIGHT - 2, (13, 8, 20));
-        self.fill_rect(x + 1, y + BAR_HEIGHT - 1, BAR_WIDTH - 2, 1, (39, 30, 50));
+        self.fill_rect(x, y, BAR_WIDTH, BAR_HEIGHT, (108, 114, 118));
+        self.fill_rect(x + 1, y + 1, BAR_WIDTH - 2, BAR_HEIGHT - 2, (10, 14, 12));
+        self.fill_rect(x + 1, y + BAR_HEIGHT - 1, BAR_WIDTH - 2, 1, (46, 52, 54));
 
         let train_width = (BRIGHTNESS.len() - 1) * BLOCK_STEP + BLOCK_WIDTH;
         let head = (tick / 2 % (TRACK_WIDTH + train_width) as u64) as isize + 1;
@@ -54,9 +54,9 @@ impl Desktop {
             let right = right.min(TRACK_WIDTH as isize);
             for column in left..right {
                 let px = x + INSET + column as usize;
-                self.fill_rect_alpha(px, y + 2, 1, 2, (228, 185, 255), opacity);
-                self.fill_rect_alpha(px, y + 4, 1, 4, (171, 89, 248), opacity);
-                self.fill_rect_alpha(px, y + 8, 1, 2, (102, 48, 165), opacity);
+                self.fill_rect_alpha(px, y + 2, 1, 2, (196, 255, 202), opacity);
+                self.fill_rect_alpha(px, y + 4, 1, 4, (46, 214, 68), opacity);
+                self.fill_rect_alpha(px, y + 8, 1, 2, (16, 126, 36), opacity);
             }
         }
     }

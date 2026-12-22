@@ -240,10 +240,10 @@ impl Desktop {
 
     pub(super) fn draw_vista_command_bar(&mut self, bx: usize, by: usize, bw: usize, text: &str) {
         let h = 26usize;
-        self.fill_vgrad(bx + 1, by + 1, bw.saturating_sub(2), h / 2, (112, 82, 186), (72, 44, 144));
-        self.fill_vgrad(bx + 1, by + 1 + h / 2, bw.saturating_sub(2), h - h / 2, (52, 30, 108), (78, 46, 152));
-        self.fill_rect_alpha(bx + 1, by + 1, bw.saturating_sub(2), 1, (226, 212, 255), 140);
-        self.fill_rect(bx + 1, by + h, bw.saturating_sub(2), 1, (48, 28, 96));
+        self.fill_vgrad(bx + 1, by + 1, bw.saturating_sub(2), h / 2, (64, 142, 168), (28, 98, 124));
+        self.fill_vgrad(bx + 1, by + 1 + h / 2, bw.saturating_sub(2), h - h / 2, (12, 74, 98), (32, 118, 144));
+        self.fill_rect_alpha(bx + 1, by + 1, bw.saturating_sub(2), 1, (196, 240, 252), 145);
+        self.fill_rect(bx + 1, by + h, bw.saturating_sub(2), 1, (16, 62, 82));
         self.draw_text_shadow(bx + 14, by + 6, text, 12, (248, 253, 255), bw.saturating_sub(48));
 
         let (qx, qy) = ((bx + bw.saturating_sub(16)) as i32, (by + 13) as i32);

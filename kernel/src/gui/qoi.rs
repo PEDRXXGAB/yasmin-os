@@ -101,6 +101,7 @@ impl Placement {
     }
 }
 
+#[allow(dead_code)]
 pub fn decode_wallpaper_direct(data: &[u8], dst: &mut [u32], dst_w: usize, dst_h: usize) -> bool {
     decode_wallpaper(data, dst, dst_w, dst_h, None)
 }

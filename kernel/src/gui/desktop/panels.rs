@@ -208,12 +208,12 @@ impl Desktop {
 
     pub(super) fn draw_control_panel_content(&mut self, bx: usize, by: usize, bw: usize, bh: usize) {
         let dark = self.dark_theme;
-        let bg = if dark { (24, 26, 36) } else { (248, 248, 252) };
-        let heading_col = if dark { (186, 156, 255) } else { (96, 52, 198) };
-        let sub_hdr_col = if dark { (164, 168, 192) } else { (84, 86, 108) };
-        let title_col = if dark { (238, 240, 250) } else { (32, 26, 56) };
-        let sub_col = if dark { (164, 168, 192) } else { (84, 86, 108) };
-        let sep_col = if dark { (62, 64, 88) } else { (208, 208, 224) };
+        let bg = if dark { (20, 28, 38) } else { (255, 255, 255) };
+        let heading_col = if dark { (116, 214, 240) } else { (0, 102, 102) };
+        let sub_hdr_col = if dark { (158, 184, 206) } else { (68, 94, 114) };
+        let title_col = if dark { (186, 226, 252) } else { (20, 76, 134) };
+        let sub_col = if dark { (154, 178, 198) } else { (78, 102, 122) };
+        let sep_col = if dark { (48, 72, 92) } else { (196, 216, 232) };
 
         self.fill_rect(bx + 1, by + 27, bw.saturating_sub(2), bh.saturating_sub(28), bg);
         self.draw_vista_command_bar(bx, by, bw, "Painel de Controle   •   Configurações do Yasmin OS");
@@ -244,7 +244,17 @@ impl Desktop {
             }
             let hov = mx >= px && mx < px + cw && my >= py && my < py + ch;
             let selected = i == 0 && self.tablet_mode;
-            gfx::draw_yasmin_pill(self.back_buf, self.width, self.height, px, py, cw, ch, selected, hov, dark);
+            if selected || hov {
+                gfx::draw_vista_selection_pill(self.back_buf, self.width, self.height, px, py, cw, ch, selected);
+            } else {
+                let (bd, top, bot) = if dark {
+                    ((46, 68, 88), (28, 38, 50), (22, 32, 42))
+                } else {
+                    ((214, 228, 240), (252, 254, 255), (240, 247, 253))
+                };
+                self.fill_rect(px, py, cw, ch, bd);
+                self.fill_vgrad(px + 1, py + 1, cw.saturating_sub(2), ch.saturating_sub(2), top, bot);
+            }
             let icon_sz = if ch < 52 { 24 } else { 28 };
             let icon_y = py + (ch.saturating_sub(icon_sz)) / 2;
             let icon = match i {

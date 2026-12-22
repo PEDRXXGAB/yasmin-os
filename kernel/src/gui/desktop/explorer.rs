@@ -676,9 +676,9 @@ impl Desktop {
         }
         let top = y + 30;
         let (nav_top, nav_bot, nav_div, hdr_top, hdr_bot) = if self.dark_theme {
-            ((30, 30, 46), (22, 22, 34), (62, 64, 88), (44, 38, 68), (30, 28, 48))
+            ((24, 34, 46), (18, 26, 36), (48, 72, 92), (32, 50, 68), (22, 36, 50))
         } else {
-            ((248, 247, 253), (232, 229, 245), (192, 188, 214), (250, 248, 255), (226, 218, 248))
+            ((240, 248, 254), (218, 234, 247), (176, 202, 222), (244, 251, 255), (214, 234, 248))
         };
         self.fill_vgrad(
             x + 1,
@@ -713,7 +713,7 @@ impl Desktop {
                 _ => path.starts_with("D:"),
             };
             if selected {
-                gfx::draw_yasmin_pill(
+                gfx::draw_vista_selection_pill(
                     self.back_buf,
                     self.width,
                     self.height,
@@ -722,8 +722,6 @@ impl Desktop {
                     r.w,
                     r.h,
                     true,
-                    false,
-                    self.dark_theme,
                 );
             }
             let icon = match i {
@@ -843,7 +841,7 @@ impl Desktop {
             let is_sel = self.explorer.view.selected == Some(id);
             let is_hov = self.explorer.view.hover == Some(id);
             if is_sel || is_hov {
-                gfx::draw_yasmin_pill(
+                gfx::draw_vista_selection_pill(
                     self.back_buf,
                     self.width,
                     self.height,
@@ -852,8 +850,6 @@ impl Desktop {
                     b.w - 4,
                     b.h - 1,
                     is_sel,
-                    is_hov,
-                    self.dark_theme,
                 );
             }
             if mode==2 {

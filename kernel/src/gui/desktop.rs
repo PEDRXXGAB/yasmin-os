@@ -641,13 +641,11 @@ impl Desktop {
         let bg_buf = alloc_pixel_buffer(pixels)?;
 
         let theme = ThemeAssets::load()?;
-        if !qoi::decode_wallpaper_direct(theme::WALLPAPER_QOI, bg_buf, w, h) {
-            for y in 0..h {
-                let row = y * w;
-                for x in 0..w {
-                    let (r, g, b) = gfx::vista_aurora_pixel(x, y, w, h);
-                    bg_buf[row + x] = pack_rgb24(r, g, b);
-                }
+        for y in 0..h {
+            let row = y * w;
+            for x in 0..w {
+                let (r, g, b) = gfx::vista_aurora_pixel(x, y, w, h);
+                bg_buf[row + x] = pack_rgb24(r, g, b);
             }
         }
 
@@ -1841,6 +1839,14 @@ impl Desktop {
         }
         let (w, h) = (self.width, self.height);
         if idx == 0 {
+            for y in 0..h {
+                let row = y * w;
+                for x in 0..w {
+                    let (r, g, b) = gfx::vista_aurora_pixel(x, y, w, h);
+                    self.bg_buf[row + x] = pack_rgb24(r, g, b);
+                }
+            }
+        } else if idx == 1 {
             if !qoi::decode_wallpaper(theme::WALLPAPER_QOI, self.bg_buf, w, h, Some(self.wallpaper_collection.placement)) {
                 return false;
             }
@@ -1852,13 +1858,12 @@ impl Desktop {
                     let tx = (x * 255 / w.max(1)) as u32;
                     let mix = (tx + ty) / 2;
                     let (r, g, b) = match idx {
-                        1 => gfx::lerp_rgb((58, 16, 108), (224, 92, 178), mix),
                         2 => gfx::lerp_rgb((6, 42, 92), (24, 146, 206), mix),
                         3 => gfx::lerp_rgb((8, 68, 56), (138, 198, 54), mix),
                         4 => (22, 76, 138),
                         5 => (11, 88, 92),
-                        6 => (72, 24, 118),
-                        _ => (28, 34, 43),
+                        6 => gfx::lerp_rgb((14, 34, 72), (34, 88, 146), mix),
+                        _ => gfx::lerp_rgb((28, 34, 43), (46, 58, 72), mix),
                     };
                     self.bg_buf[row + x] = pack_rgb24(r, g, b);
                 }

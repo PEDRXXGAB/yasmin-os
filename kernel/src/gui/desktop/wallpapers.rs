@@ -38,14 +38,14 @@ const PHOTOS: [Photo; 7] = [
     photo!("3", "Vidros Coloridos"),
 ];
 const BUILTIN: [(&str, Color, Color); FIRST_VISTA] = [
-    ("Yasmin OS", (46, 22, 74), (218, 96, 172)),
-    ("Yasmin Roxo/Rosa", (68, 22, 124), (226, 98, 184)),
+    ("Vista Aurora", (8, 64, 86), (92, 188, 128)),
+    ("Yasmin Aurora", (46, 22, 74), (218, 96, 172)),
     ("Oceano Profundo", (8, 46, 98), (28, 152, 212)),
     ("Esmeralda 6801", (10, 74, 62), (144, 204, 58)),
     ("Azul Vista", (22, 76, 138), (22, 76, 138)),
     ("Verde Petróleo", (11, 88, 92), (11, 88, 92)),
-    ("Roxo Real", (72, 24, 118), (72, 24, 118)),
-    ("Grafite Escuro", (28, 34, 43), (28, 34, 43)),
+    ("Noite Safira", (14, 34, 72), (34, 88, 146)),
+    ("Grafite Vista", (28, 34, 43), (46, 58, 72)),
 ];
 
 pub(super) fn vista_photo(id: usize) -> Option<&'static Photo> {
@@ -166,22 +166,30 @@ impl Panel {
 impl Desktop {
     pub(super) fn gallery_button(&mut self, r: WindowRect, label: &str, selected: bool) {
         let hovered = r.contains(self.cursor_x, self.cursor_y);
-        crate::gui::gfx::draw_yasmin_pill(
-            self.back_buf,
-            self.width,
-            self.height,
-            r.x,
-            r.y,
-            r.w,
-            r.h,
-            selected,
-            hovered,
-            self.dark_theme,
-        );
+        if selected || hovered {
+            crate::gui::gfx::draw_vista_selection_pill(
+                self.back_buf,
+                self.width,
+                self.height,
+                r.x,
+                r.y,
+                r.w,
+                r.h,
+                selected,
+            );
+        } else {
+            let (bd, top, bot) = if self.dark_theme {
+                ((64, 92, 118), (34, 48, 62), (24, 36, 48))
+            } else {
+                ((156, 182, 206), (250, 253, 255), (224, 236, 248))
+            };
+            self.fill_rect(r.x, r.y, r.w, r.h, bd);
+            self.fill_vgrad(r.x + 1, r.y + 1, r.w.saturating_sub(2), r.h.saturating_sub(2), top, bot);
+        }
         let fg = if self.dark_theme {
-            if selected { (248, 244, 255) } else { (226, 228, 244) }
+            if selected { (246, 252, 255) } else { (214, 232, 248) }
         } else if selected {
-            (72, 34, 158)
+            (12, 54, 98)
         } else {
             TITLE
         };
@@ -202,14 +210,24 @@ impl Desktop {
             if slot.is_none() {
                 *slot = qoi::decode_rgba(photo.thumb);
             }
-        } else if id == 0 && self.wallpaper_collection.home.is_none() {
+        } else if id == 1 && self.wallpaper_collection.home.is_none() {
             self.wallpaper_collection.home = qoi::decode_rgba(include_bytes!(
                 "../../../assets/theme/wallpaper_preview.qoi"
             ));
         }
         self.fill_rect(r.x, r.y, r.w, r.h, (16, 23, 35));
+        if id == 0 {
+            for y in 0..r.h.min(self.height.saturating_sub(r.y)) {
+                let row = (r.y + y) * self.width + r.x;
+                for x in 0..r.w.min(self.width.saturating_sub(r.x)) {
+                    let (cr, cg, cb) = crate::gui::gfx::vista_aurora_pixel(x, y, r.w, r.h);
+                    self.back_buf[row + x] = super::pack_rgb24(cr, cg, cb);
+                }
+            }
+            return;
+        }
         let image = match id {
-            0 => self.wallpaper_collection.home.as_ref(),
+            1 => self.wallpaper_collection.home.as_ref(),
             FIRST_VISTA.. => self
                 .wallpaper_collection
                 .thumbs
@@ -222,8 +240,8 @@ impl Desktop {
             // the source relative to the desktop for the native-size Center mode.
             let dw = self.width;
             let dh = self.height;
-            let sw = if id == 0 { 1280 } else { image.width * 4 };
-            let sh = if id == 0 { 800 } else { image.height * 4 };
+            let sw = if id == 1 { 1280 } else { image.width * 4 };
+            let sh = if id == 1 { 800 } else { image.height * 4 };
             let [(left, top, cw, ch), (dx, dy, tw, th)] = mode.regions(sw, sh, dw, dh);
             let (pw, ph) = if dw * r.h > dh * r.w {
                 (r.w, (r.w * dh / dw).max(1))
@@ -276,7 +294,7 @@ impl Desktop {
         self.draw_vista_command_bar(x, y, w, "Personalizar • Papéis de parede e vidro Aero");
         let p = Panel::new(x, y, w, h);
         let vista = self.wallpaper_collection.vista;
-        for (i, label) in ["Yasmin OS", "Vista Beta (7)", "Temas e opções"].iter().enumerate() {
+        for (i, label) in ["Vista Clássico", "Vista Beta (7)", "Temas e opções"].iter().enumerate() {
             self.gallery_button(p.tab(i),label,if i==2{self.visual.themes_open}else{!self.visual.themes_open && vista==(i==1)});
         }
         if self.visual.themes_open { self.draw_visual_settings(x,y,w);return; }
@@ -293,11 +311,11 @@ impl Desktop {
             let is_active = self.active_wallpaper == id;
             let is_sel = selected == id;
             let (border, bg) = if is_sel {
-                ((112, 64, 216), (236, 228, 255))
+                ((36, 134, 206), (218, 239, 254))
             } else if is_active {
-                ((148, 114, 224), (244, 240, 255))
+                ((74, 152, 204), (234, 245, 253))
             } else {
-                ((192, 194, 214), (250, 250, 254))
+                ((186, 206, 222), (249, 252, 255))
             };
             self.fill_rect(r.x, r.y, r.w, r.h, border);
             self.fill_rect(r.x + 1, r.y + 1, r.w - 2, r.h - 2, bg);
@@ -312,7 +330,7 @@ impl Desktop {
                 Placement::Fill,
             );
             if is_active {
-                self.fill_rect_alpha(r.x + 5, r.y + 5, 42, 14, (78, 42, 168), 225);
+                self.fill_rect_alpha(r.x + 5, r.y + 5, 42, 14, (16, 108, 162), 228);
                 self.draw_text_bold(r.x + 8, r.y + 6, "EM USO", 9, (255, 255, 255), 38);
             }
             self.draw_text_aa(r.x + 4, r.y + r.h - 14, title, 10, TITLE, r.w - 8);
@@ -323,7 +341,7 @@ impl Desktop {
             .or_else(|| BUILTIN.get(selected).map(|p| p.0))
             .unwrap_or("Imagem personalizada");
         self.draw_text_bold(r.x, r.y, title, 14, TITLE, r.w);
-        self.fill_rect(r.x, r.y + 23, r.w, r.h - 77, (96, 56, 178));
+        self.fill_rect(r.x, r.y + 23, r.w, r.h - 77, (44, 118, 174));
         self.wallpaper_swatch(
             selected,
             WindowRect {
@@ -334,7 +352,7 @@ impl Desktop {
             },
             mode,
         );
-        if selected == 0 || vista_photo(selected).is_some() {
+        if selected == 1 || vista_photo(selected).is_some() {
             for (i, (m, label)) in MODES.iter().enumerate() {
                 self.gallery_button(p.mode(i), label, *m == mode);
             }
@@ -345,7 +363,7 @@ impl Desktop {
             if changed { "Aplicar" } else { "Em uso" },
             changed,
         );
-        self.fill_rect(x + 16, p.footer - 6, w - 32, 1, (196, 198, 218));
+        self.fill_rect(x + 16, p.footer - 6, w - 32, 1, (186, 206, 222));
         self.gallery_button(p.auto(), "Cor Aero automática", self.auto_glass);
         for (i, (_, color, _)) in GLASS_PALETTES.iter().enumerate() {
             let r = p.swatch(i);
@@ -411,7 +429,7 @@ impl Desktop {
                     .wallpaper_collection
                     .selected
                     .or(Some(self.active_wallpaper))
-                    .filter(|&id| id == 0 || vista_photo(id).is_some())
+                    .filter(|&id| id == 1 || vista_photo(id).is_some())
                 {
                     self.wallpaper_collection.pending = *mode;
                     self.wallpaper_collection.selected = Some(id);
