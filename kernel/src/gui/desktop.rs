@@ -1218,6 +1218,36 @@ impl Desktop {
             }
             return;
         }
+        let text_hover = self.screen_mode == ScreenMode::Desktop && !self.menu_open && self.dialog.is_none()
+            && self.z_order.iter().rev().find(|&&id| {
+                self.win_workspace[id.index()] == self.active_workspace
+                    && !self.minimized[id.index()]
+                    && self.rects[id.index()].contains(self.cursor_x, self.cursor_y)
+            }).is_some_and(|&id| {
+                let r = self.rects[id.index()];
+                matches!(id, WindowId::Notepad | WindowId::Console | WindowId::CodeEditor | WindowId::WordPad)
+                    && self.cursor_x >= r.x + 12 && self.cursor_x + 12 < r.x + r.w
+                    && self.cursor_y >= r.y + 38 && self.cursor_y + 12 < r.y + r.h
+            });
+        if text_hover {
+            for dy in 0..15usize {
+                let py = self.cursor_y.saturating_sub(7) + dy;
+                if py < self.height && self.cursor_x < self.width {
+                    let packed = (252u32 << self.r_shift) | (254u32 << self.g_shift) | (255u32 << self.b_shift);
+                    unsafe { (self.fb_addr.add(py * self.fb_pitch + self.cursor_x * 4) as *mut u32).write_volatile(packed); }
+                }
+            }
+            for dx in 0..7usize {
+                let px = self.cursor_x.saturating_sub(3) + dx;
+                for py in [self.cursor_y.saturating_sub(7), (self.cursor_y + 7).min(self.height.saturating_sub(1))] {
+                    if px < self.width && py < self.height {
+                        let packed = (252u32 << self.r_shift) | (254u32 << self.g_shift) | (255u32 << self.b_shift);
+                        unsafe { (self.fb_addr.add(py * self.fb_pitch + px * 4) as *mut u32).write_volatile(packed); }
+                    }
+                }
+            }
+            return;
+        }
         for row in 0..CURSOR_H {
             let py = self.cursor_y + row;
             if py >= self.height { break; }

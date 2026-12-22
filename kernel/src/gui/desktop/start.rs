@@ -378,7 +378,13 @@ impl Desktop {
                     18,
                     18,
                 );
-                self.draw_text_aa(r.x + 32, r.y + 6, name, 12, ink, r.w - 36);
+                let is_match = !self.start_search.is_empty()
+                    && name.to_ascii_lowercase().contains(&self.start_search.to_ascii_lowercase());
+                if is_match {
+                    self.draw_text_bold(r.x + 32, r.y + 6, name, 12, (20, 90, 168), r.w - 36);
+                } else {
+                    self.draw_text_aa(r.x + 32, r.y + 6, name, 12, ink, r.w - 36);
+                }
             }
         } else {
             for (i, (label, _)) in LEFT.iter().enumerate() {

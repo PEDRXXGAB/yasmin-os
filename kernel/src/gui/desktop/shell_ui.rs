@@ -44,6 +44,7 @@ impl Desktop {
             qoi::blit_fit(self.back_buf,self.width,self.height,icon,r.x+(r.w-size)/2,r.y+4,size,size);
             let tw = self.font.measure_width(label, 11);
             let tx = r.x + r.w.saturating_sub(tw) / 2;
+            self.draw_text_alpha(tx + 1, r.y + size + 8, label, 11, (8, 16, 26), 140, r.w);
             self.draw_text_shadow(tx, r.y + size + 7, label, 11, (254, 255, 255), r.w);
         }
         // Atalhos personalizados adicionados pelo usuario na Area de Trabalho
@@ -57,6 +58,7 @@ impl Desktop {
             qoi::blit_fit(self.back_buf, self.width, self.height, &self.theme.logo_orb, *cx+(w-size)/2, *cy+4, size, size);
             let tw = self.font.measure_width(label, 11);
             let tx = *cx + w.saturating_sub(tw) / 2;
+            self.draw_text_alpha(tx + 1, *cy + size + 8, label, 11, (8, 16, 26), 140, w);
             self.draw_text_shadow(tx, *cy + size+7, label, 11, (254, 255, 255), w);
         }
         self.draw_desktop_marquee();

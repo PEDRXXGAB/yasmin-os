@@ -88,19 +88,26 @@ impl Desktop {
     }
 
     pub(super) fn draw_run_dialog_content(&mut self, bx: usize, by: usize, bw: usize, bh: usize) {
-        self.fill_rect(bx + 1, by + 1, bw.saturating_sub(2), bh.saturating_sub(2), (242, 246, 252));
-        self.draw_text_bold(bx + 16, by + 14, "Digite o nome de um programa ou aplicativo do Yasmin OS:", 11, (22, 50, 86), bw - 32);
-        self.draw_text_aa(bx + 16, by + 32, "Exemplos: cmd, regedit, chrome, chess, racing, draw, solitaire, slides", 10, (78, 98, 122), bw - 32);
+        let bg = if self.dark_theme { (24, 30, 40) } else { (242, 246, 252) };
+        let title_col = if self.dark_theme { (214, 232, 252) } else { (22, 50, 86) };
+        let sub_col = if self.dark_theme { (152, 174, 198) } else { (78, 98, 122) };
+        let lbl_col = if self.dark_theme { (194, 218, 244) } else { (20, 42, 72) };
+        let inp_bg = if self.dark_theme { (16, 22, 30) } else { (255, 255, 255) };
+        let inp_fg = if self.dark_theme { (232, 242, 255) } else { (16, 36, 62) };
 
-        self.draw_text_bold(bx + 16, by + 62, "Abrir:", 12, (20, 42, 72), 54);
+        self.fill_rect(bx + 1, by + 1, bw.saturating_sub(2), bh.saturating_sub(2), bg);
+        self.draw_text_bold(bx + 16, by + 14, "Digite o nome de um programa ou aplicativo do Yasmin OS:", 11, title_col, bw - 32);
+        self.draw_text_aa(bx + 16, by + 32, "Exemplos: cmd, regedit, chrome, chess, racing, draw, solitaire, slides", 10, sub_col, bw - 32);
+
+        self.draw_text_bold(bx + 16, by + 62, "Abrir:", 12, lbl_col, 54);
         self.fill_rect(bx + 68, by + 56, bw.saturating_sub(86), 28, (76, 134, 198));
-        self.fill_rect(bx + 69, by + 57, bw.saturating_sub(88), 26, (255, 255, 255));
+        self.fill_rect(bx + 69, by + 57, bw.saturating_sub(88), 26, inp_bg);
         let disp = format!("{}|", self.run_input);
-        self.draw_text_aa(bx + 76, by + 63, &disp, 12, (16, 36, 62), bw.saturating_sub(100));
+        self.draw_text_aa(bx + 76, by + 63, &disp, 12, inp_fg, bw.saturating_sub(100));
 
         if !self.run_last.is_empty() {
-            let l = format!("Ultimo executado: {}", self.run_last);
-            self.draw_text_aa(bx + 16, by + 94, &l, 10, (82, 104, 128), bw - 32);
+            let l = format!("Ultimo (clique p/ preencher): {}", self.run_last);
+            self.draw_text_aa(bx + 16, by + 94, &l, 10, sub_col, bw - 32);
         }
 
         self.fill_vgrad(bx + bw.saturating_sub(196), by + 116, 86, 28, (54, 136, 212), (28, 92, 162));
@@ -110,6 +117,11 @@ impl Desktop {
     }
 
     pub(super) fn handle_run_dialog_click(&mut self, lx: usize, ly: usize, bw: usize, sh: &Shell) -> ClickAction {
+        if ly >= 90 && ly <= 110 && !self.run_last.is_empty() {
+            self.run_input = self.run_last.clone();
+            self.redraw_all(sh);
+            return ClickAction::None;
+        }
         if ly >= 116 && ly <= 144 {
             if lx >= bw.saturating_sub(196) && lx <= bw.saturating_sub(110) {
                 let cmd = self.run_input.clone();
@@ -130,20 +142,26 @@ impl Desktop {
         let cur = format!("Usuario ativo: {}  |  Nao Perturbe: {}", self.user_name, if self.dnd_mode { "ATIVO" } else { "Desligado" });
         self.draw_text_aa(bx + 16, by + 29, &cur, 10, (206, 236, 255), bw - 32);
 
-        self.fill_rect(bx + 1, by + 49, bw.saturating_sub(2), bh.saturating_sub(50), (246, 250, 255));
+        let bg = if self.dark_theme { (22, 28, 38) } else { (246, 250, 255) };
+        let card_act = if self.dark_theme { (36, 56, 82) } else { (216, 236, 255) };
+        let card_idle = if self.dark_theme { (30, 38, 50) } else { (236, 242, 250) };
+        let name_col = if self.dark_theme { (224, 238, 255) } else { (20, 48, 86) };
+        let desc_col = if self.dark_theme { (156, 178, 204) } else { (74, 96, 122) };
+        self.fill_rect(bx + 1, by + 49, bw.saturating_sub(2), bh.saturating_sub(50), bg);
 
         let accounts = [
-            ("Pedro", "Administrador • C:\\USERS\\PEDRO", (42, 134, 224)),
-            ("Convidado", "Conta Padrao • C:\\USERS\\CONVIDADO", (134, 68, 198)),
-            ("YasminDev", "Desenvolvedor • C:\\USERS\\YASMINDEV", (36, 152, 92)),
+            ("Pedro", "Administrador • C:\\USERS\\PEDRO", (42, 134, 224), "P"),
+            ("Convidado", "Conta Padrao • C:\\USERS\\CONVIDADO", (134, 68, 198), "C"),
+            ("YasminDev", "Desenvolvedor • C:\\USERS\\YASMINDEV", (36, 152, 92), "Y"),
         ];
-        for (i, (name, desc, col)) in accounts.iter().enumerate() {
+        for (i, (name, desc, col, init)) in accounts.iter().enumerate() {
             let ay = by + 62 + i * 52;
             let active = self.user_name.eq_ignore_ascii_case(name);
-            self.fill_rect(bx + 16, ay, bw.saturating_sub(32), 44, if active { (216, 236, 255) } else { (236, 242, 250) });
+            self.fill_rect(bx + 16, ay, bw.saturating_sub(32), 44, if active { card_act } else { card_idle });
             self.fill_rect(bx + 24, ay + 8, 28, 28, *col);
-            self.draw_text_bold(bx + 62, ay + 7, name, 12, (20, 48, 86), 200);
-            self.draw_text_aa(bx + 62, ay + 24, desc, 10, (74, 96, 122), 260);
+            self.draw_text_bold(bx + 33, ay + 14, init, 13, (255, 255, 255), 18);
+            self.draw_text_bold(bx + 62, ay + 7, name, 12, name_col, 200);
+            self.draw_text_aa(bx + 62, ay + 24, desc, 10, desc_col, 260);
             self.fill_rect(bx + bw.saturating_sub(114), ay + 10, 88, 24, if active { (36, 142, 78) } else { (48, 106, 174) });
             self.draw_text_bold(bx + bw.saturating_sub(100), ay + 15, if active { "Ativo" } else { "Trocar" }, 11, (255, 255, 255), 70);
         }
