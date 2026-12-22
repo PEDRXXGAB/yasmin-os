@@ -100,4 +100,22 @@ mod tests {
         assert_eq!(calc(32, 64), 50);
         assert_eq!(calc(100, 64), 100);
     }
+
+    #[test]
+    fn vfat_lfn_checksum_and_roundtrip() {
+        fn lfn_checksum(raw_83: &[u8; 11]) -> u8 {
+            let mut sum = 0u8;
+            for &b in raw_83 {
+                sum = (if (sum & 1) != 0 { 0x80u8 } else { 0u8 })
+                    .wrapping_add(sum >> 1)
+                    .wrapping_add(b);
+            }
+            sum
+        }
+        assert_eq!(lfn_checksum(b"LIMINE  CON"), 0x7E);
+        let name = "Meu Documento Longo.txt";
+        let units: Vec<u16> = name.encode_utf16().collect();
+        let decoded = String::from_utf16_lossy(&units);
+        assert_eq!(decoded, name);
+    }
 }

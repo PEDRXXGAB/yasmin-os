@@ -166,41 +166,48 @@ impl Fat32Volume {
         sum
     }
 
-    fn make_lfn_entry(name: &str, csum: u8) -> [u8; 32] {
-        let mut e = [0xFFu8; 32];
-        e[0] = 0x41; // Last LFN entry (1..=13 chars)
-        e[11] = 0x0F; // ATTR_LONG_NAME
-        e[12] = 0;
-        e[13] = csum;
-        e[26] = 0;
-        e[27] = 0;
-        let mut chars: [u16; 13] = [0xFFFF; 13];
-        let mut idx = 0usize;
-        for b in name.bytes().take(12) {
-            chars[idx] = b as u16;
-            idx += 1;
+    fn make_lfn_entries(name: &str, csum: u8) -> Vec<[u8; 32]> {
+        let mut units: Vec<u16> = name.encode_utf16().take(255).collect();
+        if units.len() % 13 != 0 || units.is_empty() {
+            units.push(0x0000);
         }
-        if idx < 13 {
-            chars[idx] = 0x0000;
-        }
+        let n_entries = (units.len() + 12) / 13;
         let offsets = [1usize, 3, 5, 7, 9, 14, 16, 18, 20, 22, 24, 28, 30];
-        for (i, &off) in offsets.iter().enumerate() {
-            wr_u16(&mut e, off, chars[i]);
+        let mut out = Vec::with_capacity(n_entries);
+        for rev in (0..n_entries).rev() {
+            let mut e = [0xFFu8; 32];
+            let seq = (rev + 1) as u8;
+            e[0] = if rev + 1 == n_entries { 0x40 | seq } else { seq };
+            e[11] = 0x0F; // ATTR_LONG_NAME
+            e[12] = 0;
+            e[13] = csum;
+            e[26] = 0;
+            e[27] = 0;
+            let start = rev * 13;
+            for (i, &off) in offsets.iter().enumerate() {
+                let val = if start + i < units.len() { units[start + i] } else { 0xFFFF };
+                wr_u16(&mut e, off, val);
+            }
+            out.push(e);
         }
-        e
+        out
     }
 
     pub fn write_lfn_file(&self, dir_cluster: u32, lfn_name: &str, data: &[u8]) -> Result<(), &'static str> {
         let (raw_83, display) = format_83_name(lfn_name, false)?;
+        let lfn_entries = Self::make_lfn_entries(lfn_name, Self::lfn_checksum(&raw_83));
+        let need = lfn_entries.len() + 1;
         if let Some((loc, entry)) = self.find_slot(dir_cluster, &raw_83)? {
-            if loc.offset < 32 || entry[11] & 0x10 != 0 {
+            if loc.offset < lfn_entries.len() * 32 || entry[11] & 0x10 != 0 {
                 return Err("Conflito com nome longo na partição EFI");
             }
             let mut buf = vec![0; self.cluster_bytes()];
             self.read_cluster(loc.cluster, &mut buf)?;
-            let expected = Self::make_lfn_entry(lfn_name, Self::lfn_checksum(&raw_83));
-            if buf[loc.offset-32..loc.offset] != expected {
-                return Err("Conflito com nome longo na partição EFI");
+            for (k, expected) in lfn_entries.iter().enumerate() {
+                let pos = loc.offset - (lfn_entries.len() - k) * 32;
+                if &buf[pos..pos + 32] != expected {
+                    return Err("Conflito com nome longo na partição EFI");
+                }
             }
             self.write_file_in_dir(dir_cluster, &display, data, false)?;
             return Ok(());
@@ -210,11 +217,14 @@ impl Fat32Volume {
         let mut buf = vec![0u8; cb];
         let dir = self.norm_dir(dir_cluster);
         self.read_cluster(dir, &mut buf)?;
-        for off in (0..cb.saturating_sub(32)).step_by(32) {
-            if buf[off] == 0x00 && buf[off + 32] == 0x00 {
-                let csum = Self::lfn_checksum(&raw_83);
-                buf[off..off + 32].copy_from_slice(&Self::make_lfn_entry(lfn_name, csum));
-                buf[off + 32..off + 64].copy_from_slice(&Self::make_entry(&raw_83, 0x20, first_clus, data.len() as u32));
+        let max_off = cb.saturating_sub(need * 32);
+        for off in (0..=max_off).step_by(32) {
+            if (0..need).all(|k| buf[off + k * 32] == 0x00) {
+                for (k, ent) in lfn_entries.iter().enumerate() {
+                    buf[off + k * 32..off + (k + 1) * 32].copy_from_slice(ent);
+                }
+                let sf_off = off + lfn_entries.len() * 32;
+                buf[sf_off..sf_off + 32].copy_from_slice(&Self::make_entry(&raw_83, 0x20, first_clus, data.len() as u32));
                 self.write_cluster(dir, &buf)?;
                 return Ok(());
             }
@@ -619,6 +629,8 @@ impl Fat32Volume {
         let mut entries = Vec::new();
         let cb = self.cluster_bytes();
         let mut buf = vec![0u8; cb];
+        let mut lfn_parts: Vec<(u8, [u16; 13])> = Vec::new();
+        let mut lfn_csum: u8 = 0;
 
         let mut cur = Some(self.norm_dir(start_cluster));
         for _ in 0..4096 {
@@ -628,10 +640,53 @@ impl Fat32Volume {
             }
             for chunk in buf.chunks_exact(32) {
                 if chunk[0] == 0x00 { return entries; }
-                if chunk[0] == 0xE5 { continue; }
+                if chunk[0] == 0xE5 {
+                    lfn_parts.clear();
+                    continue;
+                }
                 let attr = chunk[11];
-                if attr == 0x0F || (attr & 0x08) != 0 { continue; }
-                let name = parse_83_name(&chunk[0..11]);
+                if attr == 0x0F {
+                    let ord = chunk[0];
+                    let seq = ord & 0x1F;
+                    if (ord & 0x40) != 0 {
+                        lfn_parts.clear();
+                        lfn_csum = chunk[13];
+                    }
+                    if seq >= 1 && chunk[13] == lfn_csum {
+                        let offsets = [1usize, 3, 5, 7, 9, 14, 16, 18, 20, 22, 24, 28, 30];
+                        let mut chars = [0xFFFFu16; 13];
+                        for (i, &off) in offsets.iter().enumerate() {
+                            chars[i] = rd_u16(chunk, off);
+                        }
+                        lfn_parts.push((seq, chars));
+                    } else {
+                        lfn_parts.clear();
+                    }
+                    continue;
+                }
+                if (attr & 0x08) != 0 {
+                    lfn_parts.clear();
+                    continue;
+                }
+                let raw_83: [u8; 11] = chunk[0..11].try_into().unwrap_or([b' '; 11]);
+                let lfn_name = if !lfn_parts.is_empty() && lfn_csum == Self::lfn_checksum(&raw_83) {
+                    lfn_parts.sort_by_key(|(seq, _)| *seq);
+                    let mut utf16 = Vec::new();
+                    'outer: for (_, chars) in &lfn_parts {
+                        for &u in chars {
+                            if u == 0x0000 || u == 0xFFFF {
+                                break 'outer;
+                            }
+                            utf16.push(u);
+                        }
+                    }
+                    let s = String::from_utf16_lossy(&utf16);
+                    (!s.is_empty()).then_some(s)
+                } else {
+                    None
+                };
+                lfn_parts.clear();
+                let name = lfn_name.unwrap_or_else(|| parse_83_name(&chunk[0..11]));
                 if name.is_empty() || name == "." { continue; }
                 let mut first_cluster = ((rd_u16(chunk, 20) as u32) << 16) | (rd_u16(chunk, 26) as u32);
                 if first_cluster == 0 { first_cluster = self.root_cluster; }
