@@ -167,58 +167,72 @@ impl Desktop {
 
     // ---- PAINEL DE CONTROLE ESTILO WINDOWS VISTA ----
 
-    pub(super) fn draw_control_panel_content(&mut self, bx: usize, by: usize, bw: usize, _bh: usize) {
-        self.draw_vista_command_bar(bx, by, bw, "Painel de Controle   •   Configurações do Yasmin OS");
-        let cy = by + 36;
-        let heading_col = if self.dark_theme { (186, 156, 255) } else { (96, 52, 198) };
-        let card_border = if self.dark_theme { (64, 66, 92) } else { (204, 206, 224) };
-        let (card_top, card_bot) = if self.dark_theme {
-            ((36, 38, 54), (26, 28, 42))
+    fn control_panel_card_rect(bx: usize, by: usize, bw: usize, i: usize) -> (usize, usize, usize, usize) {
+        let cy = by + 76;
+        let single_col = bw < 460;
+        if single_col {
+            (bx + 16, cy + i * 58, bw.saturating_sub(32), 52)
         } else {
-            ((252, 252, 255), (240, 238, 250))
-        };
-        let title_col = if self.dark_theme { (236, 234, 252) } else { (58, 32, 128) };
-        let sub_col = if self.dark_theme { (164, 168, 192) } else { (84, 86, 108) };
-        self.draw_text_bold(bx + 18, cy, "Ajustar as configurações do computador", 15, heading_col, bw - 36);
+            let cw = (bw.saturating_sub(48)) / 2;
+            let px = bx + 18 + (i % 2) * (cw + 12);
+            let py = cy + (i / 2) * 76;
+            (px, py, cw, 64)
+        }
+    }
+
+    pub(super) fn draw_control_panel_content(&mut self, bx: usize, by: usize, bw: usize, bh: usize) {
+        let dark = self.dark_theme;
+        let bg = if dark { (24, 26, 36) } else { (248, 248, 252) };
+        let heading_col = if dark { (186, 156, 255) } else { (96, 52, 198) };
+        let sub_hdr_col = if dark { (164, 168, 192) } else { (84, 86, 108) };
+        let title_col = if dark { (238, 240, 250) } else { (32, 26, 56) };
+        let sub_col = if dark { (164, 168, 192) } else { (84, 86, 108) };
+        let sep_col = if dark { (62, 64, 88) } else { (208, 208, 224) };
+
+        self.fill_rect(bx + 1, by + 27, bw.saturating_sub(2), bh.saturating_sub(28), bg);
+        self.draw_vista_command_bar(bx, by, bw, "Painel de Controle   •   Configurações do Yasmin OS");
+        self.draw_text_bold(bx + 18, by + 36, "Ajustar as configurações do computador", 15, heading_col, bw.saturating_sub(36));
+        self.draw_text_aa(bx + 18, by + 56, "Escolha uma categoria abaixo para personalizar o sistema", 11, sub_hdr_col, bw.saturating_sub(36));
+        self.fill_rect(bx + 18, by + 70, bw.saturating_sub(36), 1, sep_col);
 
         let items = [
-            ("Yasmin Store (Apps & Jogos)", "Instalar Snake, Paint v2, Minas, HTTPD"),
-            ("Aparência, Vidro & Bolhas", "Trocar wallpaper, cor Aero e telas"),
-            ("Yasmin Update (GitHub)", "Verificar atualizações via TLS 1.3"),
-            ("Teclado Virtual (OSK)", "Abrir teclado clicável na tela"),
-            ("Áudio, Rede & Wi-Fi", "Volume, microfone e DHCP/Ethernet"),
-            ("Protetor de Tela (Bolhas)", "Iniciar Bolhas Aero imediatamente"),
+            ("Yasmin Store", "Apps e jogos locais"),
+            ("Aparência e Temas", "Papel de parede, vidro e cor"),
+            ("Yasmin Update", "Atualizações via GitHub TLS"),
+            ("Teclado Virtual (OSK)", "Teclado clicável na tela"),
+            ("Áudio, Rede e Wi-Fi", "Volume, microfone e conexão"),
+            ("Protetor de Tela", "Bolhas Aero em tela cheia"),
         ];
-        let cw = (bw.saturating_sub(48)) / 2;
         let (mx, my) = (self.cursor_x, self.cursor_y);
         for (i, (t, sub)) in items.iter().enumerate() {
-            let px = bx + 18 + (i % 2) * (cw + 12);
-            let py = cy + 34 + (i / 2) * 76;
-            let hov = mx >= px && mx < px + cw && my >= py && my < py + 64;
-            let border = if hov {
-                if self.dark_theme { (96, 158, 224) } else { (88, 162, 228) }
-            } else {
-                card_border
+            let (px, py, cw, ch) = Self::control_panel_card_rect(bx, by, bw, i);
+            if py + ch > by + bh.saturating_sub(6) {
+                break;
+            }
+            let hov = mx >= px && mx < px + cw && my >= py && my < py + ch;
+            gfx::draw_yasmin_pill(self.back_buf, self.width, self.height, px, py, cw, ch, false, hov, dark);
+            let icon_sz = if ch < 58 { 26 } else { 32 };
+            let icon_y = py + (ch.saturating_sub(icon_sz)) / 2;
+            let icon = match i {
+                0 => &self.theme.logo_orb,
+                1 => &self.theme.control,
+                2 => &self.theme.browser,
+                3 => &self.theme.console,
+                4 => &self.theme.tray_network,
+                _ => &self.theme.sunset,
             };
-            let (ct, cb) = if hov {
-                if self.dark_theme { ((46, 62, 84), (32, 44, 62)) } else { ((255, 255, 255), (218, 238, 254)) }
-            } else {
-                (card_top, card_bot)
-            };
-            self.fill_rect(px, py, cw, 64, border);
-            self.fill_vgrad(px + 1, py + 1, cw - 2, 62, ct, cb);
-            self.draw_text_bold(px + 14, py + 14, t, 13, title_col, cw - 24);
-            self.draw_text_aa(px + 14, py + 36, sub, 11, sub_col, cw - 24);
+            crate::gui::qoi::blit_fit(self.back_buf, self.width, self.height, icon, px + 12, icon_y, icon_sz, icon_sz);
+            let tx = px + 12 + icon_sz + 10;
+            let tw = cw.saturating_sub(icon_sz + 30);
+            self.draw_text_bold(tx, py + if ch < 58 { 9 } else { 14 }, t, 13, title_col, tw);
+            self.draw_text_aa(tx, py + if ch < 58 { 27 } else { 35 }, sub, 11, sub_col, tw);
         }
     }
 
     pub(super) fn handle_control_panel_click(&mut self, mx: usize, my: usize, bx: usize, by: usize, bw: usize, sh: &Shell) {
-        let cy = by + 36;
-        let cw = (bw.saturating_sub(48)) / 2;
         for i in 0..6 {
-            let px = bx + 18 + (i % 2) * (cw + 12);
-            let py = cy + 34 + (i / 2) * 76;
-            if mx >= px && mx < px + cw && my >= py && my < py + 64 {
+            let (px, py, cw, ch) = Self::control_panel_card_rect(bx, by, bw, i);
+            if mx >= px && mx < px + cw && my >= py && my < py + ch {
                 match i {
                     0 => self.open_or_focus(WindowId::Store, sh),
                     1 => self.open_or_focus(WindowId::Personalize, sh),

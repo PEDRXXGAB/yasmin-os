@@ -185,35 +185,35 @@ impl Desktop {
         let dw = self.font.measure_width(date_s.as_str(), 14);
         self.draw_text_shadow((self.width.saturating_sub(dw)) / 2, 98, date_s.as_str(), 14, (214, 232, 248), 320);
 
-        let (cw_box, ch_box) = (380usize, 290usize);
+        let (cw_box, ch_box) = (380usize, 304usize);
         let cx = (self.width.saturating_sub(cw_box)) / 2;
         let cy = (self.height.saturating_sub(ch_box)) / 2 + 24;
         gfx::draw_soft_shadow(self.back_buf, self.width, self.height, cx as i32, cy as i32, cw_box as i32, ch_box as i32, self.height, true);
-        let (tint,light)=self.glass_tint_colors();
+        let (tint, light) = self.glass_tint_colors();
         for y in 0..ch_box {
-            let shade=gfx::lerp_rgb(light,(25,38,61),(y*255/ch_box) as u32);
+            let shade = gfx::lerp_rgb((52, 36, 86), (20, 18, 34), (y * 255 / ch_box) as u32);
             for x in 0..cw_box {
-                let coverage=gfx::rrect_coverage(x as i32,y as i32,cw_box as i32,ch_box as i32,13,13);
-                if coverage==0{continue;}
-                let edge=x.min(cw_box-1-x).min(y.min(ch_box-1-y));
-                let (rgb,a)=match edge{
-                    0=>((17,28,48),214u16),
-                    1=>(light,184),
-                    _=>(gfx::lerp_rgb(shade,tint,37),if y<79{99}else{133}),
+                let coverage = gfx::rrect_coverage(x as i32, y as i32, cw_box as i32, ch_box as i32, 13, 13);
+                if coverage == 0 { continue; }
+                let edge = x.min(cw_box - 1 - x).min(y.min(ch_box - 1 - y));
+                let (rgb, a) = match edge {
+                    0 => ((24, 18, 42), 232u16),
+                    1 => (gfx::lerp_rgb(light, (226, 212, 255), 160), 205),
+                    _ => (gfx::lerp_rgb(shade, tint, 28), if y < 84 { 172 } else { 208 }),
                 };
-                self.blend_px(cx+x,cy+y,rgb.0,rgb.1,rgb.2,(a*u16::from(coverage)/255) as u8);
+                self.blend_px(cx + x, cy + y, rgb.0, rgb.1, rgb.2, (a * u16::from(coverage) / 255) as u8);
             }
         }
 
-        // Quadro do avatar com logo original roxo/rosa do Yasmin OS
+        // Quadro do avatar com anel roxo Aero do Yasmin OS
         let av_x = cx + (cw_box - 82) / 2;
-        let av_y = cy + 26;
-        self.fill_vgrad(av_x, av_y, 82, 82, (236, 246, 255), (124, 152, 182));
-        self.fill_rect(av_x + 3, av_y + 3, 76, 76, (22, 28, 42));
+        let av_y = cy + 24;
+        self.fill_vgrad(av_x, av_y, 82, 82, (206, 178, 255), (104, 56, 212));
+        self.fill_rect(av_x + 3, av_y + 3, 76, 76, (24, 20, 38));
         qoi::blit_rgba(self.back_buf, self.width, self.height, &self.theme.logo_big, (av_x + 7) as i32, (av_y + 7) as i32);
 
         let uname = self.user_name.clone();
-        let uw = self.font.measure_width_ex(&uname, 18, true);
+        let uw = self.font.measure_width_ex(&uname, 18, true).min(cw_box - 24);
         self.draw_text_shadow_bold(cx + (cw_box.saturating_sub(uw)) / 2, av_y + 92, &uname, 18, (255, 255, 255), cw_box - 24);
 
         let sub = if !self.password_required() {
@@ -222,7 +222,7 @@ impl Desktop {
             "Digite sua senha para desbloquear"
         };
         let sw = self.font.measure_width(sub, 12);
-        self.draw_text_aa(cx + (cw_box.saturating_sub(sw)) / 2, av_y + 118, sub, 12, (194, 222, 244), cw_box - 24);
+        self.draw_text_aa(cx + (cw_box.saturating_sub(sw)) / 2, av_y + 118, sub, 12, (218, 206, 248), cw_box - 24);
 
         // Campo de senha + Botao Entrar (ou botao direto se sem senha!)
         let inp_x = cx + 46;
@@ -233,25 +233,28 @@ impl Desktop {
             let bx = cx + (cw_box - 180) / 2;
             let hov = mx >= bx && mx < bx + 180 && my >= inp_y && my < inp_y + 32;
             gfx::draw_yasmin_pill(self.back_buf, self.width, self.height, bx, inp_y, 180, 32, true, hov, true);
-            self.draw_text_shadow_bold(bx + 42, inp_y + 8, "Desbloquear", 13, (255, 255, 255), 140);
+            self.draw_text_shadow_bold(bx + 46, inp_y + 8, "Desbloquear", 13, (255, 255, 255), 140);
         } else {
-            self.fill_rect(inp_x, inp_y, inp_w, 28, (96, 134, 170));
+            self.fill_rect(inp_x, inp_y, inp_w, 28, (158, 118, 248));
             self.fill_rect(inp_x + 1, inp_y + 1, inp_w - 2, 26, (255, 255, 255));
             let shown = if self.login_show_pw {
-                self.login_input.clone()
+                format!("{}|", self.login_input)
+            } else if self.login_input.is_empty() {
+                String::new()
             } else {
-                "*".repeat(self.login_input.chars().count().min(20))
+                format!("{}|", "*".repeat(self.login_input.chars().count().min(20)))
             };
             if shown.is_empty() {
-                self.draw_text_aa(inp_x + 10, inp_y + 7, "Senha...", 12, (132, 150, 168), inp_w - 42);
+                self.draw_text_aa(inp_x + 10, inp_y + 7, "Senha... |", 12, (124, 118, 148), inp_w - 42);
             } else if self.login_show_pw {
-                self.draw_text_aa(inp_x + 10, inp_y + 7, &shown, 12, (24, 38, 56), inp_w - 42);
+                self.draw_text_aa(inp_x + 10, inp_y + 7, &shown, 12, (28, 22, 48), inp_w - 42);
             } else {
-                self.draw_text_bold(inp_x + 10, inp_y + 7, &shown, 14, (24, 38, 56), inp_w - 42);
+                self.draw_text_bold(inp_x + 10, inp_y + 7, &shown, 14, (28, 22, 48), inp_w - 42);
             }
             let eye_x = inp_x + inp_w - 28;
-            self.fill_rect(eye_x, inp_y + 3, 24, 22, if self.login_show_pw { (214, 234, 252) } else { (236, 242, 248) });
-            self.draw_text_bold(eye_x + 4, inp_y + 7, if self.login_show_pw { "O" } else { "*" }, 11, (38, 74, 114), 18);
+            let eye_hov = mx >= eye_x && mx < eye_x + 24 && my >= inp_y + 3 && my < inp_y + 25;
+            gfx::draw_yasmin_pill(self.back_buf, self.width, self.height, eye_x, inp_y + 3, 24, 22, self.login_show_pw, eye_hov, false);
+            self.draw_text_bold(eye_x + 6, inp_y + 6, if self.login_show_pw { "O" } else { "*" }, 11, (72, 34, 158), 16);
 
             let btn_x = inp_x + inp_w + 8;
             let btn_hov = mx >= btn_x && mx < btn_x + 70 && my >= inp_y && my < inp_y + 28;
@@ -264,24 +267,28 @@ impl Desktop {
             let secs = (self.login_lockout_until - now + 99) / 100;
             let err = format!("Muitas tentativas. Aguarde {}s.", secs);
             let ew = self.font.measure_width(&err, 11);
-            self.draw_text_bold(cx + (cw_box.saturating_sub(ew)) / 2, inp_y + 38, &err, 11, (255, 198, 120), cw_box - 16);
+            let ex = cx + (cw_box.saturating_sub(ew)) / 2;
+            self.fill_rect_alpha(ex.saturating_sub(10), inp_y + 38, ew + 20, 22, (64, 42, 16), 215);
+            self.draw_text_bold(ex, inp_y + 42, &err, 11, (255, 212, 134), cw_box - 16);
         } else if self.login_error {
             let err = "Senha incorreta.";
             let ew = self.font.measure_width(err, 11);
-            self.draw_text_bold(cx + (cw_box.saturating_sub(ew)) / 2, inp_y + 38, err, 11, (255, 148, 142), cw_box - 16);
+            let ex = cx + (cw_box.saturating_sub(ew)) / 2;
+            self.fill_rect_alpha(ex.saturating_sub(10), inp_y + 38, ew + 20, 22, (74, 20, 24), 215);
+            self.draw_text_bold(ex, inp_y + 42, err, 11, (255, 174, 168), cw_box - 16);
         }
 
         // Botao inferior esquerdo: Trocar Usuario (Pedro Admin / Convidado)
         let sw_x = 20usize;
         let sw_y = self.height.saturating_sub(42);
         let sw_hov = mx >= sw_x && mx < sw_x + 206 && my >= sw_y && my < sw_y + 28;
-        self.fill_rect_alpha(sw_x, sw_y, 206, 28, if sw_hov { (42, 72, 108) } else { (20, 32, 48) }, if sw_hov { 225 } else { 195 });
+        gfx::draw_yasmin_pill(self.back_buf, self.width, self.height, sw_x, sw_y, 206, 28, false, sw_hov, true);
         let sw_lbl = if self.user_name.eq_ignore_ascii_case("Convidado") {
             "Trocar para a conta local"
         } else {
             "Trocar para Convidado"
         };
-        self.draw_text_shadow(sw_x + 14, sw_y + 7, sw_lbl, 12, (226, 242, 255), 186);
+        self.draw_text_shadow(sw_x + 14, sw_y + 7, sw_lbl, 12, (238, 232, 255), 186);
 
     }
 
@@ -356,10 +363,10 @@ impl Desktop {
     }
 
     pub(super) fn handle_lock_click(&mut self, mx: usize, my: usize, sh: &Shell) {
-        let (cw_box, ch_box) = (380usize, 290usize);
+        let (cw_box, ch_box) = (380usize, 304usize);
         let cx = (self.width.saturating_sub(cw_box)) / 2;
         let cy = (self.height.saturating_sub(ch_box)) / 2 + 24;
-        let inp_y = cy + 26 + 146;
+        let inp_y = cy + 24 + 146;
         if !self.password_required() {
             let bx = cx + (cw_box - 180) / 2;
             if mx >= bx && mx < bx + 180 && my >= inp_y && my < inp_y + 32 {
