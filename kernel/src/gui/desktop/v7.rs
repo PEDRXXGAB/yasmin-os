@@ -266,14 +266,12 @@ impl Desktop {
             self.fill_rect_alpha(dx, dy, dw, 1, (255, 176, 64), 200);
             self.draw_text_bold(dx + 7, dy + 3, &dim, 11, (255, 246, 224), dw.saturating_sub(12));
         } else {
-            self.draw_text_bold(
-                18,
-                18,
-                "Arraste para capturar | Esc cancela",
-                14,
-                (255, 255, 255),
-                360,
-            );
+            let hint = "Arraste para recortar   •   Esc para cancelar";
+            let hw = self.font.measure_width(hint, 12);
+            let hx = (self.width.saturating_sub(hw)) / 2;
+            self.fill_rect_alpha(hx.saturating_sub(14), 12, hw + 28, 28, (14, 22, 34), 205);
+            self.fill_rect_alpha(hx.saturating_sub(14), 12, hw + 28, 1, (112, 186, 246), 190);
+            self.draw_text_bold(hx, 19, hint, 12, (244, 250, 255), hw + 8);
         }
     }
     pub fn snip_mouse(&mut self, ms: &crate::drivers::mouse::MouseSnapshot, sh: &Shell) -> bool {

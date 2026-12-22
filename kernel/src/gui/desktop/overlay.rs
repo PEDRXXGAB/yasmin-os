@@ -216,7 +216,7 @@ impl Desktop {
                 self.draw_text_aa(x + w.saturating_sub(sw + 12), row + 6, sc, 10, sc_col, sw + 4);
             }
             if item.action==ContextAction::DesktopView {
-                self.draw_text_bold(x+w-21,row+4,"›",14,(25,67,101),14);
+                self.draw_text_bold(x+w-21,row+4,"›",14,if self.dark_theme { (186, 218, 252) } else { (25, 67, 101) },14);
             }
         }
     }
@@ -733,6 +733,7 @@ impl Desktop {
             let is_sel = i == at.selected;
             if is_sel {
                 gfx::draw_vista_selection_pill(self.back_buf, self.width, self.height, tx, ty, tw, tile_h, true);
+                self.fill_rect_alpha(tx + 1, ty + 1, tw.saturating_sub(2), 1, (226, 246, 255), 210);
             } else {
                 self.fill_rect_alpha(tx, ty, tw, tile_h, (255, 255, 255), 115);
             }

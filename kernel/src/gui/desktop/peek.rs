@@ -293,11 +293,11 @@ impl Desktop {
                     0 => ((17, 32, 49), 218),
                     1 => (
                         if row < HEADER {
-                            (248, 254, 255)
+                            (250, 255, 255)
                         } else {
-                            (169, 206, 234)
+                            (182, 218, 246)
                         },
-                        210,
+                        235,
                     ),
                     _ if row < HEADER => (color, self.glass_alpha(156)),
                     _ => (color, self.glass_alpha(144)),

@@ -110,9 +110,14 @@ impl Desktop {
             self.draw_text_aa(bx + 16, by + 94, &l, 10, sub_col, bw - 32);
         }
 
-        self.fill_vgrad(bx + bw.saturating_sub(196), by + 116, 86, 28, (54, 136, 212), (28, 92, 162));
+        let (mx, my) = (self.cursor_x, self.cursor_y);
+        let ok_x = bx + bw.saturating_sub(196);
+        let ca_x = bx + bw.saturating_sub(100);
+        let ok_hov = mx >= ok_x && mx < ok_x + 86 && my >= by + 116 && my < by + 144;
+        let ca_hov = mx >= ca_x && mx < ca_x + 84 && my >= by + 116 && my < by + 144;
+        self.fill_vgrad(ok_x, by + 116, 86, 28, if ok_hov { (78, 162, 238) } else { (54, 136, 212) }, (28, 92, 162));
         self.draw_text_bold(bx + bw.saturating_sub(168), by + 123, "OK", 12, (255, 255, 255), 50);
-        self.fill_rect(bx + bw.saturating_sub(100), by + 116, 84, 28, (112, 128, 148));
+        self.fill_rect(ca_x, by + 116, 84, 28, if ca_hov { (134, 152, 174) } else { (112, 128, 148) });
         self.draw_text_bold(bx + bw.saturating_sub(84), by + 123, "Cancelar", 11, (255, 255, 255), 68);
     }
 
@@ -154,6 +159,7 @@ impl Desktop {
             ("Convidado", "Conta Padrao • C:\\USERS\\CONVIDADO", (134, 68, 198), "C"),
             ("YasminDev", "Desenvolvedor • C:\\USERS\\YASMINDEV", (36, 152, 92), "Y"),
         ];
+        let (mx, my) = (self.cursor_x, self.cursor_y);
         for (i, (name, desc, col, init)) in accounts.iter().enumerate() {
             let ay = by + 62 + i * 52;
             let active = self.user_name.eq_ignore_ascii_case(name);
@@ -162,12 +168,23 @@ impl Desktop {
             self.draw_text_bold(bx + 33, ay + 14, init, 13, (255, 255, 255), 18);
             self.draw_text_bold(bx + 62, ay + 7, name, 12, name_col, 200);
             self.draw_text_aa(bx + 62, ay + 24, desc, 10, desc_col, 260);
-            self.fill_rect(bx + bw.saturating_sub(114), ay + 10, 88, 24, if active { (36, 142, 78) } else { (48, 106, 174) });
+            let bx_btn = bx + bw.saturating_sub(114);
+            let hov = !active && mx >= bx_btn && mx < bx_btn + 88 && my >= ay + 10 && my < ay + 34;
+            let btn_col = if active { (36, 142, 78) } else if hov { (66, 132, 208) } else { (48, 106, 174) };
+            self.fill_rect(bx_btn, ay + 10, 88, 24, btn_col);
             self.draw_text_bold(bx + bw.saturating_sub(100), ay + 15, if active { "Ativo" } else { "Trocar" }, 11, (255, 255, 255), 70);
         }
 
         // Botao Modo Nao Perturbe (Focus Assist)
-        self.fill_rect(bx + 16, by + 226, 224, 28, if self.dnd_mode { (176, 54, 72) } else { (68, 88, 118) });
+        let dnd_hov = mx >= bx + 16 && mx < bx + 240 && my >= by + 226 && my < by + 254;
+        let dnd_col = if self.dnd_mode {
+            if dnd_hov { (204, 68, 86) } else { (176, 54, 72) }
+        } else if dnd_hov {
+            (88, 114, 148)
+        } else {
+            (68, 88, 118)
+        };
+        self.fill_rect(bx + 16, by + 226, 224, 28, dnd_col);
         self.draw_text_bold(bx + 28, by + 233, if self.dnd_mode { "Desligar Nao Perturbe" } else { "Ativar Modo Nao Perturbe" }, 11, (255, 255, 255), 204);
     }
 

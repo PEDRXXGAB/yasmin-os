@@ -199,7 +199,7 @@ impl Desktop {
                 let (c, alpha) = if x == 0 || x + 1 == b.w || y + 1 == b.h || cov < 200 {
                     ((26, 42, 57), 188)
                 } else if x == 1 || x + 2 == b.w || y == 0 || y + 2 == b.h {
-                    ((255, 255, 255), if active { 154 } else { 97 })
+                    ((255, 255, 255), if hot { 215 } else if active { 154 } else { 97 })
                 } else {
                     (
                         color,

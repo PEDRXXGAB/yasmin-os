@@ -180,11 +180,23 @@ impl Desktop {
             ("Protetor de Tela (Bolhas)", "Iniciar Bolhas Aero imediatamente"),
         ];
         let cw = (bw.saturating_sub(48)) / 2;
+        let (mx, my) = (self.cursor_x, self.cursor_y);
         for (i, (t, sub)) in items.iter().enumerate() {
             let px = bx + 18 + (i % 2) * (cw + 12);
             let py = cy + 34 + (i / 2) * 76;
-            self.fill_rect(px, py, cw, 64, card_border);
-            self.fill_vgrad(px + 1, py + 1, cw - 2, 62, card_top, card_bot);
+            let hov = mx >= px && mx < px + cw && my >= py && my < py + 64;
+            let border = if hov {
+                if self.dark_theme { (96, 158, 224) } else { (88, 162, 228) }
+            } else {
+                card_border
+            };
+            let (ct, cb) = if hov {
+                if self.dark_theme { ((46, 62, 84), (32, 44, 62)) } else { ((255, 255, 255), (218, 238, 254)) }
+            } else {
+                (card_top, card_bot)
+            };
+            self.fill_rect(px, py, cw, 64, border);
+            self.fill_vgrad(px + 1, py + 1, cw - 2, 62, ct, cb);
             self.draw_text_bold(px + 14, py + 14, t, 13, title_col, cw - 24);
             self.draw_text_aa(px + 14, py + 36, sub, 11, sub_col, cw - 24);
         }
@@ -237,8 +249,9 @@ impl Desktop {
 
         // Barra de progresso estilo Vista
         let pw = bw.saturating_sub(40);
-        self.fill_rect(bx + 20, cy + 56, pw, 18, (168, 192, 214));
-        self.fill_rect(bx + 21, cy + 57, pw.saturating_sub(2), 16, (238, 244, 250));
+        let (tr_edge, tr_bg) = if self.dark_theme { ((62, 78, 98), (24, 32, 44)) } else { ((168, 192, 214), (238, 244, 250)) };
+        self.fill_rect(bx + 20, cy + 56, pw, 18, tr_edge);
+        self.fill_rect(bx + 21, cy + 57, pw.saturating_sub(2), 16, tr_bg);
         let fill = ((self.update_progress as usize) * pw.saturating_sub(2)) / 100;
         if fill > 0 {
             self.fill_vgrad(bx + 21, cy + 57, fill, 16, (94, 214, 112), (34, 158, 58));
@@ -246,12 +259,15 @@ impl Desktop {
 
         // Botao Verificar Atualizacoes no GitHub + Botao Instalar OTA na Particao UEFI
         let btn_y = cy + 94;
+        let (mx, my) = (self.cursor_x, self.cursor_y);
+        let b1_hov = mx >= bx + 20 && mx < bx + 244 && my >= btn_y && my < btn_y + 32;
+        let b2_hov = mx >= bx + 256 && mx < bx + 484 && my >= btn_y && my < btn_y + 32;
         self.fill_rect(bx + 20, btn_y, 224, 32, (28, 106, 178));
-        self.fill_vgrad(bx + 21, btn_y + 1, 222, 30, (74, 164, 236), (28, 106, 178));
+        self.fill_vgrad(bx + 21, btn_y + 1, 222, 30, if b1_hov { (98, 186, 252) } else { (74, 164, 236) }, (28, 106, 178));
         self.draw_text_shadow_bold(bx + 32, btn_y + 9, "Verificar no GitHub (TLS)", 12, (255, 255, 255), 206);
 
         self.fill_rect(bx + 256, btn_y, 228, 32, (28, 134, 72));
-        self.fill_vgrad(bx + 257, btn_y + 1, 226, 30, (72, 186, 108), (24, 126, 62));
+        self.fill_vgrad(bx + 257, btn_y + 1, 226, 30, if b2_hov { (94, 212, 132) } else { (72, 186, 108) }, (24, 126, 62));
         self.draw_text_shadow_bold(bx + 268, btn_y + 9, "Atualizar Kernel UEFI (OTA)", 12, (255, 255, 255), 210);
     }
 

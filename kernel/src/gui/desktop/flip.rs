@@ -278,6 +278,12 @@ impl Desktop {
             project(self.back_buf, self.width, self.height, surface, src, p);
         }
         self.flip_surface = Some(surface);
+        let hint = "Tab / Setas: alternar   •   Enter: focar   •   Esc: fechar";
+        let hw = self.font.measure_width(hint, 11);
+        let hx = (self.width.saturating_sub(hw)) / 2;
+        let hy = self.bar_y.saturating_sub(28);
+        self.fill_rect_alpha(hx.saturating_sub(12), hy.saturating_sub(4), hw + 24, 22, (12, 24, 42), 175);
+        self.draw_text_shadow(hx, hy, hint, 11, (226, 242, 255), hw + 8);
     }
 }
 
