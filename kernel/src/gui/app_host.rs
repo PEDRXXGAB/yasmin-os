@@ -64,6 +64,7 @@ struct AppWindowManager {
 }
 
 static SYNC_NEEDED: AtomicBool = AtomicBool::new(false);
+static PICKER_PENDING: AtomicBool = AtomicBool::new(false);
 static EVENT_READY_MASK: AtomicU32 = AtomicU32::new(0);
 
 static APP_WM: Mutex<AppWindowManager> = Mutex::new(AppWindowManager {
@@ -77,8 +78,31 @@ pub fn needs_compositor_sync() -> bool {
 }
 
 #[inline]
-pub fn clear_sync_flag() {
-    SYNC_NEEDED.store(false, Ordering::Release);
+pub fn take_sync_flag() -> bool {
+    SYNC_NEEDED.swap(false, Ordering::AcqRel)
+}
+
+#[inline]
+pub fn has_picker_request() -> bool {
+    PICKER_PENDING.load(Ordering::Acquire)
+}
+
+#[inline]
+pub fn clear_picker_pending() {
+    PICKER_PENDING.store(false, Ordering::Release);
+}
+
+pub fn request_picker(slot: usize, mode: u8) {
+    if slot >= MAX_APP_WINDOWS {
+        return;
+    }
+    let mut wm = APP_WM.lock();
+    let s = &mut wm.slots[slot];
+    if s.active {
+        s.picker_result = None;
+        s.picker_request = Some(mode);
+        PICKER_PENDING.store(true, Ordering::Release);
+    }
 }
 
 #[inline]

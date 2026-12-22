@@ -608,10 +608,15 @@ pub struct Desktop {
 
     cursor_x: usize,
     cursor_y: usize,
+    last_tray_sig: u64,
 }
 
 fn alloc_pixel_buffer(pixels: usize) -> Option<&'static mut [u32]> {
-    let pages = (pixels * 4).div_ceil(4096);
+    let bytes = pixels.checked_mul(core::mem::size_of::<u32>())?;
+    let pages = bytes.checked_add(4095)? / 4096;
+    if pages == 0 {
+        return None;
+    }
     let mut guard = pmm::PMM.lock();
     let pmm = guard.as_mut()?;
     let phys = pmm.alloc_contiguous(pages)?;
@@ -624,7 +629,7 @@ impl Desktop {
         if fb.bpp != 32 || fb.width == 0 || fb.height == 0 { return None; }
         let w = fb.width as usize;
         let h = fb.height as usize;
-        let pixels = w * h;
+        let pixels = w.checked_mul(h)?;
 
         let font = ArialFont::new()?;
         let back_buf = alloc_pixel_buffer(pixels)?;
@@ -881,6 +886,7 @@ impl Desktop {
             power_options:false, menu_open: false, menu_hover: None, hover_icon: None,
             menu_x: 0, menu_y: bar_y.saturating_sub(menu_h), menu_w, menu_h,
             cursor_x: w / 2, cursor_y: h / 2,
+            last_tray_sig: u64::MAX,
         };
         desktop.load_oobe_and_apps_from_disk();
         desktop.load_saved_theme_from_disk();
@@ -992,11 +998,14 @@ impl Desktop {
     }
 
     pub(super) fn blur_rect(&mut self, x0: usize, y0: usize, rw: usize, rh: usize, radius: usize) {
-        let x1 = (x0 + rw).min(self.width);
-        let y1 = (y0 + rh).min(self.height);
+        let x1 = x0.saturating_add(rw).min(self.width);
+        let y1 = y0.saturating_add(rh).min(self.height);
         if x1 <= x0 + 2 || y1 <= y0 + 2 || radius == 0 { return; }
+        let t0 = crate::arch::cpu_meter::rdtsc();
         let w = self.width;
-        let win = (radius * 2 + 1) as u32;
+        let win = (radius * 2 + 1) as u64;
+        // Exact fixed-point reciprocal for win <= 65 and sum <= 255 * win: avoids 6 divisions/pixel/pass.
+        let inv = ((1u64 << 24) + win - 1) / win;
 
         let passes = if radius <= 5 { 1 } else { 2 };
         for _ in 0..passes {
@@ -1008,7 +1017,10 @@ impl Desktop {
                     sr += (p >> 16) & 0xFF; sg += (p >> 8) & 0xFF; sb += p & 0xFF;
                 }
                 for x in x0..x1 {
-                    self.blur_tmp[x - x0] = pack_rgb24((sr / win) as u8, (sg / win) as u8, (sb / win) as u8);
+                    let r = ((sr as u64 * inv) >> 24) as u8;
+                    let g = ((sg as u64 * inv) >> 24) as u8;
+                    let b = ((sb as u64 * inv) >> 24) as u8;
+                    self.blur_tmp[x - x0] = pack_rgb24(r, g, b);
                     let p_sub = self.back_buf[row + x.saturating_sub(radius).max(x0)];
                     let p_add = self.back_buf[row + (x + radius + 1).min(x1 - 1)];
                     sr = sr + ((p_add >> 16) & 0xFF) - ((p_sub >> 16) & 0xFF);
@@ -1024,7 +1036,10 @@ impl Desktop {
                     sr += (p >> 16) & 0xFF; sg += (p >> 8) & 0xFF; sb += p & 0xFF;
                 }
                 for y in y0..y1 {
-                    self.blur_tmp[y - y0] = pack_rgb24((sr / win) as u8, (sg / win) as u8, (sb / win) as u8);
+                    let r = ((sr as u64 * inv) >> 24) as u8;
+                    let g = ((sg as u64 * inv) >> 24) as u8;
+                    let b = ((sb as u64 * inv) >> 24) as u8;
+                    self.blur_tmp[y - y0] = pack_rgb24(r, g, b);
                     let p_sub = self.back_buf[y.saturating_sub(radius).max(y0) * w + x];
                     let p_add = self.back_buf[(y + radius + 1).min(y1 - 1) * w + x];
                     sr = sr + ((p_add >> 16) & 0xFF) - ((p_sub >> 16) & 0xFF);
@@ -1034,6 +1049,37 @@ impl Desktop {
                 for y in y0..y1 { self.back_buf[y * w + x] = self.blur_tmp[y - y0]; }
             }
         }
+        crate::perf::record_blur((x1 - x0) * (y1 - y0), crate::arch::cpu_meter::rdtsc().saturating_sub(t0));
+    }
+
+    /// Blurs only the visible `border`-pixel glass frame strips (with `radius` sampling margin)
+    /// when the interior will be overwritten with an opaque reading surface.
+    pub(super) fn blur_frame_strips(
+        &mut self,
+        x: usize,
+        y: usize,
+        w: usize,
+        h: usize,
+        border: usize,
+        radius: usize,
+    ) {
+        if radius == 0 || w == 0 || h == 0 {
+            return;
+        }
+        let strip = border.saturating_add(radius);
+        if w <= strip.saturating_mul(2).saturating_add(4)
+            || h <= strip.saturating_mul(2).saturating_add(4)
+        {
+            self.blur_rect(x, y, w, h, radius);
+            return;
+        }
+        // Left & right full-height strips (cover all 4 corners once);
+        // top & bottom strips sit strictly between left/right borders and extend `radius` into the opaque interior.
+        self.blur_rect(x, y, strip, h, radius);
+        self.blur_rect(x + w - strip, y, strip, h, radius);
+        let mid_w = w - border * 2;
+        self.blur_rect(x + border, y, mid_w, strip, radius);
+        self.blur_rect(x + border, y + h - strip, mid_w, strip, radius);
     }
 
     #[allow(dead_code)]
@@ -1107,17 +1153,34 @@ impl Desktop {
     // ---- PRESENT RAPIDO RAM -> VRAM + CURSOR ----
 
     pub(super) fn present_rect(&self, x0: usize, y0: usize, rw: usize, rh: usize) {
-        self.present_pixels(x0,y0,rw,rh);
-        if rects_overlap(x0, y0, rw, rh, self.cursor_x, self.cursor_y, CURSOR_W, CURSOR_H) {
+        if rw == 0 || rh == 0 || x0 >= self.width || y0 >= self.height {
+            return;
+        }
+        self.present_pixels(x0, y0, rw, rh);
+        if rects_overlap(
+            x0,
+            y0,
+            rw,
+            rh,
+            self.cursor_x.saturating_sub(8),
+            self.cursor_y.saturating_sub(8),
+            CURSOR_W + 16,
+            CURSOR_H + 16,
+        ) {
             self.draw_cursor_direct();
         }
     }
 
     fn present_pixels(&self, x0: usize, y0: usize, rw: usize, rh: usize) {
-        let x1 = (x0 + rw).min(self.width);
-        let y1 = (y0 + rh).min(self.height);
+        if rw == 0 || rh == 0 || x0 >= self.width || y0 >= self.height {
+            return;
+        }
+        let x1 = x0.saturating_add(rw).min(self.width);
+        let y1 = y0.saturating_add(rh).min(self.height);
         if x1 <= x0 || y1 <= y0 { return; }
         let count = x1 - x0;
+        let rows = y1 - y0;
+        crate::perf::record_present(count * rows, x0 == 0 && y0 == 0 && count == self.width && rows == self.height);
         if self.fast_bgrx {
             for y in y0..y1 {
                 unsafe {
@@ -1129,17 +1192,26 @@ impl Desktop {
                 }
             }
         } else {
+            let mut chunk = [0u32; 256];
             for y in y0..y1 {
-                for x in x0..x1 {
-                    let p = self.back_buf[y * self.width + x];
-                    let packed = (((p >> 16) & 0xFF) << self.r_shift)
-                        | (((p >> 8) & 0xFF) << self.g_shift)
-                        | ((p & 0xFF) << self.b_shift);
-                    unsafe { (self.fb_addr.add(y * self.fb_pitch + x * 4) as *mut u32).write_volatile(packed); }
+                let src_row = &self.back_buf[y * self.width + x0..y * self.width + x1];
+                let dst_base = unsafe { self.fb_addr.add(y * self.fb_pitch + x0 * 4) as *mut u32 };
+                let mut off = 0usize;
+                while off < count {
+                    let n = (count - off).min(chunk.len());
+                    for i in 0..n {
+                        let p = src_row[off + i];
+                        chunk[i] = (((p >> 16) & 0xFF) << self.r_shift)
+                            | (((p >> 8) & 0xFF) << self.g_shift)
+                            | ((p & 0xFF) << self.b_shift);
+                    }
+                    unsafe {
+                        core::ptr::copy_nonoverlapping(chunk.as_ptr(), dst_base.add(off), n);
+                    }
+                    off += n;
                 }
             }
         }
-
     }
 
     fn draw_cursor_direct(&self) {
@@ -1276,7 +1348,12 @@ impl Desktop {
         self.cursor_x = new_x.min(self.width.saturating_sub(1));
         self.cursor_y = new_y.min(self.height.saturating_sub(1));
         if self.screen_mode == ScreenMode::Desktop && self.av_hover_changed(old_x, old_y) {
-            self.redraw_all(sh);
+            self.present_pixels(old_x.saturating_sub(8), old_y.saturating_sub(8), CURSOR_W + 16, CURSOR_H + 16);
+            if !self.redraw_av_popup_interior() {
+                self.redraw_all(sh);
+                return;
+            }
+            self.draw_cursor_direct();
             return;
         }
         self.present_rect(old_x.saturating_sub(8), old_y.saturating_sub(8), CURSOR_W + 16, CURSOR_H + 16);
@@ -1403,14 +1480,40 @@ impl Desktop {
         self.z_order.iter().any(|&id| !self.minimized[id.index()] && self.maximized[id.index()])
     }
 
+    pub(super) fn compute_tray_sig(&self) -> u64 {
+        let dt = crate::drivers::rtc::read_datetime();
+        let tray_x0 = self.width.saturating_sub(Self::TRAY_W);
+        let cursor_in_tray = self.cursor_y >= self.bar_y && self.cursor_x >= tray_x0;
+        let bat_sig: u64 = match self.network.radio.battery {
+            crate::drivers::wifi::Battery::Reading { percent, source } => ((percent as u64) << 4) | (source as u64 & 0xF) | 0x1000,
+            crate::drivers::wifi::Battery::Absent => 0x2000,
+            crate::drivers::wifi::Battery::Unknown => 0x3000,
+        };
+        let audio_muted = (crate::drivers::audio::is_muted() || crate::drivers::audio::volume() == 0) as u64;
+        let hover_bucket = if cursor_in_tray { ((self.cursor_x - tray_x0) / 16) as u64 + 1 } else { 0 };
+        let notif_bits = ((self.dnd_mode as u64) << 5) | ((self.notifications.unread_count() as u64) & 0x1F);
+        ((dt.day as u64) << 52)
+            | ((dt.month as u64) << 46)
+            | ((dt.hour as u64) << 40)
+            | ((dt.minute as u64) << 34)
+            | (audio_muted << 33)
+            | (notif_bits << 26)
+            | ((hover_bucket & 0xF) << 20)
+            | (bat_sig & 0xFFFF)
+    }
+
     pub fn draw_taskbar_tray(&mut self, uptime_secs: u64, used_kb: u64) {
         if self.flip3d.is_some(){return;}
         if self.screen_mode != ScreenMode::Desktop {
             return;
         }
-        self.draw_taskbar_tray_inner(uptime_secs, used_kb);
-        let tray_w = Self::TRAY_W;
-        self.present_rect(self.width.saturating_sub(tray_w), self.bar_y, tray_w, self.bar_h);
+        let sig = self.compute_tray_sig();
+        if sig != self.last_tray_sig {
+            self.last_tray_sig = sig;
+            self.draw_taskbar_tray_inner(uptime_secs, used_kb);
+            let tray_w = Self::TRAY_W;
+            self.present_rect(self.width.saturating_sub(tray_w), self.bar_y, tray_w, self.bar_h);
+        }
 
         if self.has_maximized_window() {
             return;
@@ -1418,7 +1521,162 @@ impl Desktop {
         if self.tray_popup.is_none(){self.tick_sidebar();}
     }
 
+    pub(super) fn snapshot_z_order(&self) -> ([WindowId; TOTAL_WINDOW_SLOTS], usize) {
+        let mut buf = [WindowId::Explorer; TOTAL_WINDOW_SLOTS];
+        let n = self.z_order.len().min(TOTAL_WINDOW_SLOTS);
+        buf[..n].copy_from_slice(&self.z_order[..n]);
+        (buf, n)
+    }
+
+    pub(super) fn redraw_taskbar_only(&mut self) {
+        if self.screen_mode != ScreenMode::Desktop || self.screensaver_active || self.flip3d.is_some() {
+            return;
+        }
+        self.draw_taskbar_full();
+        self.present_rect(0, self.bar_y, self.width, self.bar_h);
+    }
+
+    pub(super) fn redraw_region(&mut self, rx: usize, ry: usize, rw: usize, rh: usize, sh: &Shell) {
+        if self.screen_mode != ScreenMode::Desktop
+            || self.screensaver_active
+            || self.flip3d.is_some()
+            || self.visual.overview
+            || self.alt_tab.is_some()
+            || self.dialog.is_some()
+            || self.picker.is_some()
+            || self.aero.exit.is_some()
+            || self.snap_preview.is_some()
+            || self.snipping
+            || self.peek_is_showing()
+            || self.sidebar.gallery
+            || self.context_menu.is_some()
+        {
+            self.redraw_all(sh);
+            return;
+        }
+        let mut ux0 = rx.min(self.width);
+        let uy0 = ry.min(self.height);
+        let mut ux1 = rx.saturating_add(rw).min(self.width);
+        let uy1 = ry.saturating_add(rh).min(self.height);
+        if ux1 <= ux0 || uy1 <= uy0 {
+            return;
+        }
+        let touches_taskbar = uy1 > self.bar_y;
+        let mut dy0 = uy0.min(self.bar_y);
+        let mut dy1 = uy1.min(self.bar_y);
+
+        // Expand desktop region to cover full bounds (including shadow) of any overlapping
+        // window or translucent overlay so re-painting never double-blends or double-blurs.
+        let (order, n) = self.snapshot_z_order();
+        let mut expanded = true;
+        while expanded && dy1 > dy0 {
+            expanded = false;
+            let dw = ux1 - ux0;
+            let dh = dy1 - dy0;
+            for &id in &order[..n] {
+                if self.minimized[id.index()] || self.win_workspace[id.index()] != self.active_workspace {
+                    continue;
+                }
+                let wr = self.rects[id.index()];
+                let wx0 = wr.x.saturating_sub(14);
+                let wy0 = wr.y.saturating_sub(10);
+                let wx1 = (wr.x + wr.w + 16).min(self.width);
+                let wy1 = (wr.y + wr.h + 18).min(self.bar_y);
+                if rects_overlap(ux0, dy0, dw, dh, wx0, wy0, wx1 - wx0, wy1 - wy0) {
+                    if wx0 < ux0 { ux0 = wx0; expanded = true; }
+                    if wy0 < dy0 { dy0 = wy0; expanded = true; }
+                    if wx1 > ux1 { ux1 = wx1; expanded = true; }
+                    if wy1 > dy1 { dy1 = wy1; expanded = true; }
+                }
+            }
+            if self.menu_open {
+                let mx0 = self.menu_x.saturating_sub(14);
+                let my0 = self.menu_y.saturating_sub(10);
+                let mx1 = (self.menu_x + self.menu_w + 16).min(self.width);
+                let my1 = (self.menu_y + self.menu_h + 18).min(self.bar_y);
+                if rects_overlap(ux0, dy0, ux1 - ux0, dy1 - dy0, mx0, my0, mx1 - mx0, my1 - my0) {
+                    if mx0 < ux0 { ux0 = mx0; expanded = true; }
+                    if my0 < dy0 { dy0 = my0; expanded = true; }
+                    if mx1 > ux1 { ux1 = mx1; expanded = true; }
+                    if my1 > dy1 { dy1 = my1; expanded = true; }
+                }
+            }
+            if let Some(kind) = self.tray_popup {
+                let (px, py, pw, ph) = self.tray_popup_rect(kind);
+                let px0 = px.saturating_sub(14);
+                let py0 = py.saturating_sub(10);
+                let px1 = (px + pw + 16).min(self.width);
+                let py1 = (py + ph + 18).min(self.bar_y);
+                if rects_overlap(ux0, dy0, ux1 - ux0, dy1 - dy0, px0, py0, px1 - px0, py1 - py0) {
+                    if px0 < ux0 { ux0 = px0; expanded = true; }
+                    if py0 < dy0 { dy0 = py0; expanded = true; }
+                    if px1 > ux1 { ux1 = px1; expanded = true; }
+                    if py1 > dy1 { dy1 = py1; expanded = true; }
+                }
+            }
+            // If expanded region covers >80% of the desktop, fall back to full redraw.
+            if (ux1 - ux0) * (dy1 - dy0) * 5 >= self.width * self.bar_y * 4 {
+                self.redraw_all(sh);
+                return;
+            }
+        }
+
+        if dy1 > dy0 {
+            let dw = ux1 - ux0;
+            let dh = dy1 - dy0;
+            self.restore_wallpaper_rect(ux0, dy0, dw, dh);
+            self.draw_desktop_icons();
+            if !self.has_maximized_window() {
+                if self.sidebar_w > 0 && ux1 > self.width.saturating_sub(self.sidebar_w) {
+                    self.draw_sidebar_full();
+                }
+                self.draw_floating_gadgets();
+            }
+            for &id in &order[..n] {
+                if self.minimized[id.index()] || self.win_workspace[id.index()] != self.active_workspace {
+                    continue;
+                }
+                let wr = self.rects[id.index()];
+                let wx0 = wr.x.saturating_sub(14);
+                let wy0 = wr.y.saturating_sub(10);
+                let wx1 = (wr.x + wr.w + 16).min(self.width);
+                let wy1 = (wr.y + wr.h + 18).min(self.bar_y);
+                if rects_overlap(ux0, dy0, dw, dh, wx0, wy0, wx1 - wx0, wy1 - wy0) {
+                    self.draw_window(id, sh);
+                }
+            }
+            if self.menu_open {
+                let mx0 = self.menu_x.saturating_sub(14);
+                let my0 = self.menu_y.saturating_sub(10);
+                let mx1 = (self.menu_x + self.menu_w + 16).min(self.width);
+                let my1 = (self.menu_y + self.menu_h + 18).min(self.bar_y);
+                if rects_overlap(ux0, dy0, dw, dh, mx0, my0, mx1 - mx0, my1 - my0) {
+                    self.draw_start_menu_inner();
+                }
+            }
+            if self.toast.is_some() {
+                self.draw_toast();
+            }
+            if let Some(kind) = self.tray_popup {
+                let (px, py, pw, ph) = self.tray_popup_rect(kind);
+                let px0 = px.saturating_sub(14);
+                let py0 = py.saturating_sub(10);
+                let px1 = (px + pw + 16).min(self.width);
+                let py1 = (py + ph + 18).min(self.bar_y);
+                if rects_overlap(ux0, dy0, dw, dh, px0, py0, px1 - px0, py1 - py0) {
+                    self.draw_tray_popup();
+                }
+            }
+            self.present_rect(ux0, dy0, dw, dh);
+        }
+        if touches_taskbar {
+            self.draw_taskbar_full();
+            self.present_rect(0, self.bar_y, self.width, self.bar_h);
+        }
+    }
+
     pub fn redraw_all(&mut self, sh: &Shell) {
+        crate::perf::inc_redraw_all();
         if self.screensaver_active {
             self.draw_screensaver();
             self.present_rect(0, 0, self.width, self.height);
@@ -1445,8 +1703,8 @@ impl Desktop {
             self.draw_sidebar_full();
             self.draw_floating_gadgets();
         }
-        let order = self.z_order.clone();
-        for id in order {
+        let (order, n) = self.snapshot_z_order();
+        for &id in &order[..n] {
             if self.win_workspace[id.index()] == self.active_workspace {
                 self.draw_window(id, sh);
             }
@@ -1469,11 +1727,38 @@ impl Desktop {
         self.present_rect(0, 0, self.width, self.height);
     }
 
+    pub fn has_active_animations(&self) -> bool {
+        self.aero.exit.is_some()
+            || self.flip3d.is_some()
+            || self.start_open_tick.is_some()
+            || self.taskbar_hover.is_some()
+            || self.peek.is_active()
+            || self.context_menu.is_some()
+            || self.visual.is_transitioning()
+            || self.win_anim.iter().any(|&v| v < 255)
+    }
+
+    pub fn tray_poll_urgent(&self) -> bool {
+        let popup_active = self.screen_mode == ScreenMode::Desktop
+            && matches!(
+                self.tray_popup,
+                Some(TrayPopup::Battery | TrayPopup::Network | TrayPopup::Bluetooth)
+            );
+        popup_active || self.network.radio.state == crate::drivers::wifi::State::Loading
+    }
+
+    pub fn has_pending_notifications(&self) -> bool {
+        self.toast.is_some() || self.notifications.is_dirty()
+    }
+
     pub fn tick_animations(&mut self, sh: &Shell) -> bool {
+        if !self.has_active_animations() {
+            return false;
+        }
         let mut any = self.advance_exit() | self.animate_flip() | self.advance_start_animation() | self.advance_peek() | self.context_animating() | self.advance_workspace();
         for v in self.win_anim.iter_mut() {
             if *v < 255 {
-                *v = v.saturating_add(44);
+                *v = if self.visual.reduce_motion { 255 } else { v.saturating_add(44) };
                 any = true;
             }
         }
@@ -1519,17 +1804,19 @@ impl Desktop {
         if idx >= wallpapers::FIRST_VISTA {
             let Some(photo) = wallpapers::vista_photo(idx) else { return false; };
             let Ok(data) = miniz_oxide::inflate::decompress_to_vec_zlib_with_limit(photo.compressed, 7 * 1024 * 1024) else { return false; };
-            if !qoi::decode_wallpaper(&data, self.bg_buf, self.width, self.height, Some(self.wallpaper_collection.placement)) { return false; }
+            let ok = qoi::decode_wallpaper(&data, self.bg_buf, self.width, self.height, Some(self.wallpaper_collection.placement));
+            drop(data);
+            if !ok { return false; }
             self.active_wallpaper = idx;
             self.wallpaper_collection.vista = true;
             self.sample_wallpaper_color();
             return true;
         }
-        self.active_wallpaper = idx;
-        self.wallpaper_collection.vista = false;
         let (w, h) = (self.width, self.height);
         if idx == 0 {
-            let _ = qoi::decode_wallpaper(theme::WALLPAPER_QOI,self.bg_buf,w,h,Some(self.wallpaper_collection.placement));
+            if !qoi::decode_wallpaper(theme::WALLPAPER_QOI, self.bg_buf, w, h, Some(self.wallpaper_collection.placement)) {
+                return false;
+            }
         } else {
             for y in 0..h {
                 let ty = (y * 255 / h.max(1)) as u32;
@@ -1550,6 +1837,8 @@ impl Desktop {
                 }
             }
         }
+        self.active_wallpaper = idx;
+        self.wallpaper_collection.vista = false;
         self.sample_wallpaper_color();
         true
     }
@@ -1569,11 +1858,26 @@ impl Desktop {
         self.sidebar=sidebar::Sidebar::default();
         self.reset_aero();
         self.welcome = welcome::Welcome::default();
-        self.custom_wallpaper=None;self.dark_theme=false;self.glass_tint=0;crate::drivers::audio::set_volume(80);self.apply_wallpaper_preset_buf(0);
+        self.custom_wallpaper=None;self.dark_theme=false;self.glass_tint=0;crate::drivers::audio::set_volume(80);
         let cfg=self.profile_dir().ok().and_then(|d|fat32::find_entry(d,"CONFIG.INI")).or_else(||if self.user_name.eq_ignore_ascii_case("Convidado"){None}else{fat32::find_entry(ydir.first_cluster,"CONFIG.INI")});
-        let Some(cfg_entry)=cfg else{return;};
-        let Ok(bytes) = fat32::read_file(&cfg_entry, 2048) else { return; };
-        let Ok(txt) = core::str::from_utf8(&bytes) else { return; };
+        let Some(cfg_entry)=cfg else{
+            if self.active_wallpaper != 0 {
+                let _ = self.apply_wallpaper_preset_buf(0);
+            }
+            return;
+        };
+        let Ok(bytes) = fat32::read_file(&cfg_entry, 2048) else {
+            if self.active_wallpaper != 0 {
+                let _ = self.apply_wallpaper_preset_buf(0);
+            }
+            return;
+        };
+        let Ok(txt) = core::str::from_utf8(&bytes) else {
+            if self.active_wallpaper != 0 {
+                let _ = self.apply_wallpaper_preset_buf(0);
+            }
+            return;
+        };
         let mut preset: Option<usize> = None;
         let mut custom_name: Option<&str> = None;
         let mut notes=0;
@@ -1640,8 +1944,11 @@ impl Desktop {
             .or_else(|| fat32::find_entry(root, name));
         let Some(entry) = entry else { return false };
         let Ok(bytes) = fat32::read_complete(&entry, 2 * 1024 * 1024) else { return false };
-        let Some(image) = qoi::decode_image_auto(&bytes) else { return false };
+        let image = qoi::decode_image_auto(&bytes);
+        drop(bytes);
+        let Some(image) = image else { return false };
         qoi::fill_bg_from_image(self.bg_buf, self.width, self.height, &image);
+        drop(image);
         self.custom_wallpaper = Some(name.into());
         self.active_wallpaper = 99;
         self.sample_wallpaper_color();
@@ -1886,8 +2193,8 @@ impl Desktop {
         self.restore_wallpaper_rect(ux0, uy0, ux1.saturating_sub(ux0), uy1.saturating_sub(uy0));
         self.draw_desktop_icons();
         if !self.has_maximized_window() && self.sidebar_w > 0 && ux1 >= self.width.saturating_sub(self.sidebar_w) { self.draw_sidebar_full(); }
-        let order = self.z_order.clone();
-        for wid in order {
+        let (order, n) = self.snapshot_z_order();
+        for &wid in &order[..n] {
             if !self.minimized[wid.index()] {
                 let wr = self.rects[wid.index()];
                 if wid == id || rects_overlap(ux0, uy0, ux1 - ux0, uy1 - uy0, wr.x.saturating_sub(12), wr.y.saturating_sub(6), wr.w + 26, wr.h + 24) {
@@ -1969,8 +2276,8 @@ impl Desktop {
         self.restore_wallpaper_rect(ux0, uy0, ux1.saturating_sub(ux0), uy1.saturating_sub(uy0));
         self.draw_desktop_icons();
         if !self.has_maximized_window() && self.sidebar_w > 0 && ux1 >= self.width.saturating_sub(self.sidebar_w) { self.draw_sidebar_full(); }
-        let order = self.z_order.clone();
-        for wid in order {
+        let (order, n) = self.snapshot_z_order();
+        for &wid in &order[..n] {
             if !self.minimized[wid.index()] {
                 let wr = self.rects[wid.index()];
                 if wid == id || rects_overlap(ux0, uy0, ux1 - ux0, uy1 - uy0, wr.x.saturating_sub(12), wr.y.saturating_sub(6), wr.w + 26, wr.h + 24) {
@@ -2006,7 +2313,13 @@ impl Desktop {
             let hover = self.hit_start_menu(mx, my);
             if hover != self.menu_hover {
                 self.menu_hover = hover;
-                self.redraw_all(sh);
+                self.redraw_region(
+                    self.menu_x.saturating_sub(14),
+                    self.menu_y.saturating_sub(10),
+                    self.menu_w + 28,
+                    self.menu_h + 24,
+                    sh,
+                );
             }
             return;
         }
@@ -2022,7 +2335,24 @@ impl Desktop {
             return;
         }
         let hot=self.caption_at(mx,my);
-        if hot!=self.caption_hot {self.caption_hot=hot;self.redraw_all(sh);}
+        if hot!=self.caption_hot {
+            let old = self.caption_hot;
+            self.caption_hot = hot;
+            let mut bx0 = self.width;
+            let mut by0 = self.bar_y;
+            let mut bx1 = 0usize;
+            let mut by1 = 0usize;
+            for item in [old, hot].into_iter().flatten() {
+                let r = self.rects[item.0.index()];
+                bx0 = bx0.min(r.x.saturating_sub(14));
+                by0 = by0.min(r.y.saturating_sub(10));
+                bx1 = bx1.max((r.x + r.w + 16).min(self.width));
+                by1 = by1.max((r.y + r.h + 18).min(self.bar_y));
+            }
+            if bx1 > bx0 && by1 > by0 {
+                self.redraw_region(bx0, by0, bx1 - bx0, by1 - by0, sh);
+            }
+        }
         if self.top_visible_window()==Some(WindowId::Explorer) && self.tray_popup.is_none() {
             self.explorer_hover(mx,my,sh);
         }
@@ -2038,7 +2368,11 @@ impl Desktop {
         }
         if new_tb_hover != self.taskbar_hover {
             self.taskbar_hover = new_tb_hover;
-            self.redraw_all(sh);
+            if self.peek_is_showing() {
+                self.redraw_all(sh);
+            } else {
+                self.redraw_taskbar_only();
+            }
         }
 
         // Hover azul-vidro estilo Vista nos icones da Area de Trabalho (so quando nao coberto por janela!)
@@ -2054,8 +2388,22 @@ impl Desktop {
             }
         }
         if new_icon != self.hover_icon {
+            let old = self.hover_icon;
             self.hover_icon = new_icon;
-            self.redraw_all(sh);
+            let mut ix0 = self.width;
+            let mut iy0 = self.bar_y;
+            let mut ix1 = 0usize;
+            let mut iy1 = 0usize;
+            for idx in [old, new_icon].into_iter().flatten() {
+                let r = self.icon_rect(idx);
+                ix0 = ix0.min(r.x.saturating_sub(6));
+                iy0 = iy0.min(r.y.saturating_sub(6));
+                ix1 = ix1.max((r.x + r.w + 6).min(self.width));
+                iy1 = iy1.max((r.y + r.h + 6).min(self.bar_y));
+            }
+            if ix1 > ix0 && iy1 > iy0 {
+                self.redraw_region(ix0, iy0, ix1 - ix0, iy1 - iy0, sh);
+            }
         }
     }
 

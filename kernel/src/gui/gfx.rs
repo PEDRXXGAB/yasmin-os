@@ -106,47 +106,133 @@ pub fn rrect_coverage(lx: i32, ly: i32, w: i32, h: i32, top_r: i32, bot_r: i32) 
     ((hits * 255) / 4) as u8
 }
 
+const fn isqrt_const(n: i32) -> i32 {
+    if n <= 0 {
+        return 0;
+    }
+    let mut x = n;
+    let mut y = (x + 1) / 2;
+    while y < x {
+        x = y;
+        y = (x + n / x) / 2;
+    }
+    x
+}
+
+const fn build_shadow_lut<const N: usize>(spread: i32, max_a: i32) -> [[u8; N]; N] {
+    let mut lut = [[0u8; N]; N];
+    let mut dy = 0usize;
+    while dy < N {
+        let mut dx = 0usize;
+        while dx < N {
+            let dxi = dx as i32;
+            let dyi = dy as i32;
+            let dist = isqrt_const(dxi * dxi + dyi * dyi);
+            if dist < spread {
+                let t = spread - dist;
+                lut[dy][dx] = ((t * t * max_a) / (spread * spread)) as u8;
+            }
+            dx += 1;
+        }
+        dy += 1;
+    }
+    lut
+}
+
+// 169 + 64 = 233 bytes in .rodata (0 heap allocation)
+const SHADOW_LUT_ACTIVE: [[u8; 13]; 13] = build_shadow_lut::<13>(12, 118);
+const SHADOW_LUT_INACTIVE: [[u8; 8]; 8] = build_shadow_lut::<8>(7, 62);
+
 /// Desenha sombra difusa suave estilo Windows Vista DWM ao redor de uma janela
 pub fn draw_soft_shadow(buf: &mut [u32], bw: usize, bh: usize, x: i32, y: i32, w: i32, h: i32, max_y: usize, active: bool) {
+    let t0 = crate::arch::cpu_meter::rdtsc();
     let spread = if active { 12i32 } else { 7i32 };
     let y_off = if active { 4i32 } else { 2i32 };
-    let max_a = if active { 118i32 } else { 62i32 };
 
     let x0 = (x - spread).max(0);
     let y0 = (y - spread + y_off).max(0);
     let x1 = (x + w + spread).min(bw as i32);
     let y1 = (y + h + spread + y_off).min(max_y.min(bh) as i32);
+    if x1 <= x0 || y1 <= y0 {
+        return;
+    }
+
+    let left_end = x.clamp(x0, x1);
+    let right_start = (x + w).clamp(x0, x1);
 
     for py in y0..y1 {
         let dy = if py < y + y_off {
-            (y + y_off) - py
+            ((y + y_off) - py) as usize
         } else if py >= y + h + y_off {
-            py - (y + h + y_off - 1)
+            (py - (y + h + y_off - 1)) as usize
         } else {
-            0
+            0usize
         };
         let row = (py as usize) * bw;
-        for px in x0..x1 {
-            let dx = if px < x {
-                x - px
-            } else if px >= x + w {
-                px - (x + w - 1)
+
+        // Left band (corners + left vertical edge)
+        if left_end > x0 {
+            if active {
+                let lut_row = &SHADOW_LUT_ACTIVE[dy];
+                for px in x0..left_end {
+                    let a = lut_row[(x - px) as usize];
+                    if a > 0 {
+                        let idx = row + px as usize;
+                        buf[idx] = blend_u32(buf[idx], 0, 0, 0, a);
+                    }
+                }
             } else {
-                0
-            };
-            if dx == 0 && py >= y && py < y + h {
-                continue;
+                let lut_row = &SHADOW_LUT_INACTIVE[dy];
+                for px in x0..left_end {
+                    let a = lut_row[(x - px) as usize];
+                    if a > 0 {
+                        let idx = row + px as usize;
+                        buf[idx] = blend_u32(buf[idx], 0, 0, 0, a);
+                    }
+                }
             }
-            let dist = isqrt(dx * dx + dy * dy);
-            if dist < spread {
-                let t = spread - dist;
-                let a = ((t * t * max_a) / (spread * spread)) as u8;
-                if a > 0 {
-                    buf[row + px as usize] = blend_u32(buf[row + px as usize], 0, 0, 0, a);
+        }
+
+        // Center band: skip completely inside window body (py in y..y+h)
+        if py < y || py >= y + h {
+            let a = if active {
+                SHADOW_LUT_ACTIVE[dy][0]
+            } else {
+                SHADOW_LUT_INACTIVE[dy][0]
+            };
+            if a > 0 && right_start > left_end {
+                let slice = &mut buf[row + left_end as usize..row + right_start as usize];
+                for p in slice.iter_mut() {
+                    *p = blend_u32(*p, 0, 0, 0, a);
+                }
+            }
+        }
+
+        // Right band (corners + right vertical edge)
+        if x1 > right_start {
+            let base = x + w - 1;
+            if active {
+                let lut_row = &SHADOW_LUT_ACTIVE[dy];
+                for px in right_start..x1 {
+                    let a = lut_row[(px - base) as usize];
+                    if a > 0 {
+                        let idx = row + px as usize;
+                        buf[idx] = blend_u32(buf[idx], 0, 0, 0, a);
+                    }
+                }
+            } else {
+                let lut_row = &SHADOW_LUT_INACTIVE[dy];
+                for px in right_start..x1 {
+                    let a = lut_row[(px - base) as usize];
+                    if a > 0 {
+                        let idx = row + px as usize;
+                        buf[idx] = blend_u32(buf[idx], 0, 0, 0, a);
+                    }
                 }
             }
         }
     }
+    crate::perf::record_shadow(crate::arch::cpu_meter::rdtsc().saturating_sub(t0));
 }
 
 /// Pilula de selecao azul-vidro brilhante oficial do Windows Vista (hover em icones/arquivos/menus!)

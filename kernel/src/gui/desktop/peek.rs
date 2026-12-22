@@ -27,6 +27,10 @@ pub(super) struct Peek {
 }
 
 impl Peek {
+    pub(super) fn is_active(&self) -> bool {
+        self.wanted.is_some() || self.window.is_some() || self.from != self.to
+    }
+
     fn opacity(&self, now: u64) -> u8 {
         let duration = if self.to > self.from {
             ENTER_TICKS

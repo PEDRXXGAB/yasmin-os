@@ -11,6 +11,7 @@ mod gui;
 mod memory;
 mod net;
 mod packages;
+mod perf;
 mod rng;
 mod sched;
 mod serial;
@@ -213,7 +214,6 @@ pub unsafe extern "C" fn kmain() -> ! {
     net::init();
     sh.run_autoexec();
     // A inicialização conta para o tempo mínimo. Aguarde apenas o restante.
-    desktop.system_sound(drivers::audio::SystemSound::Start);
     desktop.animate_boot(boot_start);
     if let Some(st) = net::status() {
         if st.dhcp_ok {
@@ -225,15 +225,22 @@ pub unsafe extern "C" fn kmain() -> ! {
     }
     desktop.open_startup_apps(&sh);
     desktop.redraw_all(&sh);
+    if desktop.screen_mode == gui::desktop::ScreenMode::LockScreen {
+        desktop.play_login_sound();
+    }
+    perf::init();
     serial_println!("[OK] Desktop Multitarefa Yasmin OS {} pronto!", OS_VERSION);
 
     let mut writer_restart = None;
     let mut last_sec = 0u64;
     let mut last_anim_tick = 0u64;
+    let mut last_tray_poll_tick = 0u64;
+    let mut last_net_poll_tick = 0u64;
     let mut dragging: Option<(WindowId, usize, usize)> = None;
     let mut resizing: Option<(WindowId, ResizeEdge, usize, usize, WindowRect)> = None;
 
     loop {
+        perf::inc_loop_iter();
         interrupts::without_interrupts(|| arch::pic::drain_pending_to_drivers());
         drivers::xhci::poll();
 
@@ -241,6 +248,10 @@ pub unsafe extern "C" fn kmain() -> ! {
         let mut dirty_console = false;
         let mut dirty_notepad = false;
         while let Some((ev,scan,mods)) = drivers::keyboard::pop_event() {
+            if matches!(ev, KeyEvent::PerfDump) {
+                perf::dump_and_reset(desktop.preview_cache_bytes(), desktop.width, desktop.height);
+                continue;
+            }
             if desktop.screensaver_active {
                 desktop.dismiss_screensaver(&sh);
                 continue;
@@ -538,19 +549,28 @@ pub unsafe extern "C" fn kmain() -> ! {
 
         // 3. Executa fatias de escalonamento dos processos Ring 3 ativos!
         let mut ran_user = false;
-        for _ in 0..4 {
-            if sched::schedule_from_desktop() {
-                ran_user = true;
-            } else {
-                break;
+        let has_user_procs = sched::has_active_user_procs();
+        if has_user_procs {
+            for _ in 0..4 {
+                if sched::schedule_from_desktop() {
+                    ran_user = true;
+                } else {
+                    break;
+                }
             }
         }
 
         // 4. Sincroniza janelas Ring 3 (aberturas, fechamentos e frames dirty com Z-order Aero!)
-        desktop.sync_app_windows(&sh);
+        if app_host::needs_compositor_sync() {
+            desktop.sync_app_windows(&sh);
+        }
 
         // 5. Colhe processos finalizados (liberando 100% do CR3 isolado + exibindo MessageBox / stdout CLI!)
-        let reaped = sched::reap_zombies();
+        let reaped = if sched::has_zombies() {
+            sched::reap_zombies()
+        } else {
+            alloc::vec::Vec::new()
+        };
         if !reaped.is_empty() {
             let mut console_updated = false;
             for r in reaped {
@@ -639,25 +659,42 @@ pub unsafe extern "C" fn kmain() -> ! {
             }
         }
 
-        // 6. Atualiza animacoes suaves DWM, relogio RTC, CPU (%) e rede em background!
+        // 6. Atualiza animacoes suaves DWM, relogio RTC, CPU (%) e rede em background agrupados por prazo!
         let now_ticks = arch::idt::ticks();
-        let frame_ticks=match desktop.power_mode {0=>4,2=>1,_=>2};
-        if now_ticks.saturating_sub(last_anim_tick) >= frame_ticks {
-            last_anim_tick = now_ticks;
-            if desktop.screensaver_active {
-                desktop.redraw_all(&sh);
-            } else {
-                desktop.tick_animations(&sh);
+        if desktop.screensaver_active || desktop.has_active_animations() {
+            let frame_ticks = match desktop.power_mode { 0 => 4, 2 => 1, _ => 2 };
+            if now_ticks.saturating_sub(last_anim_tick) >= frame_ticks {
+                last_anim_tick = now_ticks;
+                if desktop.screensaver_active {
+                    desktop.redraw_all(&sh);
+                } else {
+                    desktop.tick_animations(&sh);
+                }
             }
         }
-        desktop.poll_tray(&sh);
-        desktop.tick_notifications(&sh);
-        desktop.poll_picker(&sh);
-        desktop.copy_step(&sh);
-        net::poll_background();
+        let tray_interval = if desktop.tray_poll_urgent() { 5 } else { 100 };
+        if now_ticks.saturating_sub(last_tray_poll_tick) >= tray_interval {
+            last_tray_poll_tick = now_ticks;
+            desktop.poll_tray(&sh);
+        }
+        if desktop.has_pending_notifications() {
+            desktop.tick_notifications(&sh);
+        }
+        if app_host::has_picker_request() {
+            desktop.poll_picker(&sh);
+        }
+        if desktop.copy_active() {
+            desktop.copy_step(&sh);
+        }
+        let net_interval = if has_user_procs || desktop.tray_poll_urgent() { 1 } else { 5 };
+        if now_ticks.saturating_sub(last_net_poll_tick) >= net_interval {
+            last_net_poll_tick = now_ticks;
+            net::poll_background();
+        }
         let now_sec = arch::idt::uptime_seconds();
         if now_sec != last_sec {
             last_sec = now_sec;
+            drivers::audio::reclaim_login_sound();
             desktop.tick_lock_clock(&sh);
             desktop.tick_visual_settings(now_sec,&sh);
             arch::cpu_meter::sample_percent();
@@ -670,19 +707,23 @@ pub unsafe extern "C" fn kmain() -> ! {
         }
 
         // 7. Economia real de energia (HLT) apenas quando nao ha eventos nem tarefas Prontas!
-        if !ran_user && !desktop.copy_active() && !app_host::needs_compositor_sync() {
+        if !ran_user && !desktop.copy_active() && !app_host::needs_compositor_sync() && !sched::has_zombies() {
             interrupts::disable();
             if drivers::keyboard::has_event()
                 || drivers::mouse::has_event()
                 || app_host::needs_compositor_sync()
+                || sched::has_zombies()
                 || arch::idt::uptime_seconds() != last_sec
             {
                 interrupts::enable();
             } else {
+                perf::inc_hlt_entry();
                 let t0 = arch::cpu_meter::rdtsc();
                 interrupts::enable_and_hlt();
                 let t1 = arch::cpu_meter::rdtsc();
-                arch::cpu_meter::add_idle_cycles(t1.saturating_sub(t0));
+                let delta = t1.saturating_sub(t0);
+                arch::cpu_meter::add_idle_cycles(delta);
+                perf::add_idle_cycles(delta);
             }
         }
     }

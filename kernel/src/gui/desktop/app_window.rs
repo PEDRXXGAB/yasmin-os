@@ -5,10 +5,11 @@ use crate::shell::Shell;
 impl Desktop {
     /// Sincroniza aberturas, fechamentos e frames `dirty` de todas as janelas Ring 3 simultaneas!
     pub fn sync_app_windows(&mut self, sh: &Shell) {
-        if !app_host::needs_compositor_sync() {
+        crate::perf::inc_sync_app_call();
+        if !app_host::take_sync_flag() {
+            crate::perf::inc_sync_app_noop();
             return;
         }
-        app_host::clear_sync_flag();
 
         let mut opened_slots = [false; MAX_APP_WINDOWS];
         let mut closed_slots = [false; MAX_APP_WINDOWS];
@@ -20,6 +21,7 @@ impl Desktop {
                 if s.pending_close {
                     s.pending_close = false;
                     s.pixels.clear();
+                    s.pixels.shrink_to_fit();
                     closed_slots[slot] = true;
                 } else if s.active {
                     dims[slot] = (s.width, s.height);
@@ -33,6 +35,28 @@ impl Desktop {
                     }
                 }
             });
+        }
+
+        let any_opened = opened_slots.iter().any(|&v| v);
+        let any_closed = closed_slots.iter().any(|&v| v);
+        let mut any_visible_dirty = false;
+        for slot in 0..MAX_APP_WINDOWS {
+            if dirty_slots[slot] {
+                let wid = WindowId::App(slot);
+                let idx = wid.index();
+                if self.z_order.contains(&wid)
+                    && !self.minimized[idx]
+                    && self.win_workspace[idx] == self.active_workspace
+                {
+                    any_visible_dirty = true;
+                } else {
+                    dirty_slots[slot] = false;
+                }
+            }
+        }
+        if !any_opened && !any_closed && !any_visible_dirty {
+            crate::perf::inc_sync_app_noop();
+            return;
         }
 
         let mut need_full_redraw = false;
@@ -82,7 +106,20 @@ impl Desktop {
             }
         }
 
-        if need_full_redraw || ((self.sidebar.gallery || self.menu_open || self.flip3d.is_some() || self.tray_popup.is_some()) && dirty_slots.iter().any(|v|*v)) || self.peek_is_showing() || self.picker.is_some() || self.aero.exit.is_some() || self.screen_mode!=super::ScreenMode::Desktop {
+        if self.screen_mode != super::ScreenMode::Desktop {
+            return;
+        }
+        if need_full_redraw
+            || ((self.sidebar.gallery
+                || self.menu_open
+                || self.flip3d.is_some()
+                || self.tray_popup.is_some()
+                || self.peek_is_showing()
+                || self.picker.is_some()
+                || self.aero.exit.is_some())
+                && any_visible_dirty)
+        {
+            crate::perf::inc_sync_app_redraw_all();
             self.redraw_all(sh);
             return;
         }
@@ -93,9 +130,6 @@ impl Desktop {
                 continue;
             }
             let wid = WindowId::App(slot);
-            if !self.z_order.contains(&wid) || self.minimized[wid.index()] {
-                continue;
-            }
             let r = self.rects[wid.index()];
             let bx = r.x + 8;
             let by = r.y + 30;
@@ -107,10 +141,12 @@ impl Desktop {
             let covered_above = self.menu_open
                 || self.dialog.is_some()
                 || self.z_order[pos + 1..].iter().any(|&front_id| {
-                    !self.minimized[front_id.index()] && {
-                        let fr = self.rects[front_id.index()];
-                        rects_overlap(bx, by, bw, bh, fr.x.saturating_sub(10), fr.y.saturating_sub(6), fr.w + 22, fr.h + 22)
-                    }
+                    !self.minimized[front_id.index()]
+                        && self.win_workspace[front_id.index()] == self.active_workspace
+                        && {
+                            let fr = self.rects[front_id.index()];
+                            rects_overlap(bx, by, bw, bh, fr.x.saturating_sub(10), fr.y.saturating_sub(6), fr.w + 22, fr.h + 22)
+                        }
                 });
 
             if !covered_above {
@@ -125,9 +161,9 @@ impl Desktop {
                 if self.sidebar_w > 0 && r.x + r.w >= self.width.saturating_sub(self.sidebar_w) {
                     self.draw_sidebar_full();
                 }
-                let order = self.z_order.clone();
-                for id in order {
-                    if !self.minimized[id.index()] {
+                let (order, n) = self.snapshot_z_order();
+                for &id in &order[..n] {
+                    if !self.minimized[id.index()] && self.win_workspace[id.index()] == self.active_workspace {
                         let wr = self.rects[id.index()];
                         if id == wid || rects_overlap(r.x, r.y, r.w, r.h, wr.x.saturating_sub(12), wr.y.saturating_sub(6), wr.w + 24, wr.h + 24) {
                             self.draw_window(id, sh);

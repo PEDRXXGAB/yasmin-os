@@ -109,17 +109,24 @@ pub fn decode_wallpaper(data: &[u8], dst: &mut [u32], dst_w: usize, dst_h: usize
     if data.len() < 22 || &data[0..4] != b"qoif" { return false; }
     let sw = read_be_u32(data, 4) as usize;
     let sh = read_be_u32(data, 8) as usize;
-    if sw == 0 || sh == 0 || dst_w == 0 || dst_h == 0 || dst.len() < dst_w * dst_h { return false; }
+    let Some(dst_pixels) = dst_w.checked_mul(dst_h) else { return false; };
+    if sw == 0 || sh == 0 || sw > 8192 || sh > 8192 || dst_pixels == 0 || dst.len() < dst_pixels {
+        return false;
+    }
+    let mut row_buf = Vec::new();
+    if row_buf.try_reserve_exact(sw).is_err() {
+        return false;
+    }
+    row_buf.resize(sw, 0u32);
     let [(left,top,cw,ch),(dx,dy,tw,th)] = placement.map_or(
         [(0,0,sw,sh),(0,0,dst_w,dst_h)], |mode|mode.regions(sw,sh,dst_w,dst_h));
-    if tw != dst_w || th != dst_h { dst[..dst_w*dst_h].fill(0x101723); }
+    if tw != dst_w || th != dst_h { dst[..dst_pixels].fill(0x101723); }
 
     let mut index = [[0u8; 4]; 64];
     let mut px = [0u8, 0u8, 0u8, 255u8];
     let mut run = 0usize;
     let mut p = 14usize;
     let end = data.len().saturating_sub(8);
-    let mut row_buf = vec![0u32; sw];
 
     let mut next_dst_y = 0usize;
     for sy in 0..sh {

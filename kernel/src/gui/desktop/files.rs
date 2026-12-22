@@ -96,10 +96,14 @@ impl Desktop {
         self.redraw_all(sh);
     }
     pub fn poll_picker(&mut self, sh: &Shell) {
-        if self.screen_mode != ScreenMode::Desktop || self.picker.is_some() || self.dialog.is_some()
+        if !app_host::has_picker_request()
+            || self.screen_mode != ScreenMode::Desktop
+            || self.picker.is_some()
+            || self.dialog.is_some()
         {
             return;
         }
+        app_host::clear_picker_pending();
         for slot in 0..app_host::MAX_APP_WINDOWS {
             if let Some((pid, mode)) = app_host::with_slot_mut(slot, |s| {
                 if s.active {

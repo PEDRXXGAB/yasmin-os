@@ -13,8 +13,8 @@ impl Desktop {
     // ---- ATALHO Win+D: MOSTRAR / RESTAURAR AREA DE TRABALHO ----
     pub fn toggle_show_desktop(&mut self, sh: &Shell) {
         let any_vis = self.z_order.iter().any(|id| !self.minimized[id.index()]);
-        let order = self.z_order.clone();
-        for id in order {
+        let (order, n) = self.snapshot_z_order();
+        for &id in &order[..n] {
             self.minimized[id.index()] = any_vis;
         }
         self.redraw_all(sh);

@@ -40,6 +40,31 @@ impl Desktop {
         (x, y, w, h)
     }
 
+    pub(super) fn redraw_tray_transition(
+        &mut self,
+        old_rect: Option<(usize, usize, usize, usize)>,
+        new_rect: Option<(usize, usize, usize, usize)>,
+        sh: &Shell,
+    ) {
+        let mut x0 = self.width;
+        let mut y0 = self.height;
+        let mut x1 = 0usize;
+        let mut y1 = 0usize;
+        for (px, py, pw, ph) in [old_rect, new_rect].into_iter().flatten() {
+            x0 = x0.min(px.saturating_sub(14));
+            y0 = y0.min(py.saturating_sub(10));
+            x1 = x1.max((px + pw + 16).min(self.width));
+            y1 = y1.max((py + ph + 18).min(self.height));
+        }
+        // Include taskbar so tray button highlight updates cleanly.
+        y1 = self.height;
+        if x1 > x0 && y1 > y0 {
+            self.redraw_region(x0, y0, x1 - x0, y1 - y0, sh);
+        } else {
+            self.redraw_taskbar_only();
+        }
+    }
+
     pub(super) fn draw_tray_popup(&mut self) {
         let Some(kind) = self.tray_popup else { return; };
         let (px, py, pw, ph) = self.tray_popup_rect(kind);
@@ -49,12 +74,6 @@ impl Desktop {
         if kind==TrayPopup::Battery {self.draw_power(px,py,pw,ph);return;}
         if kind==TrayPopup::Bluetooth {self.draw_bluetooth(px,py,pw,ph);return;}
         if kind==TrayPopup::Notifications {self.draw_notifications(px,py,pw,ph);return;}
-        self.blur_rect(px, py, pw, ph, 6);
-        self.fill_rect_alpha(px, py, pw, ph, (18, 30, 46), 226);
-        self.fill_rect_alpha(px, py, pw, 1, (214, 238, 255), 185);
-        self.fill_rect_alpha(px, py + ph - 1, pw, 1, (10, 18, 28), 230);
-        self.fill_rect_alpha(px, py, 1, ph, (170, 212, 245), 120);
-        self.fill_rect_alpha(px + pw.saturating_sub(1), py, 1, ph, (170, 212, 245), 120);
 
         match kind {
             TrayPopup::Clock => {
@@ -100,7 +119,7 @@ impl Desktop {
                 return Some(ClickAction::None);
             }
             self.tray_popup = None;
-            self.redraw_all(sh);
+            self.redraw_tray_transition(Some((px, py, pw, ph)), None, sh);
             return None;
         }
         match kind {
@@ -111,10 +130,10 @@ impl Desktop {
             TrayPopup::Clock => {
                 if my >= py + 140 && my < py + 174 {
                     self.cycle_agenda_note();
-                    self.redraw_all(sh);
+                    self.redraw_tray_transition(Some((px, py, pw, ph)), Some((px, py, pw, ph)), sh);
                 } else {
                     self.tray_popup = None;
-                    self.redraw_all(sh);
+                    self.redraw_tray_transition(Some((px, py, pw, ph)), None, sh);
                 }
             }
         }
@@ -126,8 +145,8 @@ impl Desktop {
             let any_visible = self.z_order.iter().any(|&id| {
                 self.win_workspace[id.index()] == self.active_workspace && !self.minimized[id.index()]
             });
-            let ids = self.z_order.clone();
-            for id in ids {
+            let (ids, n) = self.snapshot_z_order();
+            for &id in &ids[..n] {
                 if self.win_workspace[id.index()] == self.active_workspace {
                     self.minimized[id.index()] = any_visible;
                 }
@@ -155,13 +174,20 @@ impl Desktop {
         } else {
             TrayPopup::Clock
         };
+        let old_rect = self.tray_popup.map(|k| self.tray_popup_rect(k));
+        let had_overlay = self.menu_open || self.context_menu.is_some();
         self.controls.expanded=false;
         self.tray_popup = if self.tray_popup == Some(target) { None } else { Some(target) };
         if self.tray_popup == Some(TrayPopup::Notifications) { self.notifications.open(); }
         if self.tray_popup == Some(TrayPopup::Bluetooth) { self.notifications.bt_offset = 0; }
         self.menu_open = false;
         self.context_menu = None;
-        self.redraw_all(sh);
+        if had_overlay {
+            self.redraw_all(sh);
+        } else {
+            let new_rect = self.tray_popup.map(|k| self.tray_popup_rect(k));
+            self.redraw_tray_transition(old_rect, new_rect, sh);
+        }
         true
     }
 

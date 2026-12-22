@@ -41,6 +41,7 @@ struct AudioState {
     muted: bool,
     mic_muted: bool,
     system_playing: bool,
+    login_dma: Option<(u64, usize)>,
 }
 
 static AUDIO: Mutex<Option<AudioState>> = Mutex::new(None);
@@ -107,6 +108,7 @@ pub fn init() -> Option<&'static str> {
                     muted: false,
                     mic_muted: false,
                     system_playing: false,
+                    login_dma: None,
                 });
                 *AUDIO_PROBE.lock()=("DMA inicializado","nao sondado");
                 return Some("Intel AC'97 Audio (DMA)");
@@ -160,6 +162,7 @@ pub fn init() -> Option<&'static str> {
                     muted: false,
                     mic_muted: false,
                     system_playing: false,
+                    login_dma: None,
                 });
                 AUDIO_PROBE.lock().1=if statests==0 {"controlador ativo, sem codec"} else {"controlador e codec detectados"};
                 return Some("Intel HD Audio (HDA)");
@@ -176,6 +179,7 @@ pub fn init() -> Option<&'static str> {
         muted: false,
         mic_muted: false,
                     system_playing: false,
+                    login_dma: None,
     });
     Some("PC Speaker (PIT)")
 }
@@ -319,21 +323,80 @@ pub fn play_pcm_bytes(bytes: &[u8]) {
 }
 
 fn ac97_play_dma(nabm_io: u16, bdl_phys: u64, bdl_virt: u64, pcm_phys: u64, total_samples_u16: usize) {
-    let count = (total_samples_u16.min(65_534) & !1) as u32;
+    // Each AC'97 descriptor holds at most 65,534 samples, aligned to stereo frames.
+    const CHUNK: usize = 65_534;
+    let descriptors = total_samples_u16.div_ceil(CHUNK);
+    debug_assert!((1..=32).contains(&descriptors));
     unsafe {
-        let bdl = bdl_virt as *mut u32;
-        bdl.add(0).write_volatile(pcm_phys as u32);
-        bdl.add(1).write_volatile(count | (1 << 31)); // IOC = 1
-        fence(Ordering::SeqCst);
-
         let mut po_cr: Port<u8> = Port::new(nabm_io + 0x1B);
         let mut po_bdb: Port<u32> = Port::new(nabm_io + 0x10);
         let mut po_lvi: Port<u8> = Port::new(nabm_io + 0x15);
-        po_cr.write(0x02); // Reset PCM Out
+        po_cr.write(0x02);
         delay_loops(50_000);
+
+        let bdl = bdl_virt as *mut u32;
+        for index in 0..descriptors {
+            let offset = index * CHUNK;
+            let count = (total_samples_u16 - offset).min(CHUNK);
+            bdl.add(index * 2).write_volatile((pcm_phys + (offset * 2) as u64) as u32);
+            let flags = if index + 1 == descriptors { 1 << 31 } else { 0 };
+            bdl.add(index * 2 + 1).write_volatile(count as u32 | flags);
+        }
+        fence(Ordering::SeqCst);
         po_bdb.write(bdl_phys as u32);
-        po_lvi.write(0);
-        po_cr.write(0x01); // Run DMA!
+        po_lvi.write((descriptors - 1) as u8);
+        po_cr.write(0x01);
+    }
+}
+
+pub fn play_login_sound() {
+    // Signed 16-bit little-endian PCM, mono at 24 kHz.
+    const SOURCE: &[u8] = include_bytes!("../../assets/sounds/login.pcm");
+    let mut guard = AUDIO.lock();
+    let Some(st) = guard.as_mut() else { return; };
+    if st.muted || st.volume == 0 || st.login_dma.is_some() {
+        return;
+    }
+    let AudioBackend::Ac97 { nabm_io, bdl_phys, bdl_virt, .. } = st.backend else {
+        pc_speaker_beep(698, 35);
+        return;
+    };
+    let pages = (SOURCE.len() * 4).div_ceil(PAGE_SIZE as usize);
+    let Some((phys, virt)) = alloc_dma_pages(pages) else { return; };
+    if phys + SOURCE.len() as u64 * 4 > 1u64 << 32 {
+        free_login_pages(phys, pages);
+        return;
+    }
+
+    // Duplicate each mono sample into two stereo frames at 48 kHz.
+    let output = unsafe { core::slice::from_raw_parts_mut(virt as *mut u8, SOURCE.len() * 4) };
+    for (frame, sample) in output.chunks_exact_mut(8).zip(SOURCE.chunks_exact(2)) {
+        for channel in frame.chunks_exact_mut(2) {
+            channel.copy_from_slice(sample);
+        }
+    }
+    ac97_play_dma(nabm_io, bdl_phys, bdl_virt, phys, output.len() / 2);
+    st.login_dma = Some((phys, pages));
+    st.system_playing = true;
+}
+
+pub fn reclaim_login_sound() {
+    let mut guard = AUDIO.lock();
+    let Some(st) = guard.as_mut() else { return; };
+    let Some((phys, pages)) = st.login_dma else { return; };
+    let AudioBackend::Ac97 { nabm_io, .. } = st.backend else { return; };
+    let halted = unsafe { Port::<u16>::new(nabm_io + 0x16).read() & 1 != 0 };
+    if halted {
+        st.login_dma = None;
+        free_login_pages(phys, pages);
+    }
+}
+
+fn free_login_pages(phys: u64, pages: usize) {
+    if let Some(pmm) = PMM.lock().as_mut() {
+        for page in 0..pages {
+            pmm.free_frame(phys + page as u64 * PAGE_SIZE);
+        }
     }
 }
 

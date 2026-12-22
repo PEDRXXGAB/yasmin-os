@@ -257,11 +257,13 @@ impl Desktop {
         if !self.menu_open { self.start_orb(0); }
 
         self.draw_taskbar_tray_content();
+        self.last_tray_sig = self.compute_tray_sig();
     }
 
     pub(super) fn draw_taskbar_tray_inner(&mut self, _uptime_secs: u64, _used_kb: u64) {
         self.draw_taskbar_glass(self.width.saturating_sub(Self::TRAY_W),self.width);
         self.draw_taskbar_tray_content();
+        self.last_tray_sig = self.compute_tray_sig();
     }
 
     fn draw_taskbar_tray_content(&mut self) {

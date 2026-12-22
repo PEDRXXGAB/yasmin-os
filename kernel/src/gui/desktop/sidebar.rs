@@ -33,6 +33,11 @@ pub(super) struct Sidebar {
     query: String,
     page: usize,
     slide: usize,
+    last_clock_sec: u8,
+    last_cal_key: (u16, u8, u8),
+    last_slide_idx: usize,
+    last_meter: (u8, u8),
+    meter_skip: bool,
 }
 impl Default for Sidebar {
     fn default() -> Self {
@@ -48,6 +53,11 @@ impl Default for Sidebar {
             query: String::new(),
             page: 0,
             slide: 0,
+            last_clock_sec: u8::MAX,
+            last_cal_key: (0, 0, 0),
+            last_slide_idx: usize::MAX,
+            last_meter: (u8::MAX, u8::MAX),
+            meter_skip: false,
         }
     }
 }
@@ -149,19 +159,105 @@ impl Desktop {
                 self.draw_gadget(i, y);
             }
         }
+        self.sync_gadget_snapshot();
     }
+
+    fn current_ram_pct() -> u8 {
+        pmm::current_stats().map_or(0, |s| {
+            let tot = s.total_usable_bytes.max(1);
+            ((s.allocated_by_kernel_bytes.saturating_mul(100)) / tot).min(100) as u8
+        })
+    }
+
+    fn sync_gadget_snapshot(&mut self) {
+        let dt = rtc::read_datetime();
+        self.sidebar.last_clock_sec = dt.second;
+        self.sidebar.last_cal_key = (dt.year, dt.month, dt.day);
+        self.sidebar.last_slide_idx = (idt::ticks() / 1500) as usize % 2;
+        self.sidebar.last_meter = (cpu_meter::current_percent(), Self::current_ram_pct());
+    }
+
+    fn compute_gadget_changes(&mut self, active_mask: u8) -> [bool; 6] {
+        let mut changed = [false; 6];
+        let need_rtc = (active_mask & ((1 << 0) | (1 << 2))) != 0;
+        if need_rtc {
+            let dt = rtc::read_datetime();
+            if (active_mask & (1 << 0)) != 0 && dt.second != self.sidebar.last_clock_sec {
+                self.sidebar.last_clock_sec = dt.second;
+                changed[0] = true;
+            }
+            if (active_mask & (1 << 2)) != 0 {
+                let cal_key = (dt.year, dt.month, dt.day);
+                if cal_key != self.sidebar.last_cal_key {
+                    self.sidebar.last_cal_key = cal_key;
+                    changed[2] = true;
+                }
+            }
+        }
+        if (active_mask & (1 << 3)) != 0 {
+            let slide_idx = (idt::ticks() / 1500) as usize % 2;
+            if slide_idx != self.sidebar.last_slide_idx {
+                self.sidebar.last_slide_idx = slide_idx;
+                changed[3] = true;
+            }
+        }
+        if (active_mask & (1 << 5)) != 0 {
+            let throttle_meter = self.power_mode == 0 && {
+                self.sidebar.meter_skip = !self.sidebar.meter_skip;
+                self.sidebar.meter_skip
+            };
+            if !throttle_meter {
+                let meter = (cpu_meter::current_percent(), Self::current_ram_pct());
+                if meter != self.sidebar.last_meter {
+                    self.sidebar.last_meter = meter;
+                    changed[5] = true;
+                }
+            }
+        }
+        changed
+    }
+
     pub fn tick_floating_gadgets(&mut self, sh: &Shell) {
-        if self.screen_mode == super::ScreenMode::Desktop && !self.screensaver_active
-            && !self.has_maximized_window() && [0, 2, 3, 5].into_iter().any(|i| {
-                self.sidebar.floating[i].is_some() && self.sidebar.mask & (1 << i) != 0
-            })
+        if self.screen_mode != super::ScreenMode::Desktop
+            || self.screensaver_active
+            || self.has_maximized_window()
         {
-            self.redraw_all(sh);
+            return;
+        }
+        let mut float_mask = 0u8;
+        for i in [0, 2, 3, 5] {
+            if self.sidebar.floating[i].is_some() && self.sidebar.mask & (1 << i) != 0 {
+                float_mask |= 1 << i;
+            }
+        }
+        if float_mask == 0 {
+            return;
+        }
+        let changed = self.compute_gadget_changes(float_mask);
+        let mut bx0 = self.width;
+        let mut by0 = self.bar_y;
+        let mut bx1 = 0usize;
+        let mut by1 = 0usize;
+        for i in [0, 2, 3, 5] {
+            if !changed[i] || (self.sidebar.mask & (1 << i)) == 0 {
+                continue;
+            }
+            if let Some((fx, fy)) = self.sidebar.floating[i] {
+                bx0 = bx0.min(fx.saturating_sub(4));
+                by0 = by0.min(fy.saturating_sub(4));
+                bx1 = bx1.max((fx + 140).min(self.width));
+                by1 = by1.max((fy + HEIGHT[i] + 4).min(self.bar_y));
+            }
+        }
+        if bx1 > bx0 && by1 > by0 {
+            crate::perf::inc_floating_tick_redraw();
+            self.redraw_region(bx0, by0, bx1 - bx0, by1 - by0, sh);
         }
     }
 
     pub(super) fn tick_sidebar(&mut self) {
         if self.sidebar_w == 0
+            || self.screensaver_active
             || self.context_menu.is_some()
             || self.peek_is_showing()
             || self.dialog.is_some()
@@ -170,12 +266,27 @@ impl Desktop {
         {
             return;
         }
+        let positions = self.sidebar_layout().0;
+        let mut docked_mask = 0u8;
+        for i in [0, 2, 3, 5] {
+            if positions[i].is_some() {
+                docked_mask |= 1 << i;
+            }
+        }
+        if docked_mask == 0 {
+            return;
+        }
+        let changed = self.compute_gadget_changes(docked_mask);
         let x = self.width - self.sidebar_w;
-        for (i, y) in self.sidebar_layout().0.into_iter().enumerate() {
+        for (i, y) in positions.into_iter().enumerate() {
             let Some(y) = y else {
                 continue;
             };
-            if i == 1 || i == 4 || self.toast.is_some() && y + HEIGHT[i] + 100 > self.bar_y {
+            if i == 1
+                || i == 4
+                || !changed[i]
+                || (self.toast.is_some() && y + HEIGHT[i] + 100 > self.bar_y)
+            {
                 continue;
             }
             let h = HEIGHT[i];
@@ -189,6 +300,7 @@ impl Desktop {
             }
             self.sidebar_glass(y, h);
             self.draw_gadget(i, y);
+            crate::perf::inc_sidebar_gadget_draw();
             self.present_rect(x, y, self.sidebar_w, h);
         }
     }

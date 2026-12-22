@@ -46,6 +46,8 @@ pub enum KeyEvent {
     Down,
     /// Ctrl+Shift+Esc (Gerenciador de Tarefas Estilo Vista)
     CtrlShiftEsc,
+    /// F11: snapshot agregado de telemetria de desempenho na serial
+    PerfDump,
 }
 
 struct KeyboardState {
@@ -197,6 +199,7 @@ pub fn handle_scancode(sc: u8) {
         0x0F if kb.alt => Some(KeyEvent::AltTab),
         0x0F => Some(KeyEvent::Tab),
         0x01 if kb.ctrl && kb.shift => { kb.dead = None; Some(KeyEvent::CtrlShiftEsc) }
+        0x57 => Some(KeyEvent::PerfDump),
         0x01 => { kb.dead = None; Some(KeyEvent::Escape) }
         0x39 => {
             if let Some(d) = kb.dead.take() {

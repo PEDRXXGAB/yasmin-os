@@ -2758,7 +2758,7 @@ pub fn handle_syscall(regs: &mut SyscallRegs) -> i64 {
             let Some(slot)=sched::current_win_slot() else{return -1;};
             let cap=(regs.rdx as usize).min(1024);
             if regs.rdi>2 || cap<2 || !vmm::user_range_ok(regs.rsi,cap,true){return -1;}
-            app_host::with_slot_mut(slot,|s|{s.picker_result=None;s.picker_request=Some(regs.rdi as u8);});
+            app_host::request_picker(slot, regs.rdi as u8);
             loop{
                 if let Some(path)=app_host::with_slot_mut(slot,|s|s.picker_result.take()).flatten(){
                     if path.is_empty() || path.len()>=cap{return -1;}

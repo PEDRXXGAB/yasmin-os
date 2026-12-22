@@ -179,6 +179,17 @@ struct Scheduler {
 }
 
 static ACTIVE_USER_PROCS: AtomicUsize = AtomicUsize::new(0);
+static ZOMBIE_COUNT: AtomicUsize = AtomicUsize::new(0);
+
+#[inline]
+pub fn has_active_user_procs() -> bool {
+    ACTIVE_USER_PROCS.load(Ordering::Acquire) > 0
+}
+
+#[inline]
+pub fn has_zombies() -> bool {
+    ZOMBIE_COUNT.load(Ordering::Acquire) > 0
+}
 
 static SCHED: Mutex<Scheduler> = Mutex::new(Scheduler {
     initialized: false,
@@ -652,6 +663,7 @@ pub fn exit_current(exit_code: i64) -> ! {
         if tid_ptr!=0 {let _=crate::memory::uaccess::write_i32(tid_ptr,0);}
         sched.tasks[cur].exit_code = exit_code;
         sched.tasks[cur].state = ProcState::Zombie;
+        ZOMBIE_COUNT.fetch_add(1, Ordering::Release);
         let fds = sched.tasks[cur].fds.take();
         (sched.tasks[cur].pid, sched.tasks[cur].win_slot, fds)
     };
@@ -723,6 +735,7 @@ pub fn kill_pid(target_pid: u64) -> bool {
             {
                 sched.tasks[i].exit_code = -9;
                 sched.tasks[i].state = ProcState::Zombie;
+                ZOMBIE_COUNT.fetch_add(1, Ordering::Release);
                 dropped_fds = sched.tasks[i].fds.take();
                 found = true;
                 break;
@@ -765,6 +778,7 @@ pub fn reap_zombies() -> Vec<ReapedProc> {
             *t = TaskSlot::empty();
             let cr3_still_used = (1..MAX_TASKS).any(|j| sched.tasks[j].state != ProcState::Unused && sched.tasks[j].cr3_phys == cr3);
             ACTIVE_USER_PROCS.fetch_sub(1, Ordering::Relaxed);
+            ZOMBIE_COUNT.fetch_sub(1, Ordering::AcqRel);
             Some((item, cr3_still_used))
         }) else {
             break;

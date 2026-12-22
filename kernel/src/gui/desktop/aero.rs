@@ -29,6 +29,7 @@ pub(super) struct Exit {
     from: WindowRect,
     to: WindowRect,
     frame: usize,
+    closing: bool,
 }
 struct Drag {
     index: usize,
@@ -402,11 +403,20 @@ impl Desktop {
             return;
         }
         let (tw, th) = fit_preview(w, h, w.min(258), h.min(154));
-        let thumb = &mut self.aero.previews[id.index()];
-        if thumb.pixels.try_reserve_exact((tw * th).saturating_sub(thumb.pixels.len())).is_err() {
+        let Some(needed) = tw.checked_mul(th) else {
             return;
-        }
+        };
+        let thumb = &mut self.aero.previews[id.index()];
         thumb.pixels.clear();
+        if thumb.pixels.capacity() < needed {
+            if thumb.pixels.try_reserve_exact(needed - thumb.pixels.capacity()).is_err() {
+                thumb.width = 0;
+                thumb.height = 0;
+                return;
+            }
+        } else if thumb.pixels.capacity() > needed.saturating_mul(2) {
+            thumb.pixels.shrink_to(needed);
+        }
         thumb.width = tw;
         thumb.height = th;
         // Two samples per axis reduce aliasing when fine window content is scaled down.
@@ -422,6 +432,14 @@ impl Desktop {
                 ));
             }
         }
+    }
+
+    pub fn preview_cache_bytes(&self) -> usize {
+        self.aero
+            .previews
+            .iter()
+            .map(|p| p.pixels.capacity() * core::mem::size_of::<u32>())
+            .sum()
     }
 
     pub(super) fn thumbnail_dimensions(&self, id: WindowId, w: usize, h: usize) -> Option<(usize, usize)> {
@@ -449,6 +467,14 @@ impl Desktop {
             }
         }
     }
+    pub(super) fn release_preview(&mut self, id: WindowId) {
+        let thumb = &mut self.aero.previews[id.index()];
+        thumb.width = 0;
+        thumb.height = 0;
+        thumb.pixels.clear();
+        thumb.pixels.shrink_to_fit();
+    }
+
     pub(super) fn clear_transition(&mut self, id: WindowId) {
         if self.aero.exit.is_some_and(|e| e.id == id) {
             self.aero.exit = None;
@@ -462,7 +488,15 @@ impl Desktop {
     pub(super) fn begin_exit(&mut self, id: WindowId, minimize: bool) {
         let i = id.index();
         self.dismiss_peek();
+        if let Some(prev) = self.aero.exit.take() {
+            if prev.closing && prev.id != id {
+                self.release_preview(prev.id);
+            }
+        }
         if self.visual.reduce_motion || self.minimized[i] || self.win_workspace[i] != self.active_workspace {
+            if !minimize {
+                self.release_preview(id);
+            }
             return;
         }
         let from = self.rects[i];
@@ -482,6 +516,7 @@ impl Desktop {
             from,
             to,
             frame: 1,
+            closing: !minimize,
         });
     }
     pub(super) fn advance_exit(&mut self) -> bool {
@@ -490,7 +525,12 @@ impl Desktop {
         };
         e.frame += 1;
         if e.frame >= 8 {
-            self.aero.exit = None;
+            let finished = self.aero.exit.take();
+            if let Some(ex) = finished {
+                if ex.closing && !self.z_order.contains(&ex.id) {
+                    self.release_preview(ex.id);
+                }
+            }
         }
         true
     }

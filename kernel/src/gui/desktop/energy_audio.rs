@@ -104,7 +104,7 @@ impl Desktop {
     pub(super) fn tray_glass(&mut self, x: usize, y: usize, w: usize, h: usize) {
         let dark = self.dark_theme;
         let (surface, _, _, _, _) = av_palette(dark);
-        self.blur_rect(x, y, w, h, self.aero.blur);
+        self.blur_frame_strips(x, y, w, h, 7, self.aero.blur);
         let tint = self.glass_tint_colors().0;
         let rim = if dark { (112, 92, 168) } else { (42, 46, 72) };
         let sheen = if dark { (194, 178, 232) } else { WHITE };
@@ -146,10 +146,33 @@ impl Desktop {
         let tw = self.font.measure_width(text, 13);
         self.draw_text_bold(x + (w.saturating_sub(tw)) / 2, y + fr.y + 10, text, 13, accent, tw + 2);
     }
+    pub(super) fn redraw_av_popup_interior(&mut self) -> bool {
+        let Some(kind @ (TrayPopup::Audio | TrayPopup::Battery)) = self.tray_popup else {
+            return false;
+        };
+        let (x, y, w, h) = self.tray_popup_rect(kind);
+        if w <= 14 || h <= 14 {
+            return false;
+        }
+        let (surface, _, _, _, _) = av_palette(self.dark_theme);
+        self.fill_rect(x + 7, y + 7, w - 14, h - 14, surface);
+        match kind {
+            TrayPopup::Battery => self.draw_power_body(x, y, w, h),
+            TrayPopup::Audio => self.draw_volume_body(x, y, w, h),
+            _ => return false,
+        }
+        self.present_rect(x + 7, y + 7, w - 14, h - 14);
+        true
+    }
+
     pub(super) fn draw_power(&mut self, x: usize, y: usize, w: usize, h: usize) {
+        self.tray_glass(x, y, w, h);
+        self.draw_power_body(x, y, w, h);
+    }
+
+    fn draw_power_body(&mut self, x: usize, y: usize, w: usize, h: usize) {
         let dark = self.dark_theme;
         let (_, ink, accent, muted_fg, line) = av_palette(dark);
-        self.tray_glass(x, y, w, h);
         let radio = &self.network.radio;
         let (charge, caption, detail) = match radio.battery {
             Battery::Reading { percent, source } => (
@@ -324,9 +347,13 @@ impl Desktop {
         }
     }
     pub(super) fn draw_volume(&mut self, x: usize, y: usize, w: usize, h: usize) {
+        self.tray_glass(x, y, w, h);
+        self.draw_volume_body(x, y, w, h);
+    }
+
+    fn draw_volume_body(&mut self, x: usize, y: usize, w: usize, h: usize) {
         let dark = self.dark_theme;
         let (_, ink, accent, muted_fg, line) = av_palette(dark);
-        self.tray_glass(x, y, w, h);
         let cx = x + 48;
         let v = audio::volume() as usize;
         let muted = audio::is_muted();
@@ -467,7 +494,11 @@ impl Desktop {
         let pct = ((y + SLIDER_TOP_Y + SLIDER_SPAN).saturating_sub(my).min(SLIDER_SPAN) * 100 + SLIDER_SPAN / 2) / SLIDER_SPAN;
         if pct != audio::volume() as usize || (pct > 0 && audio::is_muted()) {
             audio::set_volume(pct as u8);
-            self.redraw_all(sh);
+            if self.redraw_av_popup_interior() {
+                self.redraw_taskbar_only();
+            } else {
+                self.redraw_all(sh);
+            }
         }
     }
     pub fn volume_drag(&mut self, ms: &MouseSnapshot, sh: &Shell) -> bool {
@@ -490,47 +521,85 @@ impl Desktop {
             v.saturating_sub(2)
         });
         self.save_theme_to_disk();
-        self.redraw_all(sh);
+        if self.redraw_av_popup_interior() {
+            self.redraw_taskbar_only();
+        } else {
+            self.redraw_all(sh);
+        }
     }
     pub(super) fn av_key(&mut self, key: KeyEvent, sh: &Shell) -> bool {
-        let volume = self.tray_popup == Some(TrayPopup::Audio);
-        if !volume && self.tray_popup != Some(TrayPopup::Battery) {
+        let Some(kind @ (TrayPopup::Audio | TrayPopup::Battery)) = self.tray_popup else {
             return false;
-        }
+        };
+        let volume = kind == TrayPopup::Audio;
+        let old_rect = self.tray_popup_rect(kind);
         match key {
-            KeyEvent::Escape => self.tray_popup = None,
+            KeyEvent::Escape => {
+                self.tray_popup = None;
+                self.redraw_tray_transition(Some(old_rect), None, sh);
+                return true;
+            }
             KeyEvent::Up | KeyEvent::Down if volume => {
                 self.volume_step(matches!(key, KeyEvent::Up), sh);
                 return true;
             }
-            KeyEvent::Char(' ') if volume => audio::toggle_mute(),
+            KeyEvent::Char(' ') if volume => {
+                audio::toggle_mute();
+                if self.redraw_av_popup_interior() {
+                    self.redraw_taskbar_only();
+                } else {
+                    self.redraw_all(sh);
+                }
+                return true;
+            }
             KeyEvent::Up | KeyEvent::Down => {
                 self.power_mode =
                     (self.power_mode + if matches!(key, KeyEvent::Up) { 2 } else { 1 }) % 3;
                 self.save_theme_to_disk();
+                if !self.redraw_av_popup_interior() {
+                    self.redraw_all(sh);
+                }
+                return true;
             }
-            KeyEvent::Enter => self.controls.expanded = !self.controls.expanded,
+            KeyEvent::Enter => {
+                self.controls.expanded = !self.controls.expanded;
+                let new_rect = self.tray_popup_rect(kind);
+                self.redraw_tray_transition(Some(old_rect), Some(new_rect), sh);
+                return true;
+            }
             _ => {
                 self.tray_popup = None;
-                self.redraw_all(sh);
+                self.redraw_tray_transition(Some(old_rect), None, sh);
                 return false;
             }
         }
-        self.redraw_all(sh);
-        true
     }
     pub(super) fn av_click(&mut self, kind: TrayPopup, x: usize, y: usize, my: usize, sh: &Shell) {
-        let (_, _, w, h) = self.tray_popup_rect(kind);
+        let old_rect = self.tray_popup_rect(kind);
+        let (_, _, w, h) = old_rect;
         let Some(target) = av_target_at(kind, w, h, self.controls.expanded, x, y) else {
             return;
         };
         match target {
-            AvTarget::Footer => self.controls.expanded = !self.controls.expanded,
+            AvTarget::Footer => {
+                self.controls.expanded = !self.controls.expanded;
+                let new_rect = self.tray_popup_rect(kind);
+                self.redraw_tray_transition(Some(old_rect), Some(new_rect), sh);
+                return;
+            }
             AvTarget::PowerPlan(i) => {
                 self.power_mode = i as u8;
                 self.save_theme_to_disk();
             }
-            AvTarget::Mute => audio::toggle_mute(),
+            AvTarget::Mute => {
+                audio::toggle_mute();
+                if self.redraw_av_popup_interior() {
+                    self.redraw_taskbar_only();
+                } else {
+                    self.redraw_all(sh);
+                }
+                return;
+            }
             AvTarget::Slider => {
                 self.controls.dragging = true;
                 self.set_slider(my, sh);
@@ -541,8 +610,11 @@ impl Desktop {
                 if !audio::is_muted() {
                     self.system_sound(audio::SystemSound::Start);
                 }
+                return;
             }
         }
-        self.redraw_all(sh);
+        if !self.redraw_av_popup_interior() {
+            self.redraw_all(sh);
+        }
     }
 }

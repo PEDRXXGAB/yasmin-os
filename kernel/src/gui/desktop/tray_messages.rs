@@ -43,9 +43,23 @@ impl Messages {
         self.unread = 0;
         self.offset = 0;
     }
+
+    pub(super) fn unread_count(&self) -> usize {
+        self.unread
+    }
+
+    pub(super) fn is_dirty(&self) -> bool {
+        self.dirty
+    }
 }
 
 impl Desktop {
+    pub fn play_login_sound(&self) {
+        if !self.dnd_mode && self.visual.sounds == 0 {
+            audio::play_login_sound();
+        }
+    }
+
     pub fn system_sound(&mut self, sound: SystemSound) -> u64 {
         if self.dnd_mode || self.visual.sounds==2 || audio::is_muted() || audio::volume()==0
             || self.visual.sounds==1 && !matches!(sound,SystemSound::Warning|SystemSound::Alarm|SystemSound::Notice) {

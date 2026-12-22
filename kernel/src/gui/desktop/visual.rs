@@ -83,6 +83,12 @@ pub(super) struct Visual {
     transition: Option<Switch>,
     previous: Vec<u32>,
 }
+impl Visual {
+    pub(super) fn is_transitioning(&self) -> bool {
+        self.transition.is_some()
+    }
+}
+
 impl Default for Visual {
     fn default() -> Self {
         Self {
@@ -495,6 +501,7 @@ impl Desktop {
         {
             self.visual.transition = None;
             self.visual.previous.clear();
+            self.visual.previous.shrink_to_fit();
         }
         true
     }
