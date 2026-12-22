@@ -127,8 +127,9 @@ impl Desktop {
             let x = Self::caption_rects(r)[0].x.saturating_sub(132);
             for (i, label) in ["+ Aba", "Trocar", "- Aba"].iter().enumerate() {
                 let bx = x + i * 44;
-                self.fill_rect_alpha(bx, r.y + 3, 43, 19, (29, 59, 82), 116);
-                self.fill_rect_alpha(bx + 1, r.y + 4, 41, 17, (233, 246, 255), 152);
+                let hov = self.cursor_x >= bx && self.cursor_x < bx + 43 && self.cursor_y >= r.y + 3 && self.cursor_y < r.y + 22;
+                self.fill_rect_alpha(bx, r.y + 3, 43, 19, if hov { (48, 128, 188) } else { (29, 59, 82) }, if hov { 180 } else { 116 });
+                self.fill_rect_alpha(bx + 1, r.y + 4, 41, 17, if hov { (246, 252, 255) } else { (233, 246, 255) }, if hov { 205 } else { 152 });
                 self.fill_rect_alpha(bx + 1, r.y + 4, 41, 8, (255, 255, 255), 92);
                 self.draw_text_aa(bx + 5, r.y + 6, label, 11, (16, 36, 56), 37);
             }
@@ -137,8 +138,16 @@ impl Desktop {
         // 6. Barra de Navegacao DWM sobre o vidro (orbs 4x supersampled < e > + breadcrumb translucido!)
         if id==WindowId::Explorer {self.draw_explorer_navigation(r);} else if id==WindowId::SysMonitor {
             let nav_y = r.y + 30;
-            qoi::blit_rgba(self.back_buf, self.width, self.height, &self.theme.nav_back, (r.x + 10) as i32, nav_y as i32);
-            qoi::blit_rgba(self.back_buf, self.width, self.height, &self.theme.nav_fwd, (r.x + 38) as i32, nav_y as i32);
+            for i in 0..2 {
+                let bx = r.x + 10 + 28 * i;
+                if (bx..bx + 26).contains(&self.cursor_x) && (nav_y..nav_y + 26).contains(&self.cursor_y) {
+                    self.fill_rect_alpha(bx, nav_y, 26, 26, (148, 214, 255), 96);
+                }
+            }
+            for (i, icon) in [&self.theme.nav_back, &self.theme.nav_fwd].iter().enumerate() {
+                let bx = r.x + 10 + 28 * i;
+                qoi::blit_rgba(self.back_buf, self.width, self.height, icon, bx as i32, nav_y as i32);
+            }
 
             let addr_x = r.x + 70;
             let srch_w = 158usize.min(r.w / 4);

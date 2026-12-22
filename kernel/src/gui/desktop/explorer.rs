@@ -373,24 +373,30 @@ impl Desktop {
         let y = r.y + 32;
         let sx = r.x + r.w - 10 - 196.min(r.w / 4);
         let ax = r.x + 69;
-        let v = &self.explorer.view;
+        let active = self.explorer.view.searching;
+        let q = self.explorer.view.query.clone();
+        for i in 0..2 {
+            let bx = r.x + 9 + 28 * i;
+            if (bx..bx + 26).contains(&self.cursor_x) && (y.saturating_sub(1)..y + 25).contains(&self.cursor_y) {
+                self.fill_rect_alpha(bx, y.saturating_sub(1), 26, 26, (148, 214, 255), 96);
+            }
+        }
         for (i, icon) in [&self.theme.nav_back, &self.theme.nav_fwd]
             .iter()
             .enumerate()
         {
+            let bx = r.x + 9 + 28 * i;
             qoi::blit_fit(
                 self.back_buf,
                 self.width,
                 self.height,
                 icon,
-                r.x + 9 + 28 * i,
+                bx,
                 y - 1,
                 26,
                 26,
             );
         }
-        let active = v.searching;
-        let q = v.query.clone();
         for (x, w, focus) in [(ax, sx - ax - 6, false), (sx, r.x + r.w - sx - 10, active)] {
             self.fill_rect_alpha(
                 x,

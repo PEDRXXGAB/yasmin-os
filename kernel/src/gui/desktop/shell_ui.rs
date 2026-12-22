@@ -269,6 +269,11 @@ impl Desktop {
         self.fill_rect_alpha(x0,self.bar_y+2,1,self.bar_h-2,(216,239,255),96);
 
         let (bx,by)=(x0+4,self.bar_y+10);
+        for &(ix, iw) in &[(x0 + 2, 17usize), (x0 + 20, 17), (x0 + 39, 16), (x0 + 56, 17), (x0 + 74, 17)] {
+            if self.cursor_x >= ix && self.cursor_x < ix + iw && self.cursor_y >= self.bar_y {
+                self.fill_rect_alpha(ix, self.bar_y + 3, iw, self.bar_h.saturating_sub(6), (210, 236, 255), 64);
+            }
+        }
         self.fill_vgrad(bx,by,14,10,(240,250,255),(132,168,202));
         self.fill_rect(bx+14,by+3,2,4,(220,233,240));
         self.fill_rect(bx+1,by+1,12,8,(37,51,63));
@@ -308,8 +313,9 @@ impl Desktop {
         self.draw_text_shadow(text_x + tw.saturating_sub(dw), self.bar_y + 17, ds, 10, (204, 222, 236), tray_w);
 
         // Botao "Mostrar Area de Trabalho" no extremo direito da barra (estilo Vista/Win7)
-        self.fill_rect_alpha(sd_x, self.bar_y + 1, 1, self.bar_h.saturating_sub(2), (210, 236, 255), 110);
-        self.fill_rect_alpha(sd_x + 1, self.bar_y + 1, 7, self.bar_h.saturating_sub(2), (180, 218, 248), 38);
+        let sd_hov = self.cursor_x >= sd_x && self.cursor_y >= self.bar_y;
+        self.fill_rect_alpha(sd_x, self.bar_y + 1, 1, self.bar_h.saturating_sub(2), (210, 236, 255), if sd_hov { 175 } else { 110 });
+        self.fill_rect_alpha(sd_x + 1, self.bar_y + 1, 7, self.bar_h.saturating_sub(2), (180, 218, 248), if sd_hov { 96 } else { 38 });
     }
 
 }

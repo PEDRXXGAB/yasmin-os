@@ -618,8 +618,9 @@ impl Desktop {
             self.fill_rect(r.x - 1, m.base - 83, r.w + 2, 80, (44, 54, 61));
             for (i, label) in ["Bloquear", "Reiniciar", "Desligar"].iter().enumerate() {
                 let b = m.option(i);
-                self.fill_rect(b.x, b.y, b.w, b.h, (249, 250, 251));
-                if self.menu_hover == Some((true, 80 + i)) {
+                let hov = self.menu_hover == Some((true, 80 + i));
+                self.fill_rect(b.x, b.y, b.w, b.h, if hov { (216, 236, 252) } else { (249, 250, 251) });
+                if hov {
                     self.start_highlight(b, true);
                 }
                 self.draw_text_aa(b.x + 10, b.y + 6, label, 12, (15, 23, 29), b.w - 18);
