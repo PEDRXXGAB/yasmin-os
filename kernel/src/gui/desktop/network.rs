@@ -220,11 +220,16 @@ impl Desktop {
             .as_ref()
             .map(|r| r.ssid.as_str())
             .unwrap_or(if link { "Ethernet" } else { "Sem conexão" });
+        let nic_name = if crate::drivers::virtio_net::is_active() && crate::drivers::e1000::mac_address().is_none() {
+            "VirtIO-Net"
+        } else {
+            "Ethernet"
+        };
         let summary = match status.as_ref() {
-            Some(s) if s.link_up && s.dhcp_ok => format!("Ethernet  •  {}", net::format_ip(s.ip)),
-            Some(s) if s.link_up => "Ethernet aguardando endereço IP".into(),
-            Some(_) => "Cabo Ethernet desconectado".into(),
-            None => "Ethernet indisponível".into(),
+            Some(s) if s.link_up && s.dhcp_ok => format!("{}  •  {}", nic_name, net::format_ip(s.ip)),
+            Some(s) if s.link_up => format!("{} aguardando endereço IP", nic_name),
+            Some(_) => format!("Cabo {} desconectado", nic_name),
+            None => format!("{} indisponível", nic_name),
         };
         let details = self.network.details;
         self.draw_text_aa(

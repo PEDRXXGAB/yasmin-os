@@ -531,7 +531,14 @@ impl Desktop {
             for &b in &bytes[off..end] {
                 line.push(if b >= 32 && b < 127 { b as char } else { '.' });
             }
-            self.draw_text_aa(bx + 12, by + 44 + row * 17, &line, 11, (162, 238, 178), bw - 24);
+            let row_col = if row == 0 && (bytes.starts_with(b"\x7FELF") || bytes.starts_with(b"MZ")) {
+                (214, 152, 255)
+            } else if bytes[off..end].iter().all(|&b| b == 0) {
+                (112, 126, 144)
+            } else {
+                (162, 238, 178)
+            };
+            self.draw_text_aa(bx + 12, by + 44 + row * 17, &line, 11, row_col, bw - 24);
         }
     }
 

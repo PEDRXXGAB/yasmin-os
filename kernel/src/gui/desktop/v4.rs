@@ -274,13 +274,20 @@ impl Desktop {
         let bar_y = map_y + 20;
         let mut xcur = bx + 16;
         let colors = [(46, 128, 206), (42, 158, 92), (146, 86, 204)];
-        for (i, p) in parts.iter().take(3).enumerate() {
-            let pw = if i == 0 { map_w / 3 } else { (map_w * 2) / 3 - 4 };
+        let shown: Vec<_> = parts.iter().take(3).collect();
+        let total_mb: usize = shown.iter().map(|p| p.size_mb().max(1) as usize).sum::<usize>().max(1);
+        let avail_w = map_w.saturating_sub(shown.len().saturating_sub(1) * 4);
+        for (i, p) in shown.iter().enumerate() {
+            let pw = if i + 1 == shown.len() {
+                (bx + 16 + map_w).saturating_sub(xcur)
+            } else {
+                ((avail_w * (p.size_mb().max(1) as usize)) / total_mb).max(76)
+            };
             let col = colors[i % colors.len()];
             self.fill_vgrad(xcur, bar_y, pw, 54, col, (col.0 / 2, col.1 / 2, col.2 / 2));
             let lbl = format!("{} ({} MB)", p.name, p.size_mb());
-            self.draw_text_shadow_bold(xcur + 10, bar_y + 10, &lbl, 11, (255, 255, 255), pw - 14);
-            self.draw_text_shadow(xcur + 10, bar_y + 30, if p.is_fat32 { "FAT32 Saudável" } else { p.type_name.as_str() }, 10, (230, 246, 255), pw - 14);
+            self.draw_text_shadow_bold(xcur + 10, bar_y + 10, &lbl, 11, (255, 255, 255), pw.saturating_sub(14));
+            self.draw_text_shadow(xcur + 10, bar_y + 30, if p.is_fat32 { "FAT32 Saudável" } else { p.type_name.as_str() }, 10, (230, 246, 255), pw.saturating_sub(14));
             xcur += pw + 4;
         }
         if parts.is_empty() {

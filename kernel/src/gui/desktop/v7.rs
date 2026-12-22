@@ -596,7 +596,14 @@ impl Desktop {
         self.draw_text_bold(bx + 18, by + 12, "Relogio, Cronometro & Alarme Aero", 13, (255, 255, 255), bw - 32);
         self.draw_text_aa(bx + 18, by + 32, &clk, 12, (196, 228, 255), bw - 32);
 
-        self.fill_rect(bx + 1, by + 55, bw.saturating_sub(2), bh.saturating_sub(56), (244, 248, 254));
+        let bg = if self.dark_theme { (20, 26, 36) } else { (244, 248, 254) };
+        let card = if self.dark_theme { (28, 36, 50) } else { (232, 240, 250) };
+        let sw_fg = if self.dark_theme { (224, 238, 255) } else { (20, 48, 86) };
+        let tm_fg = if self.dark_theme { (206, 152, 255) } else { (86, 32, 134) };
+        let sep = if self.dark_theme { (58, 76, 98) } else { (206, 220, 236) };
+
+        self.fill_rect(bx + 1, by + 55, bw.saturating_sub(2), bh.saturating_sub(56), bg);
+        self.fill_rect(bx + 12, by + 64, bw.saturating_sub(24), 76, card);
 
         // Secao 1: Cronometro
         let sw_ticks = if self.sw_running {
@@ -607,7 +614,7 @@ impl Desktop {
         let sw_sec = sw_ticks / 100;
         let sw_cs = sw_ticks % 100;
         let sw_str = format!("Cronometro: {:02}:{:02}.{:02}", sw_sec / 60, sw_sec % 60, sw_cs);
-        self.draw_text_bold(bx + 18, by + 72, &sw_str, 16, (20, 48, 86), bw - 36);
+        self.draw_text_bold(bx + 18, by + 72, &sw_str, 16, sw_fg, bw - 36);
 
         let sw_lbl = if self.sw_running { "Pausar" } else { "Iniciar" };
         let sw_col = if self.sw_running { (186, 98, 28) } else { (34, 146, 74) };
@@ -618,7 +625,7 @@ impl Desktop {
         self.draw_text_bold(bx + 148, by + 111, "Zerar", 12, (255, 255, 255), 60);
 
         // Divisor
-        self.fill_rect(bx + 16, by + 148, bw.saturating_sub(32), 1, (206, 220, 236));
+        self.fill_rect(bx + 16, by + 148, bw.saturating_sub(32), 1, sep);
 
         // Secao 2: Temporizador / Alarme
         let rem_sec = if self.timer_running {
@@ -627,7 +634,7 @@ impl Desktop {
             self.timer_preset_secs
         };
         let tm_str = format!("Temporizador: {:02}:{:02} {}", rem_sec / 60, rem_sec % 60, if self.timer_running { "(ATIVO)" } else { "(Pronto)" });
-        self.draw_text_bold(bx + 18, by + 164, &tm_str, 15, (86, 32, 134), bw - 36);
+        self.draw_text_bold(bx + 18, by + 164, &tm_str, 15, tm_fg, bw - 36);
 
         self.fill_rect(bx + 18, by + 196, 68, 28, (54, 108, 174));
         self.draw_text_bold(bx + 34, by + 203, "+10s", 12, (255, 255, 255), 50);

@@ -148,7 +148,8 @@ impl Desktop {
         // Resposta do assistente
         self.fill_rect(bx + 16, by + 64, bw - 32, 74, if self.dark_theme { (30, 40, 56) } else { (232, 242, 254) });
         let rep = self.assist_reply.clone();
-        self.draw_text_bold(bx + 26, by + 74, "Yasmin AI:", 11, (98, 62, 186), bw - 52);
+        let ai_col = if self.dark_theme { (184, 142, 255) } else { (98, 62, 186) };
+        self.draw_text_bold(bx + 26, by + 74, "Yasmin AI:", 11, ai_col, bw - 52);
         self.draw_text_aa(bx + 26, by + 94, &rep, 12, fg, bw - 52);
 
         // Acoes rapidas (chips)
@@ -162,10 +163,12 @@ impl Desktop {
 
         // Caixa de entrada inferior
         let iy = by + bh.saturating_sub(48);
+        let inp_bg = if self.dark_theme { (16, 22, 30) } else { (255, 255, 255) };
+        let inp_fg = if self.dark_theme { (232, 242, 255) } else { (20, 40, 64) };
         self.fill_rect(bx + 16, iy, bw - 116, 32, (124, 152, 182));
-        self.fill_rect(bx + 17, iy + 1, bw - 118, 30, (255, 255, 255));
+        self.fill_rect(bx + 17, iy + 1, bw - 118, 30, inp_bg);
         let disp = format!("{}|", self.assist_input);
-        self.draw_text_aa(bx + 24, iy + 8, &disp, 12, (20, 40, 64), bw - 130);
+        self.draw_text_aa(bx + 24, iy + 8, &disp, 12, inp_fg, bw - 130);
 
         self.fill_vgrad(bx + bw - 92, iy, 76, 32, (112, 62, 206), (72, 34, 156));
         self.draw_text_shadow_bold(bx + bw - 76, iy + 9, "Enviar", 12, (255, 255, 255), 60);
