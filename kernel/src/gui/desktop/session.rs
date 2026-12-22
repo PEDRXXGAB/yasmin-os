@@ -4,6 +4,7 @@ use alloc::vec::Vec;
 use core::fmt::Write;
 
 use super::{Desktop, WindowId, WindowRect};
+use crate::arch::idt;
 use crate::drivers::{keyboard::KeyEvent, rtc};
 use crate::fs::fat32;
 use crate::gui::{gfx, qoi};
@@ -16,6 +17,28 @@ pub enum ScreenMode {
     Desktop,
     LockScreen,
     Oobe,
+}
+
+const COVER_SLIDE_TICKS: u64 = 28;
+const WELCOME_TICKS: u64 = 500;
+const CARD_WIDTH: usize = 490;
+const CARD_HEIGHT: usize = 218;
+const FORM_X: usize = 156;
+const FORM_Y: usize = 91;
+const PASSWORD_WIDTH: usize = 214;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum LockStage {
+    Cover,
+    Sliding(u64),
+    Credentials,
+    Welcome(u64),
+}
+
+impl LockStage {
+    pub(super) fn is_animated(self) -> bool {
+        matches!(self, Self::Sliding(_) | Self::Welcome(_))
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -146,54 +169,181 @@ impl Desktop {
         self.login_show_pw = false;
         self.vault_unlocked = false;
         self.screen_mode = ScreenMode::LockScreen;
+        self.lock_stage = LockStage::Cover;
         self.lock_backdrop.clear();
         self.redraw_all(sh);
     }
 
-    pub fn tick_lock_clock(&mut self,sh:&Shell) {
-        if self.screen_mode==ScreenMode::LockScreen && rtc::read_datetime().minute!=self.lock_minute {
+    fn lock_card_origin(&self) -> (usize, usize) {
+        (
+            self.width.saturating_sub(CARD_WIDTH) / 2,
+            self.height.saturating_sub(CARD_HEIGHT) / 2,
+        )
+    }
+
+    fn lock_account_buttons(&self) -> [WindowRect; 2] {
+        let (x, y) = self.lock_card_origin();
+        [
+            WindowRect { x: x + FORM_X, y: y + 169, w: 146, h: 27 },
+            WindowRect { x: x + FORM_X + 154, y: y + 169, w: 154, h: 27 },
+        ]
+    }
+
+    fn select_lock_account(&mut self, guest: bool, sh: &Shell) {
+        if self.local_user.eq_ignore_ascii_case("Convidado") {
+            return;
+        }
+        self.user_name = if guest {
+            String::from("Convidado")
+        } else {
+            self.local_user.clone()
+        };
+        self.login_input.clear();
+        self.login_show_pw = false;
+        self.login_error = false;
+        self.redraw_all(sh);
+    }
+
+    fn reveal_lock_form(&mut self, sh: &Shell) {
+        self.lock_stage = if self.visual.reduce_motion {
+            LockStage::Credentials
+        } else {
+            LockStage::Sliding(idt::ticks())
+        };
+        self.redraw_all(sh);
+    }
+
+    pub(super) fn tick_lock_animation(&mut self, sh: &Shell) -> bool {
+        let now = idt::ticks();
+        match self.lock_stage {
+            LockStage::Sliding(start) => {
+                if now.saturating_sub(start) >= COVER_SLIDE_TICKS {
+                    self.lock_stage = LockStage::Credentials;
+                }
+                self.redraw_all(sh);
+                true
+            }
+            LockStage::Welcome(until) if now >= until => {
+                self.finish_unlock(sh);
+                true
+            }
+            _ => false,
+        }
+    }
+
+    pub fn tick_lock_clock(&mut self, sh: &Shell) {
+        if self.screen_mode != ScreenMode::LockScreen {
+            return;
+        }
+        let refresh = match self.lock_stage {
+            LockStage::Cover => {
+                rtc::read_datetime().minute != self.lock_minute
+                    || crate::net::status().is_some_and(|status| status.link_up) != self.lock_online
+            }
+            LockStage::Credentials if self.login_lockout_until != 0 => {
+                if idt::ticks() >= self.login_lockout_until {
+                    self.login_lockout_until = 0;
+                }
+                true
+            }
+            _ => false,
+        };
+        if refresh {
             self.redraw_all(sh);
         }
     }
 
+    fn draw_lock_cover(&mut self, offset: usize) {
+        let (width, height) = (self.width, self.height);
+        let visible = height.saturating_sub(offset);
+        if visible == 0 {
+            return;
+        }
+        self.back_buf[..visible * width].copy_from_slice(&self.bg_buf[offset * width..height * width]);
+
+        let dt = rtc::read_datetime();
+        self.lock_minute = dt.minute;
+        self.lock_online = crate::net::status().is_some_and(|status| status.link_up);
+        if width < 320 || height < 200 {
+            return;
+        }
+        let x = (width / 16).clamp(28, 90);
+        let anchor = height - 184;
+        let Some(y) = anchor.checked_sub(offset) else { return; };
+        let max_width = width - x - 20;
+
+        let mut clock = StackStr::<16>::new();
+        let _ = write!(clock, "{:02}:{:02}", dt.hour, dt.minute);
+        self.draw_text_shadow(x, y, clock.as_str(), 68, (255, 255, 255), max_width);
+        let mut date = StackStr::<64>::new();
+        let _ = write!(date, "{}, {:02} de {}", rtc::weekday_pt(dt.year, dt.month, dt.day), dt.day, rtc::month_short(dt.month));
+        self.draw_text_shadow(x + 2, y + 80, date.as_str(), 22, (250, 242, 255), max_width - 2);
+        gfx::draw_yasmin_pill(self.back_buf, width, height, x, y + 116, 142, 29, false, false, true);
+
+        // Use an Ethernet glyph because the active interface may be wired or virtual.
+        let icon_x = x + 12;
+        let icon_y = y + 125;
+        let accent = if self.lock_online { (204, 166, 255) } else { (176, 168, 190) };
+        self.fill_rect(icon_x, icon_y, 14, 9, accent);
+        self.fill_rect(icon_x + 1, icon_y + 1, 12, 7, (32, 22, 48));
+        self.fill_rect(icon_x + 6, icon_y + 9, 2, 2, accent);
+        self.fill_rect(icon_x + 3, icon_y + 11, 8, 1, accent);
+        let status = if self.lock_online { "Rede conectada" } else { "Sem conexão" };
+        self.draw_text_shadow(x + 33, y + 123, status, 12, (250, 242, 255), 103);
+    }
+
     pub(super) fn draw_lock_screen(&mut self) {
-        let (width,height)=(self.width,self.height);
-        if self.lock_backdrop.len()==width*height {
+        if self.lock_stage == LockStage::Cover {
+            self.draw_lock_cover(0);
+            return;
+        }
+        self.draw_lock_credentials();
+        if let LockStage::Sliding(start) = self.lock_stage {
+            let elapsed = idt::ticks().saturating_sub(start).min(COVER_SLIDE_TICKS);
+            let remaining = (COVER_SLIDE_TICKS - elapsed) as usize;
+            let duration = COVER_SLIDE_TICKS as usize;
+            let offset = self.height - self.height * remaining * remaining / (duration * duration);
+            self.draw_lock_cover(offset);
+        }
+    }
+
+    fn draw_lock_credentials(&mut self) {
+        let (width, height) = (self.width, self.height);
+        if self.lock_backdrop.len() == width * height {
             self.back_buf.copy_from_slice(&self.lock_backdrop);
         } else {
-            self.restore_wallpaper_rect(0,0,width,height);
-            self.blur_rect(0,0,width,height,11);
-            let (tint,_)=self.glass_tint_colors();
-            let shade=gfx::lerp_rgb((8,15,30),tint,30);
+            self.restore_wallpaper_rect(0, 0, width, height);
+            self.blur_rect(0, 0, width, height, 7);
+            let (tint, _) = self.glass_tint_colors();
+            let shade = gfx::lerp_rgb((8, 15, 30), tint, 30);
             for y in 0..height {
-                self.fill_rect_alpha(0,y,width,1,shade,(112+64*y/height) as u8);
+                self.fill_rect_alpha(0, y, width, 1, shade, (58 + 44 * y / height) as u8);
             }
-            if self.lock_backdrop.try_reserve_exact(width*height).is_ok(){
+            if self.lock_backdrop.try_reserve_exact(width * height).is_ok() {
                 self.lock_backdrop.extend_from_slice(self.back_buf);
             }
         }
 
-        let dt = rtc::read_datetime();
-        self.lock_minute = dt.minute;
-        let mut clock_s = StackStr::<16>::new();
-        let _ = write!(clock_s, "{:02}:{:02}", dt.hour, dt.minute);
-        let cw = self.font.measure_width_ex(clock_s.as_str(), 34, false);
-        self.draw_text_shadow((self.width.saturating_sub(cw)) / 2, 54, clock_s.as_str(), 34, (248, 252, 255), 220);
+        if width < CARD_WIDTH || height < CARD_HEIGHT {
+            let message = if matches!(self.lock_stage, LockStage::Welcome(_)) {
+                "Bem-vindo(a)"
+            } else if self.login_error {
+                "Senha incorreta ou temporariamente bloqueada"
+            } else {
+                "Digite a senha e pressione Enter"
+            };
+            self.draw_text_shadow(8, 8, message, 14, (255, 255, 255), width.saturating_sub(16));
+            return;
+        }
 
-        let mut date_s = StackStr::<64>::new();
-        let _ = write!(date_s, "{}, {:02} de {} de {}", rtc::weekday_pt(dt.year, dt.month, dt.day), dt.day, rtc::month_short(dt.month), dt.year);
-        let dw = self.font.measure_width(date_s.as_str(), 14);
-        self.draw_text_shadow((self.width.saturating_sub(dw)) / 2, 98, date_s.as_str(), 14, (214, 232, 248), 320);
-
-        let (cw_box, ch_box) = (380usize, 304usize);
-        let cx = (self.width.saturating_sub(cw_box)) / 2;
-        let cy = (self.height.saturating_sub(ch_box)) / 2 + 24;
+        let (cw_box, ch_box) = (CARD_WIDTH, CARD_HEIGHT);
+        let (cx, cy) = self.lock_card_origin();
         gfx::draw_soft_shadow(self.back_buf, self.width, self.height, cx as i32, cy as i32, cw_box as i32, ch_box as i32, self.height, true);
         let (tint, light) = self.glass_tint_colors();
         for y in 0..ch_box {
             let shade = gfx::lerp_rgb((52, 36, 86), (20, 18, 34), (y * 255 / ch_box) as u32);
             for x in 0..cw_box {
-                let coverage = gfx::rrect_coverage(x as i32, y as i32, cw_box as i32, ch_box as i32, 13, 13);
+                let coverage = gfx::rrect_coverage(x as i32, y as i32, cw_box as i32, ch_box as i32, 19, 19);
                 if coverage == 0 { continue; }
                 let edge = x.min(cw_box - 1 - x).min(y.min(ch_box - 1 - y));
                 let (rgb, a) = match edge {
@@ -205,38 +355,40 @@ impl Desktop {
             }
         }
 
-        // Quadro do avatar com anel roxo Aero do Yasmin OS
-        let av_x = cx + (cw_box - 82) / 2;
-        let av_y = cy + 24;
-        self.fill_vgrad(av_x, av_y, 82, 82, (206, 178, 255), (104, 56, 212));
-        self.fill_rect(av_x + 3, av_y + 3, 76, 76, (24, 20, 38));
-        qoi::blit_rgba(self.back_buf, self.width, self.height, &self.theme.logo_big, (av_x + 7) as i32, (av_y + 7) as i32);
+        let av_x = cx + 25;
+        let av_y = cy + 32;
+        self.fill_vgrad(av_x, av_y, 106, 106, (223, 199, 255), (108, 62, 191));
+        self.fill_vgrad(av_x + 3, av_y + 3, 100, 100, (77, 54, 125), (25, 20, 47));
+        qoi::blit_rgba(self.back_buf, self.width, self.height, &self.theme.logo_big, (av_x + 19) as i32, (av_y + 19) as i32);
 
+        let inp_x = cx + FORM_X;
+        let inp_y = cy + FORM_Y;
+        let inp_w = PASSWORD_WIDTH;
+        let text_width = cw_box - FORM_X - 24;
         let uname = self.user_name.clone();
-        let uw = self.font.measure_width_ex(&uname, 18, true).min(cw_box - 24);
-        self.draw_text_shadow_bold(cx + (cw_box.saturating_sub(uw)) / 2, av_y + 92, &uname, 18, (255, 255, 255), cw_box - 24);
+        self.draw_text_shadow_bold(inp_x, cy + 27, &uname, 24, (255, 255, 255), text_width);
+
+        if matches!(self.lock_stage, LockStage::Welcome(_)) {
+            self.draw_text_shadow(inp_x, cy + 66, "Bem-vindo(a)", 18, (235, 215, 255), text_width);
+            return;
+        }
 
         let sub = if !self.password_required() {
             "Sessão bloqueada"
         } else {
             "Digite sua senha para desbloquear"
         };
-        let sw = self.font.measure_width(sub, 12);
-        self.draw_text_aa(cx + (cw_box.saturating_sub(sw)) / 2, av_y + 118, sub, 12, (218, 206, 248), cw_box - 24);
+        self.draw_text_aa(inp_x, cy + 62, sub, 13, (233, 221, 255), text_width);
 
-        // Campo de senha + Botao Entrar (ou botao direto se sem senha!)
-        let inp_x = cx + 46;
-        let inp_y = av_y + 146;
-        let inp_w = 216usize;
         let (mx, my) = (self.cursor_x, self.cursor_y);
         if !self.password_required() {
-            let bx = cx + (cw_box - 180) / 2;
+            let bx = inp_x;
             let hov = mx >= bx && mx < bx + 180 && my >= inp_y && my < inp_y + 32;
             gfx::draw_yasmin_pill(self.back_buf, self.width, self.height, bx, inp_y, 180, 32, true, hov, true);
             self.draw_text_shadow_bold(bx + 46, inp_y + 8, "Desbloquear", 13, (255, 255, 255), 140);
         } else {
             self.fill_rect(inp_x, inp_y, inp_w, 28, (158, 118, 248));
-            self.fill_rect(inp_x + 1, inp_y + 1, inp_w - 2, 26, (255, 255, 255));
+            self.fill_vgrad(inp_x + 1, inp_y + 1, inp_w - 2, 26, (254, 250, 255), (230, 218, 249));
             let shown = if self.login_show_pw {
                 format!("{}|", self.login_input)
             } else if self.login_input.is_empty() {
@@ -267,34 +419,52 @@ impl Desktop {
             let secs = (self.login_lockout_until - now + 99) / 100;
             let err = format!("Muitas tentativas. Aguarde {}s.", secs);
             let ew = self.font.measure_width(&err, 11);
-            let ex = cx + (cw_box.saturating_sub(ew)) / 2;
+            let ex = inp_x + 10;
             self.fill_rect_alpha(ex.saturating_sub(10), inp_y + 38, ew + 20, 22, (64, 42, 16), 215);
             self.draw_text_bold(ex, inp_y + 42, &err, 11, (255, 212, 134), cw_box - 16);
         } else if self.login_error {
             let err = "Senha incorreta.";
             let ew = self.font.measure_width(err, 11);
-            let ex = cx + (cw_box.saturating_sub(ew)) / 2;
+            let ex = inp_x + 10;
             self.fill_rect_alpha(ex.saturating_sub(10), inp_y + 38, ew + 20, 22, (74, 20, 24), 215);
             self.draw_text_bold(ex, inp_y + 42, err, 11, (255, 174, 168), cw_box - 16);
         }
 
-        // Botao inferior esquerdo: Trocar Usuario (Pedro Admin / Convidado)
-        let sw_x = 20usize;
-        let sw_y = self.height.saturating_sub(42);
-        let sw_hov = mx >= sw_x && mx < sw_x + 206 && my >= sw_y && my < sw_y + 28;
-        gfx::draw_yasmin_pill(self.back_buf, self.width, self.height, sw_x, sw_y, 206, 28, false, sw_hov, true);
-        let sw_lbl = if self.user_name.eq_ignore_ascii_case("Convidado") {
-            "Trocar para a conta local"
-        } else {
-            "Trocar para Convidado"
-        };
-        self.draw_text_shadow(sw_x + 14, sw_y + 7, sw_lbl, 12, (238, 232, 255), 186);
-
+        if !self.local_user.eq_ignore_ascii_case("Convidado") {
+            let local = format!("Conta: {}", self.local_user);
+            let guest_selected = self.user_name.eq_ignore_ascii_case("Convidado");
+            for (index, (button, label)) in self.lock_account_buttons().into_iter().zip([local.as_str(), "Sessão de convidado"]).enumerate() {
+                let selected = (index == 1) == guest_selected;
+                let hover = button.contains(mx, my);
+                gfx::draw_yasmin_pill(self.back_buf, self.width, self.height, button.x, button.y, button.w, button.h, selected, hover, true);
+                self.draw_text_shadow(button.x + 10, button.y + 6, label, 12, (245, 238, 255), button.w - 20);
+            }
+        }
     }
 
     pub fn handle_lock_key(&mut self, ev: KeyEvent, sh: &Shell) -> bool {
         if self.screen_mode != ScreenMode::LockScreen { return false; }
+        match self.lock_stage {
+            LockStage::Cover => {
+                if !matches!(ev, KeyEvent::WinReleased) {
+                    self.reveal_lock_form(sh);
+                }
+                return true;
+            }
+            LockStage::Sliding(_) | LockStage::Welcome(_) => return true,
+            LockStage::Credentials => {}
+        }
         match ev {
+            KeyEvent::Escape => {
+                self.login_input.clear();
+                self.login_show_pw = false;
+                self.login_error = false;
+                self.lock_stage = LockStage::Cover;
+                self.redraw_all(sh);
+            }
+            KeyEvent::Tab => {
+                self.select_lock_account(!self.user_name.eq_ignore_ascii_case("Convidado"), sh);
+            }
             KeyEvent::Char(c) if !c.is_control() => {
                 if self.login_input.len() + c.len_utf8() <= 64 {
                     self.login_input.push(c);
@@ -327,28 +497,14 @@ impl Desktop {
             self.login_input.clear();
             self.login_error = false;
             self.login_show_pw = false;
-            self.login_failures = 0;
-            self.login_lockout_until = 0;
-            if fat32::is_mounted() {
-                let root = fat32::root_cluster();
-                let udir = match fat32::find_entry(root, "USERS") {
-                    Some(d) if d.is_dir => d.first_cluster,
-                    _ => {
-                        let _ = fat32::create_dir(root, "USERS");
-                        fat32::find_entry(root, "USERS").map(|d| d.first_cluster).unwrap_or(root)
-                    }
-                };
-                let up_name: String = self.user_name.chars().take(8).collect::<String>().to_ascii_uppercase();
-                if !up_name.is_empty() && fat32::find_entry(udir, &up_name).is_none() {
-                    let _ = fat32::create_dir(udir, &up_name);
-                }
+            if self.password_required() {
+                self.login_failures = 0;
+                self.login_lockout_until = 0;
+                self.lock_stage = LockStage::Welcome(idt::ticks() + WELCOME_TICKS);
+                self.redraw_all(sh);
+            } else {
+                self.finish_unlock(sh);
             }
-            self.load_saved_theme_from_disk();self.load_shortcuts();
-            self.screen_mode = ScreenMode::Desktop;
-            self.lock_backdrop.clear();
-            self.system_sound(crate::drivers::audio::SystemSound::Confirm);
-            self.open_startup_apps(sh);
-            self.redraw_all(sh);
         } else {
             self.login_input.clear();
             self.login_error = true;
@@ -362,42 +518,65 @@ impl Desktop {
         }
     }
 
-    pub(super) fn handle_lock_click(&mut self, mx: usize, my: usize, sh: &Shell) {
-        let (cw_box, ch_box) = (380usize, 304usize);
-        let cx = (self.width.saturating_sub(cw_box)) / 2;
-        let cy = (self.height.saturating_sub(ch_box)) / 2 + 24;
-        let inp_y = cy + 24 + 146;
+    fn finish_unlock(&mut self, sh: &Shell) {
+        if fat32::is_mounted() {
+            let root = fat32::root_cluster();
+            let udir = match fat32::find_entry(root, "USERS") {
+                Some(d) if d.is_dir => d.first_cluster,
+                _ => {
+                    let _ = fat32::create_dir(root, "USERS");
+                    fat32::find_entry(root, "USERS").map(|d| d.first_cluster).unwrap_or(root)
+                }
+            };
+            let up_name: String = self.user_name.chars().take(8).collect::<String>().to_ascii_uppercase();
+            if !up_name.is_empty() && fat32::find_entry(udir, &up_name).is_none() {
+                let _ = fat32::create_dir(udir, &up_name);
+            }
+        }
+        self.load_saved_theme_from_disk();self.load_shortcuts();
+        self.screen_mode = ScreenMode::Desktop;
+        self.lock_backdrop = Vec::new();
+        self.system_sound(crate::drivers::audio::SystemSound::Confirm);
+        self.open_startup_apps(sh);
+        self.redraw_all(sh);
+    }
+
+    pub fn handle_lock_click(&mut self, mx: usize, my: usize, sh: &Shell) {
+        match self.lock_stage {
+            LockStage::Cover => {
+                self.reveal_lock_form(sh);
+                return;
+            }
+            LockStage::Sliding(_) | LockStage::Welcome(_) => return,
+            LockStage::Credentials => {}
+        }
+        if self.width < CARD_WIDTH || self.height < CARD_HEIGHT {
+            return;
+        }
+        let (cx, cy) = self.lock_card_origin();
+        let inp_x = cx + FORM_X;
+        let inp_y = cy + FORM_Y;
         if !self.password_required() {
-            let bx = cx + (cw_box - 180) / 2;
+            let bx = inp_x;
             if mx >= bx && mx < bx + 180 && my >= inp_y && my < inp_y + 32 {
                 self.try_unlock(sh);
                 return;
             }
         } else {
-            let eye_x = cx + 46 + 216 - 28;
+            let eye_x = inp_x + PASSWORD_WIDTH - 28;
             if mx >= eye_x && mx < eye_x + 24 && my >= inp_y + 3 && my < inp_y + 25 {
                 self.login_show_pw = !self.login_show_pw;
                 self.redraw_all(sh);
                 return;
             }
-            let btn_x = cx + 46 + 216 + 8;
+            let btn_x = inp_x + PASSWORD_WIDTH + 8;
             if mx >= btn_x && mx < btn_x + 70 && my >= inp_y && my < inp_y + 28 {
                 self.try_unlock(sh);
                 return;
             }
         }
-        let sw_x = 20usize;
-        let sw_y = self.height.saturating_sub(42);
-        if mx >= sw_x && mx < sw_x + 206 && my >= sw_y && my < sw_y + 28 {
-            if self.user_name.eq_ignore_ascii_case("Convidado") {
-                self.user_name = self.local_user.clone();
-            } else {
-                self.user_name = String::from("Convidado");
-            }
-            self.login_input.clear();
-            self.login_error = false;
-            self.redraw_all(sh);
-            return;
+        if let Some(choice) = self.lock_account_buttons().iter().position(|button| button.contains(mx, my)) {
+            self.select_lock_account(choice == 1, sh);
         }
     }
 

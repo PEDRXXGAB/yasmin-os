@@ -55,6 +55,7 @@ pub(super) struct Preferences {
     extra_apps: String,
     welcome: bool,
     ask_login: bool,
+    pub(super) tablet_mode: bool,
 }
 impl Default for Preferences {
     fn default() -> Self {
@@ -67,6 +68,7 @@ impl Default for Preferences {
             extra_apps: String::new(),
             welcome: true,
             ask_login: true,
+            tablet_mode: false,
         }
     }
 }
@@ -201,7 +203,7 @@ pub(super) fn verify_password(hash: &str, password: &str) -> bool {
 
 fn config(p: &Preferences, user: &str, hash: &str, boots: usize) -> String {
     format!(
-        "USER={user}\nHASH={hash}\nHOST={}\nLANG={}\nABNT2={}\nZONE={}\nAPPS={}\nEXTRA={}\nWELCOME={}\nLOGIN={}\nBOOTS={boots}\n",
+        "USER={user}\nHASH={hash}\nHOST={}\nLANG={}\nABNT2={}\nZONE={}\nAPPS={}\nEXTRA={}\nWELCOME={}\nLOGIN={}\nTABLET={}\nBOOTS={boots}\n",
         p.host,
         if p.english { "en-US" } else { "pt-BR" },
         u8::from(p.abnt2),
@@ -209,7 +211,8 @@ fn config(p: &Preferences, user: &str, hash: &str, boots: usize) -> String {
         p.apps,
         p.extra_apps,
         u8::from(p.welcome),
-        u8::from(p.ask_login)
+        u8::from(p.ask_login),
+        u8::from(p.tablet_mode)
     )
 }
 fn current_target() -> Option<u64> {
@@ -277,6 +280,7 @@ impl Desktop {
                         "EXTRA" if value.len() <= 150 => prefs.extra_apps = String::from(value),
                         "WELCOME" => prefs.welcome = value != "0",
                         "LOGIN" => prefs.ask_login = value != "0",
+                        "TABLET" => prefs.tablet_mode = value == "1",
                         "BOOTS" => {
                             self.boot_count = value.parse::<usize>().unwrap_or(0).saturating_add(1)
                         }
@@ -340,6 +344,15 @@ impl Desktop {
 
     pub(super) fn set_welcome_startup(&mut self) {
         self.session_config.welcome = self.welcome.startup;
+        self.save_oobe_prefs_if_local();
+    }
+
+    pub(super) fn save_oobe_tablet_pref(&mut self) {
+        self.session_config.tablet_mode = self.tablet_mode;
+        self.save_oobe_prefs_if_local();
+    }
+
+    fn save_oobe_prefs_if_local(&self) {
         if let Ok(dir) = fat32::directory("C:/YASMIN") {
             if fat32::find_entry(dir, "OOBE.CFG").is_some() && self.user_name == self.local_user {
                 let text = config(
@@ -353,12 +366,15 @@ impl Desktop {
         }
     }
 
-    fn apply_setup_preferences(&self) {
+    fn apply_setup_preferences(&mut self) {
         let prefs = &self.session_config;
         keyboard::set_abnt2(prefs.abnt2);
         rtc::set_offset_minutes(ZONES[prefs.zone].2);
         crate::set_host_name(&prefs.host);
         crate::set_language(prefs.english);
+        self.tablet_mode = prefs.tablet_mode;
+        self.sidebar_w = if self.tablet_mode { 0 } else if self.width >= 900 { 152 } else { 0 };
+        self.tablet.start_open = self.tablet_mode;
     }
 
     pub fn open_startup_apps(&mut self, sh: &Shell) {
@@ -461,6 +477,9 @@ impl Desktop {
                     self.password_hash = hash;
                     self.load_saved_theme_from_disk();
                     self.welcome.startup = self.session_config.welcome;
+                    self.tablet_mode = self.session_config.tablet_mode;
+                    self.sidebar_w = if self.tablet_mode { 0 } else if self.width >= 900 { 152 } else { 0 };
+                    self.tablet.start_open = self.tablet_mode;
                     self.save_theme_to_disk();
                     self.load_shortcuts();
                 } else if self.password_hash.is_empty() {
@@ -715,6 +734,7 @@ impl Desktop {
                 "Partitions",
                 "Time zone",
                 "Local account",
+                "Experience",
                 "Startup apps",
                 "Review",
             ]
@@ -726,6 +746,7 @@ impl Desktop {
                 "Partições",
                 "Fuso horário",
                 "Conta local",
+                "Interface",
                 "Aplicativos",
                 "Revisão",
             ]
@@ -744,9 +765,9 @@ impl Desktop {
             );
             self.draw_text_bold(f.x + 47, f.y + 20, "Yasmin OS", 17, WHITE, 125);
             for (i, title) in titles.iter().enumerate() {
-                let py = f.y + 69 + i * 35;
+                let py = f.y + 66 + i * 33;
                 if i == step {
-                    self.fill_rect_alpha(f.x + 12, py - 5, 166, 30, WHITE, 47);
+                    self.fill_rect_alpha(f.x + 12, py - 5, 166, 28, WHITE, 47);
                 }
                 let color = if i == step { WHITE } else { (218, 198, 237) };
                 self.setup_text(f.x + 22, py, 150, title, color);
@@ -992,6 +1013,39 @@ impl Desktop {
                 );
             }
             6 => {
+                let tablet = self.setup.prefs.tablet_mode;
+                self.setup_text(
+                    x,
+                    y + 8,
+                    w,
+                    tr(
+                        "Escolha o estilo da área de trabalho. Você poderá alternar depois no Menu Iniciar ou Painel de Controle.",
+                        "Choose your desktop style. You can switch later from Start or Control Panel.",
+                    ),
+                    MUTED,
+                );
+                self.setup_row(
+                    l.selection[0],
+                    tr(
+                        "Modo Aero (tradicional) — Barra de tarefas, ícones e sidebar",
+                        "Aero Mode (traditional) — Taskbar, desktop icons and sidebar",
+                    ),
+                    !tablet,
+                    !tablet,
+                    false,
+                );
+                self.setup_row(
+                    l.selection[1],
+                    tr(
+                        "Modo Tablet (Tela Inicial) — Blocos com rolagem horizontal, sem sidebar",
+                        "Tablet Mode (Start Screen) — Horizontal app tiles, no sidebar",
+                    ),
+                    tablet,
+                    tablet,
+                    false,
+                );
+            }
+            7 => {
                 let apps = self.setup.prefs.apps;
                 let welcome = self.setup.prefs.welcome;
                 self.setup_text(
@@ -1041,14 +1095,19 @@ impl Desktop {
                     y + 63,
                     w,
                     &format!(
-                        "{}  ·  {}  ·  {}",
+                        "{}  ·  {}  ·  {}  ·  {}",
                         tr("Português", "English"),
                         if self.setup.prefs.abnt2 {
                             "ABNT2"
                         } else {
                             "US"
                         },
-                        zone.1
+                        zone.1,
+                        if self.setup.prefs.tablet_mode {
+                            tr("Modo Tablet", "Tablet Mode")
+                        } else {
+                            tr("Modo Aero", "Aero Mode")
+                        }
                     ),
                     MUTED,
                 );
@@ -1093,7 +1152,7 @@ impl Desktop {
         if step > 0 {
             self.setup_button(l.button(0), tr("Voltar", "Back"), false);
         }
-        let next = if step == 7 {
+        let next = if step == 8 {
             if mode == Mode::Install {
                 tr("Instalar", "Install")
             } else {
@@ -1137,13 +1196,13 @@ impl Desktop {
             5 if s.account_error().is_some() => {
                 s.status = String::from(s.account_error().unwrap_or(""))
             }
-            6 if !extra_apps_valid(&s.prefs.extra_apps) => {
+            7 if !extra_apps_valid(&s.prefs.extra_apps) => {
                 s.status = String::from(s.text(
                     "Informe até 8 nomes de arquivos .ELF ou .EXE.",
                     "Enter up to 8 .ELF or .EXE filenames.",
                 ));
             }
-            7 => {
+            8 => {
                 let label = s.text("Salvando no disco…", "Writing to disk…");
                 self.setup.status = String::from(label);
                 self.setup.busy = true;
@@ -1240,11 +1299,14 @@ impl Desktop {
                     _ => return true,
                 }
             }
-            6 if direction != 0 || matches!(ev, KeyEvent::Tab) => {
+            6 if direction != 0 || matches!(ev, KeyEvent::Char(' ')) => {
+                s.prefs.tablet_mode = !s.prefs.tablet_mode;
+            }
+            7 if direction != 0 || matches!(ev, KeyEvent::Tab) => {
                 s.focus = (s.focus as isize + if direction == 0 { 1 } else { direction })
                     .rem_euclid(6) as usize
             }
-            6 if s.focus == 5 => match ev {
+            7 if s.focus == 5 => match ev {
                 KeyEvent::Char(c)
                     if !c.is_control() && s.prefs.extra_apps.len() + c.len_utf8() <= 150 =>
                 {
@@ -1255,7 +1317,7 @@ impl Desktop {
                 }
                 _ => return true,
             },
-            6 if matches!(ev, KeyEvent::Char(' ')) => toggle_startup(s, s.focus),
+            7 if matches!(ev, KeyEvent::Char(' ')) => toggle_startup(s, s.focus),
             _ => return true,
         }
         self.redraw_all(sh);
@@ -1323,8 +1385,9 @@ impl Desktop {
                     s.prefs.ask_login = !s.prefs.ask_login;
                 }
             }
-            6 if contains(l.extra_apps(), mx, my) => s.focus = 5,
-            6 if let Some(i) = (0..5).find(|&i| contains(l.startup(i), mx, my)) => {
+            6 if row.is_some_and(|i| i < 2) => s.prefs.tablet_mode = row == Some(1),
+            7 if contains(l.extra_apps(), mx, my) => s.focus = 5,
+            7 if let Some(i) = (0..5).find(|&i| contains(l.startup(i), mx, my)) => {
                 s.focus = i;
                 toggle_startup(s, i);
             }

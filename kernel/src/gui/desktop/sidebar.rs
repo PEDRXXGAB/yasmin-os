@@ -218,7 +218,8 @@ impl Desktop {
     }
 
     pub fn tick_floating_gadgets(&mut self, sh: &Shell) {
-        if self.screen_mode != super::ScreenMode::Desktop
+        if self.tablet_mode
+            || self.screen_mode != super::ScreenMode::Desktop
             || self.screensaver_active
             || self.has_maximized_window()
         {
@@ -256,7 +257,8 @@ impl Desktop {
     }
 
     pub(super) fn tick_sidebar(&mut self) {
-        if self.sidebar_w == 0
+        if self.tablet_mode
+            || self.sidebar_w == 0
             || self.screensaver_active
             || self.context_menu.is_some()
             || self.peek_is_showing()

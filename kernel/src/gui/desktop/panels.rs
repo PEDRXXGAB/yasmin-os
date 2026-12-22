@@ -197,12 +197,12 @@ impl Desktop {
         let cy = by + 76;
         let single_col = bw < 460;
         if single_col {
-            (bx + 16, cy + i * 58, bw.saturating_sub(32), 52)
+            (bx + 16, cy + i * 50, bw.saturating_sub(32), 46)
         } else {
             let cw = (bw.saturating_sub(48)) / 2;
             let px = bx + 18 + (i % 2) * (cw + 12);
-            let py = cy + (i / 2) * 76;
-            (px, py, cw, 64)
+            let py = cy + (i / 2) * 64;
+            (px, py, cw, 56)
         }
     }
 
@@ -221,53 +221,65 @@ impl Desktop {
         self.draw_text_aa(bx + 18, by + 56, "Escolha uma categoria abaixo para personalizar o sistema", 11, sub_hdr_col, bw.saturating_sub(36));
         self.fill_rect(bx + 18, by + 70, bw.saturating_sub(36), 1, sep_col);
 
+        let mode_sub = if self.tablet_mode {
+            "Ativo: Modo Tablet (trocar p/ Aero)"
+        } else {
+            "Ativo: Modo Aero (trocar p/ Tablet)"
+        };
         let items = [
-            ("Yasmin Store", "Apps e jogos locais"),
+            ("Modo de Interface", mode_sub),
             ("Aparência e Temas", "Papel de parede, vidro e cor"),
+            ("Yasmin Store", "Apps e jogos locais"),
+            ("Áudio, Rede e Wi-Fi", "Volume, Bluetooth e conexão"),
             ("Yasmin Update", "Atualizações via GitHub TLS"),
             ("Teclado Virtual (OSK)", "Teclado clicável na tela"),
-            ("Áudio, Rede e Wi-Fi", "Volume, microfone e conexão"),
+            ("Contas de Usuário", "Perfil e tela de login"),
             ("Protetor de Tela", "Bolhas Aero em tela cheia"),
         ];
         let (mx, my) = (self.cursor_x, self.cursor_y);
         for (i, (t, sub)) in items.iter().enumerate() {
             let (px, py, cw, ch) = Self::control_panel_card_rect(bx, by, bw, i);
-            if py + ch > by + bh.saturating_sub(6) {
+            if py + ch > by + bh.saturating_sub(4) {
                 break;
             }
             let hov = mx >= px && mx < px + cw && my >= py && my < py + ch;
-            gfx::draw_yasmin_pill(self.back_buf, self.width, self.height, px, py, cw, ch, false, hov, dark);
-            let icon_sz = if ch < 58 { 26 } else { 32 };
+            let selected = i == 0 && self.tablet_mode;
+            gfx::draw_yasmin_pill(self.back_buf, self.width, self.height, px, py, cw, ch, selected, hov, dark);
+            let icon_sz = if ch < 52 { 24 } else { 28 };
             let icon_y = py + (ch.saturating_sub(icon_sz)) / 2;
             let icon = match i {
-                0 => &self.theme.logo_orb,
+                0 => &self.theme.computer,
                 1 => &self.theme.control,
-                2 => &self.theme.browser,
-                3 => &self.theme.console,
-                4 => &self.theme.tray_network,
+                2 => &self.theme.logo_orb,
+                3 => &self.theme.tray_network,
+                4 => &self.theme.browser,
+                5 => &self.theme.console,
+                6 => &self.theme.logo_mini,
                 _ => &self.theme.sunset,
             };
             crate::gui::qoi::blit_fit(self.back_buf, self.width, self.height, icon, px + 12, icon_y, icon_sz, icon_sz);
             let tx = px + 12 + icon_sz + 10;
             let tw = cw.saturating_sub(icon_sz + 30);
-            self.draw_text_bold(tx, py + if ch < 58 { 9 } else { 14 }, t, 13, title_col, tw);
-            self.draw_text_aa(tx, py + if ch < 58 { 27 } else { 35 }, sub, 11, sub_col, tw);
+            self.draw_text_bold(tx, py + if ch < 52 { 7 } else { 11 }, t, 13, title_col, tw);
+            self.draw_text_aa(tx, py + if ch < 52 { 24 } else { 30 }, sub, 11, sub_col, tw);
         }
     }
 
     pub(super) fn handle_control_panel_click(&mut self, mx: usize, my: usize, bx: usize, by: usize, bw: usize, sh: &Shell) {
-        for i in 0..6 {
+        for i in 0..8 {
             let (px, py, cw, ch) = Self::control_panel_card_rect(bx, by, bw, i);
             if mx >= px && mx < px + cw && my >= py && my < py + ch {
                 match i {
-                    0 => self.open_or_focus(WindowId::Store, sh),
+                    0 => self.set_tablet_mode(!self.tablet_mode, sh),
                     1 => self.open_or_focus(WindowId::Personalize, sh),
-                    2 => self.open_or_focus(WindowId::Updater, sh),
-                    3 => self.open_or_focus(WindowId::Osk, sh),
-                    4 => {
+                    2 => self.open_or_focus(WindowId::Store, sh),
+                    3 => {
                         self.tray_popup = Some(TrayPopup::Network);
                         self.redraw_all(sh);
                     }
+                    4 => self.open_or_focus(WindowId::Updater, sh),
+                    5 => self.open_or_focus(WindowId::Osk, sh),
+                    6 => self.open_or_focus(WindowId::UsersApp, sh),
                     _ => self.activate_screensaver(sh),
                 }
                 return;

@@ -367,6 +367,9 @@ pub unsafe extern "C" fn kmain() -> ! {
                         desktop.toggle_start(&sh);
                         continue;
                     }
+                    if desktop.dismiss_tablet_power_menu(&sh) {
+                        continue;
+                    }
                 }
                 _ => {}
             }
@@ -448,7 +451,14 @@ pub unsafe extern "C" fn kmain() -> ! {
             if desktop.screensaver_active && (ms.moved || ms.left_pressed || ms.right_pressed) {
                 desktop.dismiss_screensaver(&sh);
             }
-            if desktop.flip3d.is_some() {
+            if desktop.screen_mode == gui::desktop::ScreenMode::LockScreen {
+                dragging = None;
+                resizing = None;
+                desktop.move_cursor(ms.x, ms.y, &sh);
+                if ms.left_pressed {
+                    desktop.handle_lock_click(ms.x, ms.y, &sh);
+                }
+            } else if desktop.flip3d.is_some() {
                 dragging=None;
                 resizing=None;
                 if ms.right_pressed {desktop.cancel_flip3d(&sh);}
@@ -456,6 +466,8 @@ pub unsafe extern "C" fn kmain() -> ! {
                 else if ms.scroll!=0 {desktop.handle_scroll(ms.scroll,&sh);}
                 desktop.move_cursor(ms.x, ms.y, &sh);
             } else if desktop.volume_drag(&ms,&sh) {
+                desktop.move_cursor(ms.x, ms.y, &sh);
+            } else if desktop.tablet_scroll_drag(&ms, &sh) {
                 desktop.move_cursor(ms.x, ms.y, &sh);
             } else if desktop.gallery_mouse(&ms,&sh) {
                 desktop.move_cursor(ms.x, ms.y, &sh);

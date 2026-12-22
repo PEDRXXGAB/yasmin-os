@@ -17,10 +17,11 @@
 - [x] v1.4 — Carregador dinâmico de `.DLL` reais em `C:\WINDOWS\SYSTEM32` (`.reloc` + Export Table + `DllMain` -> `YASMINRT.DLL` / `DLLTEST.EXE`) e SDK `yasmin_libc.h` (`malloc`, `printf`, `fopen`/`fwrite`)
 - [x] v1.5 — Sockets TCP/TLS 1.3 (`embedded-tls` `no_std`) para Ring 3 + `WS2_32.DLL` + Navegador Gráfico (`BROWSER.ELF`) + Instalador Gráfico de Boot UEFI/Limine direto em SSD/HD (`SETUP.ELF` gravando `BOOTX64.EFI`/`YASMIN.ELF`/`limine.conf` na `EFI_SYSTEM` GPT)
 
-## Em andamento / Concluído até 1.0.0-rc.1
+## Em andamento / Concluído até 1.0.0-rc.2
 - [x] Drivers USB `xHCI`, `NVMe`, `SATA AHCI`, `Intel AC'97`/`HDA`, `e1000`/`e1000e` e `virtio_net.rs` (virtqueues RX/TX split 0.9.5 + `nic_link_up()`)
 - [x] Subsistema Linux ELF64 dinâmico (`glibc`, `EXT2`, Wayland, `SYS_execve`, `SYS_futex`, `SYS_wait4`, `.deb` / `ypkg`) e apps experimentais (Firefox ESR, NetSurf, LibreOffice)
 - [x] Release Candidate 1 (`1.0.0-rc.1`) — zero warnings no kernel Rust, versão unificada via `CARGO_PKG_VERSION`, proteção ESP/OTA no instalador e CI 17/17 PASS
+- [x] Release Candidate 2 (`1.0.0-rc.2`) — **Modo Tablet (Tela Inicial em blocos)** com rolagem horizontal, Live Tiles, menus rápidos e seleção no OOBE / Menu Iniciar / Painel de Controle; **Lote 1 de otimizações de RAM/CPU** (redesenhos regionais, blur em faixas com ponto fixo, LUT de sombras 7× mais rápida, liberação de cache de previews, zero `z_order.clone()`, loop ocioso em 0,3% CPU); identidade visual Aero roxo refinada; tela de boot roxa e som de login AC'97; endurecimento do instalador `.deb` e syscalls Linux (`waitid`, `shutdown`, `kill`)
 
 ## Próximos Passos (pós 1.0.0)
 - [ ] Atualizar `sha2` (`0.10.9`) em conjunto com `pbkdf2`/`digest` via `cargo update` para eliminar aviso de `future-incompat`

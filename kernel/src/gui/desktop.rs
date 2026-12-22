@@ -22,6 +22,7 @@ mod session;
 mod setup;
 mod shell_ui;
 mod start;
+mod tablet;
 mod v3;
 mod performance;
 mod v4;
@@ -532,6 +533,8 @@ pub struct Desktop {
     wallpaper_tint: (u8,u8,u8),
     lock_backdrop: Vec<u32>,
     lock_minute: u8,
+    lock_stage: session::LockStage,
+    lock_online: bool,
     pub taskbar_hover: Option<usize>,
     peek: peek::Peek,
     taskbar_order: Vec<WindowId>,
@@ -591,6 +594,8 @@ pub struct Desktop {
     controls: energy_audio::Controls,
     notifications: tray_messages::Messages,
     pub dark_theme: bool,
+    pub tablet_mode: bool,
+    tablet: tablet::TabletState,
     calc_path: String,
     pub calc_cells: Vec<String>,
     pub calc_sel: (usize, usize),
@@ -818,6 +823,8 @@ impl Desktop {
             wallpaper_tint: (156,212,244),
             lock_backdrop: Vec::new(),
             lock_minute: u8::MAX,
+            lock_stage: session::LockStage::Cover,
+            lock_online: false,
             taskbar_hover: None,
             peek: peek::Peek::default(),
             taskbar_order: Vec::new(),
@@ -879,6 +886,8 @@ impl Desktop {
             controls:energy_audio::Controls::default(),
             notifications: tray_messages::Messages::default(),
             dark_theme: false,
+            tablet_mode: false,
+            tablet: tablet::TabletState::default(),
             calc_path: "C:/YASMIN/PLANILHA.CSV".into(),
             calc_cells: v4::default_calc_cells(),
             calc_sel: (3, 5),
@@ -1539,6 +1548,7 @@ impl Desktop {
     pub(super) fn redraw_region(&mut self, rx: usize, ry: usize, rw: usize, rh: usize, sh: &Shell) {
         if self.screen_mode != ScreenMode::Desktop
             || self.screensaver_active
+            || self.is_tablet_start_visible()
             || self.flip3d.is_some()
             || self.visual.overview
             || self.alt_tab.is_some()
@@ -1626,7 +1636,7 @@ impl Desktop {
             let dh = dy1 - dy0;
             self.restore_wallpaper_rect(ux0, dy0, dw, dh);
             self.draw_desktop_icons();
-            if !self.has_maximized_window() {
+            if !self.has_maximized_window() && !self.tablet_mode {
                 if self.sidebar_w > 0 && ux1 > self.width.saturating_sub(self.sidebar_w) {
                     self.draw_sidebar_full();
                 }
@@ -1697,9 +1707,19 @@ impl Desktop {
             self.present_rect(0,0,self.width,self.height);
             return;
         }
+        if self.is_tablet_start_visible() {
+            self.draw_tablet_start_screen();
+            self.draw_taskbar_full();
+            self.draw_toast();
+            self.draw_tray_popup();
+            self.draw_dialog_box();
+            self.draw_files_overlay();
+            self.present_rect(0, 0, self.width, self.height);
+            return;
+        }
         self.restore_wallpaper_rect(0, 0, self.width, self.bar_y);
         self.draw_desktop_icons();
-        if !self.has_maximized_window() {
+        if !self.has_maximized_window() && !self.tablet_mode {
             self.draw_sidebar_full();
             self.draw_floating_gadgets();
         }
@@ -1728,6 +1748,9 @@ impl Desktop {
     }
 
     pub fn has_active_animations(&self) -> bool {
+        if self.screen_mode == ScreenMode::LockScreen {
+            return self.lock_stage.is_animated();
+        }
         self.aero.exit.is_some()
             || self.flip3d.is_some()
             || self.start_open_tick.is_some()
@@ -1752,6 +1775,9 @@ impl Desktop {
     }
 
     pub fn tick_animations(&mut self, sh: &Shell) -> bool {
+        if self.screen_mode == ScreenMode::LockScreen {
+            return self.tick_lock_animation(sh);
+        }
         if !self.has_active_animations() {
             return false;
         }
@@ -1795,6 +1821,7 @@ impl Desktop {
         }
         for line in self.sidebar.note.split('\n'){let _=writeln!(cfg,"NOTE={}",line);}
         let _=writeln!(cfg,"WELCOME={}", self.welcome.startup as u8);
+        let _=writeln!(cfg,"TABLET={}", self.tablet_mode as u8);
         let _=writeln!(cfg,"TRANSPARENCY={}\nBLUR={}",self.aero.transparency,self.aero.blur);
         for (i,(x,y)) in self.icon_positions.iter().enumerate(){let _=writeln!(cfg,"ICON{}={},{}",i,x,y);}
         let _ = fat32::save_file_exact(dir, "CONFIG.INI", cfg.as_bytes());
@@ -1859,6 +1886,9 @@ impl Desktop {
         self.reset_aero();
         self.welcome = welcome::Welcome::default();
         self.custom_wallpaper=None;self.dark_theme=false;self.glass_tint=0;crate::drivers::audio::set_volume(80);
+        self.tablet_mode = self.session_config.tablet_mode;
+        self.sidebar_w = if self.tablet_mode { 0 } else if self.width >= 900 { 152 } else { 0 };
+        self.tablet.start_open = self.tablet_mode;
         let cfg=self.profile_dir().ok().and_then(|d|fat32::find_entry(d,"CONFIG.INI")).or_else(||if self.user_name.eq_ignore_ascii_case("Convidado"){None}else{fat32::find_entry(ydir.first_cluster,"CONFIG.INI")});
         let Some(cfg_entry)=cfg else{
             if self.active_wallpaper != 0 {
@@ -1914,6 +1944,11 @@ impl Desktop {
             }
             if let Some(v)=l.strip_prefix("QUIET="){self.dnd_mode=v=="1";}
             if let Some(v)=l.strip_prefix("WELCOME="){self.welcome.startup=v!="0";}
+            if let Some(v)=l.strip_prefix("TABLET="){
+                self.tablet_mode = v == "1";
+                self.sidebar_w = if self.tablet_mode { 0 } else if self.width >= 900 { 152 } else { 0 };
+                self.tablet.start_open = self.tablet_mode;
+            }
             if let Some(v)=l.strip_prefix("DARK="){self.dark_theme=v=="1";}
             if let Some(n)=l.strip_prefix("SCALE=").and_then(|v|v.parse::<usize>().ok()){self.ui_scale_pct=n.clamp(100,200);}
             if let Some(n)=l.strip_prefix("VOLUME=").and_then(|v|v.parse::<u8>().ok()){crate::drivers::audio::set_volume(n.min(100));}
@@ -2034,6 +2069,9 @@ impl Desktop {
         if self.flip3d.is_some(){self.rotate_flip(delta<0,sh);return;}
         if self.picker_scroll(delta,sh){return;}
         if self.screen_mode != ScreenMode::Desktop || delta == 0 { return; }
+        if self.handle_tablet_scroll(delta, sh) {
+            return;
+        }
         if self.top_visible_window() == Some(WindowId::TaskManager) {
             self.monitor_scroll(delta, sh);
         } else if self.top_visible_window() == Some(WindowId::Explorer) {
@@ -2127,6 +2165,18 @@ impl Desktop {
         let was_hidden = self.minimized[idx] || !self.z_order.contains(&id);
         self.minimized[idx] = false;
         self.win_workspace[idx] = self.active_workspace;
+        if self.tablet_mode {
+            self.tablet.start_open = false;
+            self.tablet.power_menu = false;
+            if !self.maximized[idx] && id != WindowId::RunDialog && id != WindowId::Osk {
+                self.saved_rects[idx] = self.rects[idx];
+                self.rects[idx] = WindowRect { x: 0, y: 0, w: self.width, h: self.bar_y };
+                self.maximized[idx] = true;
+                if let WindowId::App(slot) = id {
+                    self.sync_app_size(slot);
+                }
+            }
+        }
         if was_hidden {
             self.win_anim[idx] = if self.visual.reduce_motion{255}else{36};
         }
@@ -2148,6 +2198,9 @@ impl Desktop {
         self.maximized[id.index()] = false;
         if id == WindowId::Notepad { self.notepad.open_menu = None; }
         self.z_order.retain(|&w| w != id);
+        if self.tablet_mode && !self.z_order.iter().any(|&w| !self.minimized[w.index()] && self.win_workspace[w.index()] == self.active_workspace) {
+            self.tablet.start_open = true;
+        }
         self.redraw_all(sh);
     }
 
@@ -2326,6 +2379,24 @@ impl Desktop {
         if self.dialog.is_some() { return; }
 
         if self.tray_popup.is_some(){return;}
+        if self.is_tablet_start_visible() {
+            if my < self.bar_y {
+                self.handle_tablet_hover(mx, my, sh);
+            } else {
+                let mut new_tb_hover = None;
+                for i in 0..self.taskbar_order.len() {
+                    if self.taskbar_button_rect(i).contains(mx, my) {
+                        new_tb_hover = Some(i);
+                        break;
+                    }
+                }
+                if new_tb_hover != self.taskbar_hover {
+                    self.taskbar_hover = new_tb_hover;
+                    self.redraw_taskbar_only();
+                }
+            }
+            return;
+        }
         if let Some(id) = self.peek_hover(mx,my) {
             let hover = self.taskbar_order.iter().position(|&w| w == id);
             if self.taskbar_hover != hover {
@@ -2454,10 +2525,15 @@ impl Desktop {
             self.redraw_all(sh);
         }
 
-        if !self.menu_open && self.click_sidebar(mx,my,sh){return ClickAction::None;}
+        if !self.tablet_mode && !self.menu_open && self.click_sidebar(mx,my,sh){return ClickAction::None;}
         if mx <= 48 && my >= self.bar_y.saturating_sub(10) {
             self.toggle_start(sh);
             return ClickAction::None;
+        }
+        if self.is_tablet_start_visible() && my < self.bar_y {
+            if let Some(action) = self.handle_tablet_click(mx, my, sh) {
+                return action;
+            }
         }
         if self.menu_open {
             if let Some(action)=self.start_click(mx,my,sh){return action;}
@@ -2481,7 +2557,7 @@ impl Desktop {
             }
             for (i, &id) in self.taskbar_order.iter().enumerate() {
                 if self.taskbar_button_rect(i).contains(mx, my) {
-                    if self.top_visible_window() == Some(id) && self.win_workspace[id.index()] == self.active_workspace {
+                    if !self.is_tablet_start_visible() && self.top_visible_window() == Some(id) && self.win_workspace[id.index()] == self.active_workspace {
                         self.minimize_window(id, sh);
                     } else {
                         self.open_or_focus(id, sh);

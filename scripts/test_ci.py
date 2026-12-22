@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 r"""
-Suite de Testes Automatizados de Integracao do Yasmin OS 1.0.0-rc.1 no QEMU (CI / Local).
+Suite de Testes Automatizados de Integracao do Yasmin OS 1.0.0-rc.2 no QEMU (CI / Local).
 Valida:
   1. Boot UEFI + SMP + AHCI SATA + FAT32 C:\ + DHCP e1000e
   2. Execucao de binario Linux glibc -static real (LINUXRL.ELF -> exit=0)
@@ -309,7 +309,7 @@ checks = {
     "HTTPD.ELF Servidor TCP Real (host->guest)": http_ok,
 }
 
-print("\n=== RESULTADO DOS TESTES AUTOMATIZADOS YASMIN OS 1.0.0-rc.1 ===")
+print("\n=== RESULTADO DOS TESTES AUTOMATIZADOS YASMIN OS 1.0.0-rc.2 ===")
 all_ok = True
 for name, passed in checks.items():
     print(f"  [{'PASS' if passed else 'FAIL'}] {name}")

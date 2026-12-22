@@ -279,6 +279,7 @@ impl Desktop {
         }
 
         if ms.left_pressed
+            && !self.is_tablet_start_visible()
             && !self.visual.hide_icons
             && !self.visual.overview
             && y < self.bar_y

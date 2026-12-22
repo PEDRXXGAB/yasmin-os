@@ -1,4 +1,4 @@
-# Arquitetura Técnica — Yasmin OS (v1.0.0-rc.1)
+# Arquitetura Técnica — Yasmin OS (v1.0.0-rc.2)
 
 ## Camadas do Kernel Híbrido
 ```text

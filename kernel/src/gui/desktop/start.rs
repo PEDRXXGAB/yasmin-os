@@ -18,7 +18,7 @@ const LEFT: [(&str, &str); 10] = [
     ("Prompt de Comando", "@CONSOLE"),
     ("Yasmin Store", "@STORE"),
 ];
-const RIGHT: [(&str, &str); 13] = [
+const RIGHT: [(&str, &str); 14] = [
     ("", "welcome"),
     ("Meus arquivos", "user"),
     ("Música", "@MEDIA"),
@@ -29,6 +29,7 @@ const RIGHT: [(&str, &str); 13] = [
     ("Bluetooth", "bluetooth"),
     ("Painel de Controle", "@CONTROLPANEL"),
     ("Personalizar", "@PERSONALIZE"),
+    ("Modo Tablet", "tablet"),
     ("Alternar janelas", "flip"),
     ("Boas-Vindas", "welcome"),
     ("Prompt de Comando", "@CONSOLE"),
@@ -168,6 +169,20 @@ impl Desktop {
     }
 
     pub fn toggle_start(&mut self, sh: &Shell) {
+        if self.tablet_mode {
+            let has_visible = self.z_order.iter().any(|&id| {
+                !self.minimized[id.index()] && self.win_workspace[id.index()] == self.active_workspace
+            });
+            self.tray_popup = None;
+            self.tablet.power_menu = false;
+            self.tablet.start_open = if self.tablet.start_open && has_visible {
+                false
+            } else {
+                true
+            };
+            self.redraw_all(sh);
+            return;
+        }
         if self.menu_open { self.dismiss_start(); }
         else { self.open_start(); }
         self.redraw_all(sh);
@@ -780,6 +795,7 @@ impl Desktop {
             }
             "welcome" => self.open_or_focus(WindowId::SysMonitor, sh),
             "notes" => self.open_or_focus(WindowId::Notepad, sh),
+            "tablet" => self.set_tablet_mode(true, sh),
             "flip" => self.step_flip3d(sh),
             "network" | "bluetooth" => {
                 self.tray_popup = Some(if target == "network" {
