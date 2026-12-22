@@ -113,7 +113,8 @@ impl Desktop {
         for (i, label) in PLANS.iter().enumerate() {
             let selected = self.power_mode == i as u8;
             let cy = y + 118 + i * 34;
-            if selected {
+            let hovered = !selected && self.cursor_x >= x + 16 && self.cursor_x < x + w - 16 && self.cursor_y >= cy && self.cursor_y < cy + 31;
+            if selected || hovered {
                 gfx::draw_vista_selection_pill(
                     self.back_buf,
                     self.width,
@@ -122,7 +123,7 @@ impl Desktop {
                     cy,
                     w - 32,
                     31,
-                    false,
+                    selected,
                 );
             }
             for j in -7i32..=7 {
@@ -236,16 +237,19 @@ impl Desktop {
         for j in 0..3 {
             self.fill_rect(cx - 3 + j * 3, thumb - 2, 1, 5, (56, 105, 143));
         }
-        gfx::draw_vista_selection_pill(
-            self.back_buf,
-            self.width,
-            self.height,
-            cx - 17,
-            y + 216,
-            34,
-            28,
-            muted,
-        );
+        let mute_hov = self.cursor_x >= cx - 17 && self.cursor_x < cx + 17 && self.cursor_y >= y + 216 && self.cursor_y < y + 244;
+        if muted || mute_hov {
+            gfx::draw_vista_selection_pill(
+                self.back_buf,
+                self.width,
+                self.height,
+                cx - 17,
+                y + 216,
+                34,
+                28,
+                muted,
+            );
+        }
         self.speaker(cx - 7, y + 222, 1, false);
         if self.controls.expanded {
             self.fill_rect(x + 92, y + 18, 1, 217, LINE);

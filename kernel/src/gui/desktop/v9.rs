@@ -59,8 +59,15 @@ impl Desktop {
             rows.push((false, format!("    PCI {:02X}:{:02X}.{}  {} {} ({:04X}:{:04X})", d.bus, d.dev, d.func, d.vendor_name(), d.class_name(), d.vendor_id, d.device_id)));
         }
 
+        let (mx, my) = (self.cursor_x, self.cursor_y);
         for (i, (hdr, txt)) in rows.iter().take(15).enumerate() {
             let ry = by + 56 + i * 18;
+            let hov = mx >= bx + 10 && mx < bx + bw - 10 && my >= ry && my < ry + 18;
+            if hov {
+                self.fill_rect(bx + 10, ry, bw - 20, 17, if self.dark_theme { (38, 52, 72) } else { (222, 236, 250) });
+            } else if !*hdr && i % 2 == 1 {
+                self.fill_rect(bx + 10, ry, bw - 20, 17, if self.dark_theme { (27, 34, 46) } else { (242, 246, 252) });
+            }
             if *hdr {
                 self.draw_text_bold(bx + 14, ry, txt, 11, hdr_col, bw - 28);
             } else {
@@ -80,7 +87,9 @@ impl Desktop {
         let hdr = format!("Windows Calendar  |  {} de {}", mname, dt.year);
         self.draw_text_bold(bx + 16, by + 13, &hdr, 13, (255, 255, 255), bw - 148);
 
-        self.fill_rect(bx + bw.saturating_sub(126), by + 10, 112, 24, (38, 152, 82));
+        let (mx, my) = (self.cursor_x, self.cursor_y);
+        let new_ev_hov = mx >= bx + bw.saturating_sub(126) && mx < bx + bw.saturating_sub(14) && my >= by + 10 && my < by + 34;
+        self.fill_rect(bx + bw.saturating_sub(126), by + 10, 112, 24, if new_ev_hov { (50, 176, 98) } else { (38, 152, 82) });
         self.draw_text_bold(bx + bw.saturating_sub(116), by + 15, "+ Novo Evento", 11, (255, 255, 255), 96);
 
         let bg = if self.dark_theme { (22, 28, 38) } else { (248, 251, 255) };
@@ -110,7 +119,15 @@ impl Desktop {
             let cx = bx + 16 + c * cell_w;
             let cy = by + 74 + r * 32;
             let is_today = day == dt.day;
-            self.fill_rect(cx, cy, cell_w - 4, 28, if is_today { (46, 134, 224) } else { cell_bg });
+            let day_hov = !is_today && mx >= cx && mx < cx + cell_w - 4 && my >= cy && my < cy + 28;
+            let c_bg = if is_today {
+                (46, 134, 224)
+            } else if day_hov {
+                if self.dark_theme { (44, 60, 82) } else { (206, 228, 248) }
+            } else {
+                cell_bg
+            };
+            self.fill_rect(cx, cy, cell_w - 4, 28, c_bg);
             let ds = format!("{:2}", day);
             self.draw_text_bold(cx + 12, cy + 7, &ds, 12, if is_today { (255, 255, 255) } else { day_fg }, 28);
         }
@@ -175,7 +192,8 @@ impl Desktop {
 
         self.draw_text_aa(bx + 16, by + 236, "Legenda: [Azul] Sistema  |  [Roxo] Apps  |  [Laranja] Fragmentado  |  [Livre]", 10, legend_fg, bw - 32);
 
-        self.fill_vgrad(bx + 16, by + 258, 196, 28, (46, 152, 88), (24, 108, 62));
+        let opt_hov = self.cursor_x >= bx + 16 && self.cursor_x < bx + 212 && self.cursor_y >= by + 258 && self.cursor_y < by + 286;
+        self.fill_vgrad(bx + 16, by + 258, 196, 28, if opt_hov { (62, 178, 106) } else { (46, 152, 88) }, (24, 108, 62));
         self.draw_text_bold(bx + 34, by + 265, "Analisar e Otimizar C:\\", 12, (255, 255, 255), 176);
     }
 

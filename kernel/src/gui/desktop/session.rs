@@ -228,10 +228,12 @@ impl Desktop {
         let inp_x = cx + 46;
         let inp_y = av_y + 146;
         let inp_w = 216usize;
+        let (mx, my) = (self.cursor_x, self.cursor_y);
         if !self.password_required() {
             let bx = cx + (cw_box - 180) / 2;
+            let hov = mx >= bx && mx < bx + 180 && my >= inp_y && my < inp_y + 32;
             self.fill_rect(bx, inp_y, 180, 32, (28, 92, 156));
-            self.fill_vgrad(bx + 1, inp_y + 1, 178, 30, (88, 168, 236), (34, 108, 184));
+            self.fill_vgrad(bx + 1, inp_y + 1, 178, 30, if hov { (114, 190, 250) } else { (88, 168, 236) }, (34, 108, 184));
             self.draw_text_shadow_bold(bx + 36, inp_y + 8, "Desbloquear", 13, (255, 255, 255), 150);
         } else {
             self.fill_rect(inp_x, inp_y, inp_w, 28, (96, 134, 170));
@@ -253,8 +255,9 @@ impl Desktop {
             self.draw_text_bold(eye_x + 4, inp_y + 7, if self.login_show_pw { "O" } else { "*" }, 11, (38, 74, 114), 18);
 
             let btn_x = inp_x + inp_w + 8;
+            let btn_hov = mx >= btn_x && mx < btn_x + 70 && my >= inp_y && my < inp_y + 28;
             self.fill_rect(btn_x, inp_y, 70, 28, (28, 92, 156));
-            self.fill_vgrad(btn_x + 1, inp_y + 1, 68, 26, (88, 168, 236), (34, 108, 184));
+            self.fill_vgrad(btn_x + 1, inp_y + 1, 68, 26, if btn_hov { (114, 190, 250) } else { (88, 168, 236) }, (34, 108, 184));
             self.draw_text_shadow_bold(btn_x + 15, inp_y + 7, "Entrar", 12, (255, 255, 255), 60);
         }
 
@@ -273,7 +276,8 @@ impl Desktop {
         // Botao inferior esquerdo: Trocar Usuario (Pedro Admin / Convidado)
         let sw_x = 20usize;
         let sw_y = self.height.saturating_sub(42);
-        self.fill_rect_alpha(sw_x, sw_y, 206, 28, (20, 32, 48), 195);
+        let sw_hov = mx >= sw_x && mx < sw_x + 206 && my >= sw_y && my < sw_y + 28;
+        self.fill_rect_alpha(sw_x, sw_y, 206, 28, if sw_hov { (42, 72, 108) } else { (20, 32, 48) }, if sw_hov { 225 } else { 195 });
         let sw_lbl = if self.user_name.eq_ignore_ascii_case("Convidado") {
             "Trocar para a conta local"
         } else {
