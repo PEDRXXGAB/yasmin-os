@@ -105,18 +105,20 @@ impl Desktop {
         self.sidebar_glass(0, self.bar_y);
         let (positions, last) = self.sidebar_layout();
         let x = self.width - 89;
+        let pill_hov = self.cursor_x >= x && self.cursor_x < x + 79 && self.cursor_y >= 10 && self.cursor_y < 32;
+        let pill_bg = if pill_hov { (24, 62, 98) } else { (7, 24, 40) };
         for j in 0..22i32 {
             for k in 0..79i32 {
                 let outer = gfx::rrect_coverage(k, j, 79, 22, 10, 10);
                 let inner = gfx::rrect_coverage(k - 1, j - 1, 77, 20, 9, 9);
                 let a = outer.saturating_sub(inner);
-                self.fill_rect_alpha(x + k as usize, 10 + j as usize, 1, 1, WHITE, a / 3);
+                self.fill_rect_alpha(x + k as usize, 10 + j as usize, 1, 1, WHITE, if pill_hov { a / 2 } else { a / 3 });
                 self.fill_rect_alpha(
                     x + k as usize,
                     10 + j as usize,
                     1,
                     1,
-                    (7, 24, 40),
+                    pill_bg,
                     inner / 2,
                 );
             }

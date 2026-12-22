@@ -66,10 +66,15 @@ impl Desktop {
         let bh = r.h.saturating_sub(title_h + border);
         let foot_h = 44usize;
 
+        let (body_bg, sep_col, foot_bg, text_fg) = if self.dark_theme {
+            ((22, 28, 38), (58, 74, 94), (30, 38, 50), (228, 238, 252))
+        } else {
+            ((255, 255, 255), (212, 220, 228), (240, 240, 240), (22, 34, 48))
+        };
         self.fill_rect(bx, by, bw, bh, (86, 124, 152));
-        self.fill_rect(bx + 1, by + 1, bw - 2, bh.saturating_sub(foot_h + 1), (255, 255, 255));
-        self.fill_rect(bx + 1, by + bh - foot_h, bw - 2, 1, (212, 220, 228));
-        self.fill_rect(bx + 1, by + bh - foot_h + 1, bw - 2, foot_h - 2, (240, 240, 240));
+        self.fill_rect(bx + 1, by + 1, bw - 2, bh.saturating_sub(foot_h + 1), body_bg);
+        self.fill_rect(bx + 1, by + bh - foot_h, bw - 2, 1, sep_col);
+        self.fill_rect(bx + 1, by + bh - foot_h + 1, bw - 2, foot_h - 2, foot_bg);
 
         // Icone azul brilhante de Informacao (i) estilo Windows Vista
         let icx = (bx + 36) as i32;
@@ -103,7 +108,7 @@ impl Desktop {
             for word in raw_line.split_whitespace() {
                 let cand = if cur.is_empty() { word.to_string() } else { format!("{} {}", cur, word) };
                 if self.font.measure_width(&cand, 14) > max_w && !cur.is_empty() {
-                    self.draw_text_aa(bx + 68, cy, &cur, 14, (22, 34, 48), max_w);
+                    self.draw_text_aa(bx + 68, cy, &cur, 14, text_fg, max_w);
                     cy += 19;
                     cur = word.to_string();
                 } else {
@@ -111,7 +116,7 @@ impl Desktop {
                 }
             }
             if !cur.is_empty() {
-                self.draw_text_aa(bx + 68, cy, &cur, 14, (22, 34, 48), max_w);
+                self.draw_text_aa(bx + 68, cy, &cur, 14, text_fg, max_w);
                 cy += 20;
             }
         }
@@ -121,10 +126,22 @@ impl Desktop {
         let ok_h = 26usize;
         let ok_x = bx + bw - ok_w - 14;
         let ok_y = by + bh - foot_h + 9;
-        self.fill_rect(ok_x, ok_y, ok_w, ok_h, (60, 127, 177));
-        self.fill_vgrad(ok_x + 1, ok_y + 1, ok_w - 2, ok_h / 2 - 1, (244, 249, 254), (226, 238, 248));
-        self.fill_vgrad(ok_x + 1, ok_y + ok_h / 2, ok_w - 2, ok_h / 2 - 1, (214, 230, 244), (196, 220, 240));
-        self.draw_text_aa(ok_x + 33, ok_y + 5, "OK", 14, (18, 42, 66), 36);
+        let ok_hov = self.cursor_x >= ok_x && self.cursor_x < ok_x + ok_w && self.cursor_y >= ok_y && self.cursor_y < ok_y + ok_h;
+        let (ok_border, ok_t1, ok_t2, ok_b1, ok_b2, ok_fg) = if self.dark_theme {
+            if ok_hov {
+                ((98, 168, 232), (62, 108, 156), (44, 82, 124), (36, 68, 104), (48, 88, 134), (244, 250, 255))
+            } else {
+                ((74, 114, 156), (46, 64, 88), (36, 50, 70), (30, 42, 60), (40, 56, 78), (224, 238, 252))
+            }
+        } else if ok_hov {
+            ((60, 148, 218), (232, 246, 255), (206, 232, 252), (186, 218, 248), (172, 210, 244), (16, 46, 78))
+        } else {
+            ((60, 127, 177), (244, 249, 254), (226, 238, 248), (214, 230, 244), (196, 220, 240), (18, 42, 66))
+        };
+        self.fill_rect(ok_x, ok_y, ok_w, ok_h, ok_border);
+        self.fill_vgrad(ok_x + 1, ok_y + 1, ok_w - 2, ok_h / 2 - 1, ok_t1, ok_t2);
+        self.fill_vgrad(ok_x + 1, ok_y + ok_h / 2, ok_w - 2, ok_h / 2 - 1, ok_b1, ok_b2);
+        self.draw_text_aa(ok_x + 33, ok_y + 5, "OK", 14, ok_fg, 36);
     }
 
     pub(super) fn handle_dialog_click(&mut self, mx: usize, my: usize) -> bool {

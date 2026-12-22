@@ -233,31 +233,41 @@ impl Desktop {
     }
 
     fn messages_button(&mut self, x: usize, y: usize, w: usize, label: &str, enabled: bool) {
-        self.fill_rect(x, y, w, 24, if enabled { (106, 143, 173) } else { EDGE });
-        self.fill_vgrad(x + 1, y + 1, w - 2, 10, WHITE, (237, 246, 252));
-        self.fill_vgrad(x + 1, y + 11, w - 2, 12, (217, 232, 243), (244, 250, 255));
+        let (frame, t1, b1, t2, b2, fg) = if self.dark_theme {
+            (
+                if enabled { (88, 128, 168) } else { (60, 72, 88) },
+                (48, 60, 78),
+                (38, 48, 64),
+                (32, 42, 56),
+                (42, 54, 70),
+                if enabled { (222, 238, 255) } else { (124, 140, 160) },
+            )
+        } else {
+            (
+                if enabled { (106, 143, 173) } else { EDGE },
+                WHITE,
+                (237, 246, 252),
+                (217, 232, 243),
+                (244, 250, 255),
+                if enabled { BLUE } else { MUTED },
+            )
+        };
+        self.fill_rect(x, y, w, 24, frame);
+        self.fill_vgrad(x + 1, y + 1, w - 2, 10, t1, b1);
+        self.fill_vgrad(x + 1, y + 11, w - 2, 12, t2, b2);
         let len = self.font.measure_width(label, 11).min(w - 8);
-        self.draw_text_aa(
-            x + (w - len) / 2,
-            y + 5,
-            label,
-            11,
-            if enabled { BLUE } else { MUTED },
-            len + 1,
-        );
+        self.draw_text_aa(x + (w - len) / 2, y + 5, label, 11, fg, len + 1);
     }
 
     fn messages_footer(&mut self, x: usize, y: usize, w: usize, h: usize, rows: usize) {
         let band = y + h - 7 - rows * 32;
-        self.fill_rect(x + 7, band, w - 14, 1, EDGE);
-        self.fill_vgrad(
-            x + 7,
-            band + 1,
-            w - 14,
-            rows * 32 - 1,
-            (250, 253, 255),
-            (224, 238, 250),
-        );
+        let (sep, top, bot) = if self.dark_theme {
+            ((58, 74, 94), (28, 36, 48), (20, 26, 36))
+        } else {
+            (EDGE, (250, 253, 255), (224, 238, 250))
+        };
+        self.fill_rect(x + 7, band, w - 14, 1, sep);
+        self.fill_vgrad(x + 7, band + 1, w - 14, rows * 32 - 1, top, bot);
     }
 
     pub(super) fn draw_bluetooth(&mut self, x: usize, y: usize, w: usize, h: usize) {
@@ -277,8 +287,13 @@ impl Desktop {
             NoBridge => "Integração Bluetooth indisponível",
             Failed => "Falha ao consultar o adaptador",
         };
-        self.fill_vgrad(x + 7, y + 60, w - 14, 37, (249, 253, 255), (229, 241, 251));
-        self.draw_text_bold(x + 16, y + 70, title, 12, TEXT, w - 32);
+        let (hdr_t, hdr_b, txt_fg, mut_fg, sel_bg, row_a, row_b) = if self.dark_theme {
+            ((34, 46, 62), (26, 34, 46), (228, 238, 252), (148, 172, 198), (44, 72, 108), (28, 36, 48), (22, 28, 38))
+        } else {
+            ((249, 253, 255), (229, 241, 251), TEXT, MUTED, (217, 239, 255), (247, 251, 254), WHITE)
+        };
+        self.fill_vgrad(x + 7, y + 60, w - 14, 37, hdr_t, hdr_b);
+        self.draw_text_bold(x + 16, y + 70, title, 12, txt_fg, w - 32);
         let rows = &self.network.radio.bluetooth_rows;
         let total = rows.len();
         let selected = self.notifications.bt_selected;
@@ -298,7 +313,7 @@ impl Desktop {
                     y + 128,
                     "O host não informou dispositivos Bluetooth.",
                     12,
-                    MUTED,
+                    mut_fg,
                     w - 34,
                 );
             }
@@ -310,15 +325,15 @@ impl Desktop {
                     w - 16,
                     33,
                     if Some(device.id) == selected {
-                        (217, 239, 255)
+                        sel_bg
                     } else if i % 2 == 0 {
-                        (247, 251, 254)
+                        row_a
                     } else {
-                        WHITE
+                        row_b
                     },
                 );
-                self.bt_rune(x + 25, row + 16, 7, BLUE);
-                self.draw_text_bold(x + 42, row + 3, &device.name, 12, TEXT, w - 57);
+                self.bt_rune(x + 25, row + 16, 7, if self.dark_theme { (132, 194, 255) } else { BLUE });
+                self.draw_text_bold(x + 42, row + 3, &device.name, 12, txt_fg, w - 57);
                 let status = if Some(device.id) == live_output {
                     "Saída de áudio do Yasmin OS"
                 } else if device.connected {
@@ -328,7 +343,7 @@ impl Desktop {
                 } else {
                     "Disponível para parear"
                 };
-                self.draw_text_aa(x + 42, row + 18, status, 10, MUTED, w - 57);
+                self.draw_text_aa(x + 42, row + 18, status, 10, mut_fg, w - 57);
             }
             self.panel_pages(x, y, w, 274, offset, total, BT_ROWS);
         } else {
@@ -339,7 +354,7 @@ impl Desktop {
                 Failed => "Verifique o Bluetooth no host e tente novamente.",
                 _ => "Aguarde a resposta do adaptador do host.",
             };
-            self.draw_text_aa(x + 16, y + 115, detail, 12, MUTED, w - 32);
+            self.draw_text_aa(x + 16, y + 115, detail, 12, mut_fg, w - 32);
         }
         let ready = matches!(state, Linux | Windows);
         let feedback = pending.map(|action| action.label()).unwrap_or(result);
@@ -348,7 +363,7 @@ impl Desktop {
         } else {
             feedback
         };
-        self.draw_text_aa(x + 16, y + 306, hint, 11, TEXT, w - 32);
+        self.draw_text_aa(x + 16, y + 306, hint, 11, txt_fg, w - 32);
         let output = if let Some(route) = live_output {
             self.network
                 .radio
@@ -433,15 +448,20 @@ impl Desktop {
             TrayPopup::Notifications,
             "Histórico de avisos do sistema",
         );
-        self.fill_vgrad(x + 7, y + 60, w - 14, 51, (252, 255, 255), (229, 242, 252));
+        let (hdr_t, hdr_b, txt_fg, mut_fg, sep_col, row_a, row_b) = if self.dark_theme {
+            ((34, 46, 62), (24, 32, 44), (228, 238, 252), (148, 172, 198), (58, 74, 94), (28, 36, 48), (22, 28, 38))
+        } else {
+            ((252, 255, 255), (229, 242, 252), TEXT, MUTED, EDGE, (248, 252, 255), WHITE)
+        };
+        self.fill_vgrad(x + 7, y + 60, w - 14, 51, hdr_t, hdr_b);
         let quiet = self.dnd_mode;
-        self.draw_text_bold(x + 16, y + 67, "Modo silencioso", 13, TEXT, w - 102);
+        self.draw_text_bold(x + 16, y + 67, "Modo silencioso", 13, txt_fg, w - 102);
         self.draw_text_aa(
             x + 16,
             y + 88,
             "Pausa balões e sons do sistema",
             11,
-            MUTED,
+            mut_fg,
             w - 115,
         );
         self.messages_button(
@@ -454,7 +474,7 @@ impl Desktop {
         if quiet {
             self.fill_rect(x + w - 91, y + 76, 3, 18, (70, 169, 72));
         }
-        self.fill_rect(x + 7, y + 111, w - 14, 1, EDGE);
+        self.fill_rect(x + 7, y + 111, w - 14, 1, sep_col);
         let offset = self
             .notifications
             .offset
@@ -473,7 +493,7 @@ impl Desktop {
                 y + 147,
                 "Nenhuma notificação nesta sessão.",
                 12,
-                MUTED,
+                mut_fg,
                 w - 32,
             );
         }
@@ -484,13 +504,13 @@ impl Desktop {
                 row,
                 w - 16,
                 42,
-                if i % 2 == 0 { (248, 252, 255) } else { WHITE },
+                if i % 2 == 0 { row_a } else { row_b },
             );
             self.bell(x + 16, row + 9, (71, 128, 181));
-            self.draw_text_bold(x + 36, row + 4, &entry.title, 12, TEXT, w - 109);
+            self.draw_text_bold(x + 36, row + 4, &entry.title, 12, txt_fg, w - 109);
             let ts = format!("{:02}:{:02}", entry.time.hour, entry.time.minute);
-            self.draw_text_aa(x + w - 52, row + 5, &ts, 11, MUTED, 39);
-            self.draw_text_aa(x + 36, row + 23, &entry.message, 11, MUTED, w - 51);
+            self.draw_text_aa(x + w - 52, row + 5, &ts, 11, mut_fg, 39);
+            self.draw_text_aa(x + 36, row + 23, &entry.message, 11, mut_fg, w - 51);
         }
         self.panel_pages(x, y, w, 295, offset, count, NOTIF_ROWS);
         self.messages_footer(x, y, w, h, 2);

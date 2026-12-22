@@ -280,7 +280,7 @@ impl Desktop {
 
     pub(super) fn draw_visual_settings(&mut self, x: usize, y: usize, w: usize) {
         let l = Settings { x, y, w };
-        let ink = (23, 65, 106);
+        let ink = if self.dark_theme { (176, 214, 255) } else { (23, 65, 106) };
         self.draw_text_bold(x + 15, y + 80, "Temas prontos", 14, ink, w - 30);
         for (i, label) in THEME_NAMES.iter().enumerate() {
             self.gallery_button(l.theme(i), label, false);
