@@ -118,4 +118,48 @@ mod tests {
         let decoded = String::from_utf16_lossy(&units);
         assert_eq!(decoded, name);
     }
+
+    #[test]
+    fn deb_path_normalization_and_arch_check() {
+        fn is_supported_deb_arch(arch: &str) -> bool {
+            matches!(arch.trim(), "amd64" | "all")
+        }
+        fn normalize_tar_path_safe(raw: &str) -> Option<String> {
+            if raw.contains('\0') || raw.contains('\\') {
+                return None;
+            }
+            let mut p = raw.trim();
+            while let Some(rest) = p.strip_prefix("./") {
+                p = rest;
+            }
+            p = p.trim_start_matches('/').trim_end_matches('/');
+            if p.is_empty() {
+                return Some(String::from("/"));
+            }
+            let mut clean = Vec::new();
+            for seg in p.split('/') {
+                if seg.is_empty() || seg == "." {
+                    continue;
+                }
+                if seg == ".." {
+                    return None;
+                }
+                clean.push(seg);
+            }
+            if clean.is_empty() {
+                Some(String::from("/"))
+            } else {
+                Some(format!("/{}", clean.join("/")))
+            }
+        }
+        assert!(is_supported_deb_arch("amd64"));
+        assert!(is_supported_deb_arch("all"));
+        assert!(!is_supported_deb_arch("arm64"));
+        assert!(!is_supported_deb_arch("i386"));
+        assert_eq!(normalize_tar_path_safe("./usr/bin/hello"), Some(String::from("/usr/bin/hello")));
+        assert_eq!(normalize_tar_path_safe("./"), Some(String::from("/")));
+        assert!(normalize_tar_path_safe("../../etc/passwd").is_none());
+        assert!(normalize_tar_path_safe("usr/bin/../../../tmp/x").is_none());
+        assert!(normalize_tar_path_safe("usr\\bin\\x").is_none());
+    }
 }
