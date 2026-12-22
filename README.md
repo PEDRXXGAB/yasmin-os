@@ -40,10 +40,10 @@ O **Yasmin OS** combina a estética clássica do **Windows Vista Aero** (no boot
 <table>
   <tr>
     <td width="50%" align="center">
-      <img src="docs/screenshots/bootloader-vista.png" alt="Bootloader estilo Windows Vista" width="100%">
+      <img src="docs/screenshots/bootloader-vista.png" alt="Tela de Boot do Yasmin OS" width="100%">
       <br>
-      <b>Bootloader (Tela de Inicialização Vista)</b><br>
-      <sub>Barra de progresso verde-esmeralda clássica do Windows Vista em framebuffer UEFI GOP antes da abertura do compositor.</sub>
+      <b>Bootloader (Tela de Inicialização)</b><br>
+      <sub>Barra de progresso roxa estilo Vista com créditos <em>© Programado por Pedro Gabriel Pereira da Silva</em> em framebuffer UEFI GOP.</sub>
     </td>
     <td width="50%" align="center">
       <img src="docs/screenshots/desktop-aero.png" alt="Desktop Aero — Windows Vista Aurora" width="100%">
@@ -107,7 +107,7 @@ O **Yasmin OS** combina a estética clássica do **Windows Vista Aero** (no boot
   - **Sombras com LUT pré-computada (233 B em `.rodata`):** **7× mais rápidas** (`−85,7%` ciclos) preservando resultado bit-a-bit idêntico.
   - **Gestão de memória e cache:** liberação imediata do cache de miniaturas ao fechar janelas (`−260 KB` retidos no cenário de teste), eliminação de `100%` dos `z_order.clone()` por quadro e aritmética verificada na alocação de buffers.
   - **CPU em repouso:** agrupamento por prazo no loop principal, guardas atômicas sem lock e suspensão de gadgets ociosos — **0,3% de CPU** em repouso puro (`100%` das iterações em `HLT`).
-- **Visual Windows Vista Clássico Restaurado:** bootloader com barra de progresso verde-esmeralda, papel de parede padrão **Windows Vista Aurora** (além da coleção **Vista Beta**), Painel de Controle com barra verde-petróleo e seleção azul-vidro Vista, Gerenciador de Arquivos com painel lateral azul-gelo e galeria de papéis de parede no estilo Vista — mantendo o som de login PCM via **Intel AC'97 DMA** e a nova tela de bloqueio deslizante.
+- **Visual Windows Vista Clássico + Boot Roxo Personalizado:** tela de inicialização com barra de progresso roxa (*© Programado por Pedro Gabriel Pereira da Silva*), papel de parede padrão **Windows Vista Aurora** (além da coleção **Vista Beta**), Painel de Controle com barra verde-petróleo e seleção azul-vidro Vista, Gerenciador de Arquivos com painel lateral azul-gelo e galeria de papéis de parede no estilo Vista — mantendo o som de login PCM via **Intel AC'97 DMA** e a tela de bloqueio deslizante.
 - **Instalador `.deb` & ABI Linux para Firefox ESR:** validação estrita de pacotes `amd64` (arquitetura, metadados, proteção contra path traversal e detecção de scripts de manutenção) + implementação de `SYS_waitid(247)`, `SYS_shutdown(48)` e `SYS_kill(62)`.
 
 ---
