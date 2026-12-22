@@ -41,7 +41,7 @@ pub fn usage_percent() -> u8 {
     if total == 0 {
         return 0;
     }
-    ((used_bytes() * 100) / total).min(100) as u8
+    ((used_bytes() as u128 * 100) / total as u128).min(100) as u8
 }
 
 pub fn free_bytes() -> usize {

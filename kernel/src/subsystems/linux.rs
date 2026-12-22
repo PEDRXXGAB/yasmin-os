@@ -372,10 +372,16 @@ fn load_elf_image(name: &str, elf: &[u8], args: &[&str], env: Option<&[&str]>) -
 
     let e_type = rd_u16(elf, 16);
     let base_bias: u64 = if e_type == 3 { 0x0040_0000 } else { 0 };
-    let main_entry_rip = rd_u64(elf, 24) + base_bias;
+    let main_entry_rip = rd_u64(elf, 24).checked_add(base_bias).ok_or("ENTRY POINT ELF INVALIDO")?;
+    if main_entry_rip < 0x1000 || main_entry_rip >= USER_ADDR_LIMIT {
+        return Err("ENTRY POINT FORA DO ESPACO DE USUARIO");
+    }
     let phoff = rd_u64(elf, 32) as usize;
     let phentsize = rd_u16(elf, 54) as usize;
     let phnum = rd_u16(elf, 56) as usize;
+    if phnum == 0 || phnum > 64 || phentsize < 56 {
+        return Err("TABELA DE SEGMENTOS ELF INVALIDA");
+    }
 
     let cr3_phys = vmm::create_user_cr3().ok_or("SEM RAM PARA TABELA CR3 DO PROCESSO")?;
     let mut pages_mapped = 0usize;
@@ -386,8 +392,11 @@ fn load_elf_image(name: &str, elf: &[u8], args: &[&str], env: Option<&[&str]>) -
     let mut interp_path: Option<String> = None;
 
     for i in 0..phnum {
-        let off = phoff + i * phentsize;
-        if off + 56 > elf.len() {
+        let Some(off) = i.checked_mul(phentsize).and_then(|d| phoff.checked_add(d)) else {
+            vmm::destroy_user_cr3(cr3_phys);
+            return Err("OFFSET DE PROGRAMA ELF INVALIDO");
+        };
+        if off.checked_add(56).is_none_or(|e| e > elf.len()) {
             vmm::destroy_user_cr3(cr3_phys);
             return Err("CABECALHO DE PROGRAMA ELF TRUNCADO");
         }
@@ -396,7 +405,7 @@ fn load_elf_image(name: &str, elf: &[u8], args: &[&str], env: Option<&[&str]>) -
             // PT_INTERP: caminho do carregador dinamico ELF (ex: /lib64/ld-linux-x86-64.so.2 ou /linux/yld.so)
             let p_offset = rd_u64(elf, off + 8) as usize;
             let p_filesz = rd_u64(elf, off + 32) as usize;
-            if p_offset + p_filesz <= elf.len() && p_filesz > 0 {
+            if p_offset.checked_add(p_filesz).is_some_and(|e| e <= elf.len()) && p_filesz > 0 {
                 let raw = &elf[p_offset..p_offset + p_filesz];
                 let end = raw.iter().position(|&b| b == 0).unwrap_or(raw.len());
                 interp_path = Some(String::from_utf8_lossy(&raw[..end]).into_owned());
@@ -408,15 +417,21 @@ fn load_elf_image(name: &str, elf: &[u8], args: &[&str], env: Option<&[&str]>) -
         }
 
         let p_offset = rd_u64(elf, off + 8) as usize;
-        let p_vaddr = rd_u64(elf, off + 16) + base_bias;
+        let Some(p_vaddr) = rd_u64(elf, off + 16).checked_add(base_bias) else {
+            vmm::destroy_user_cr3(cr3_phys);
+            return Err("ENDERECO VIRTUAL ELF INVALIDO");
+        };
         let p_filesz = rd_u64(elf, off + 32) as usize;
         let p_memsz = rd_u64(elf, off + 40) as usize;
 
-        if p_vaddr < 0x1000 || p_vaddr + (p_memsz as u64) >= USER_ADDR_LIMIT {
+        if p_vaddr < 0x1000
+            || p_memsz < p_filesz
+            || p_vaddr.checked_add(p_memsz as u64).is_none_or(|e| e >= USER_ADDR_LIMIT)
+        {
             vmm::destroy_user_cr3(cr3_phys);
             return Err("ENDERECO VIRTUAL FORA DO ESPACO DE USUARIO");
         }
-        if p_offset + p_filesz > elf.len() {
+        if p_offset.checked_add(p_filesz).is_none_or(|e| e > elf.len()) {
             vmm::destroy_user_cr3(cr3_phys);
             return Err("SEGMENTO ELF FORA DO ARQUIVO");
         }

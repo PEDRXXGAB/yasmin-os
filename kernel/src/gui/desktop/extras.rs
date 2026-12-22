@@ -120,6 +120,7 @@ impl Desktop {
     // ---- #9 PROTETOR DE TELA ANIMADO (BOLHAS AERO) ----
 
     pub fn activate_screensaver(&mut self, sh: &Shell) {
+        crate::gui::clipboard::clear();
         self.screensaver_active = true;
         self.menu_open = false;
         self.tray_popup = None;

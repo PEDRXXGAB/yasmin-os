@@ -175,7 +175,7 @@ impl<CS: TlsCipherSuite, Clock: TlsClock> TlsVerifier<CS> for YasminVerifier<CS,
     ) -> Result<(), TlsError> {
         // Sem hostname não há como amarrar o certificado ao servidor pedido.
         let host = self.host.clone().ok_or(TlsError::InvalidCertificate)?;
-        if cert.entries.is_empty() {
+        if cert.entries.is_empty() || cert.entries.len() > 16 {
             return Err(TlsError::InvalidCertificate);
         }
         let mut ders: [&[u8]; 16] = [&[]; 16];

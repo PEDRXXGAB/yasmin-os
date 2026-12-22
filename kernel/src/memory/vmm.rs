@@ -268,6 +268,9 @@ pub fn user_range_ok(vaddr: u64, len: usize, need_write: bool) -> bool {
 }
 
 pub fn user_page_present(addr: u64) -> bool {
+    if addr < 0x1000 || addr >= 0x0000_7FFF_FFFF_F000 {
+        return false;
+    }
     user_page_ok(current_cr3(), HHDM_OFFSET.load(Ordering::Relaxed), addr, false)
 }
 

@@ -51,7 +51,7 @@ impl Desktop {
 
     pub fn execute_run_dialog(&mut self, raw: &str, sh: &Shell) -> ClickAction {
         let q = raw.trim().to_ascii_lowercase();
-        if q.is_empty() { return ClickAction::None; }
+        if q.is_empty() || q.contains("..") { return ClickAction::None; }
         self.run_last = String::from(raw.trim());
         // Fecha a caixa Executar ao lancar
         self.z_order.retain(|&w| w != WindowId::RunDialog);
@@ -176,14 +176,21 @@ impl Desktop {
         for i in 0..3 {
             let ay = 62 + i * 52;
             if ly >= ay && ly <= ay + 44 && lx >= bw.saturating_sub(114) {
-                self.user_name = String::from(names[i]);
+                let target = names[i];
+                let need_auth = self.password_required() && target.eq_ignore_ascii_case("Pedro") && !self.user_name.eq_ignore_ascii_case("Pedro");
+                crate::gui::clipboard::clear();
+                self.user_name = String::from(target);
                 if fat32::is_mounted() {
                     let root = fat32::root_cluster();
                     if let Some(udir) = fat32::find_entry(root, "USERS").filter(|e| e.is_dir) {
-                        let _ = fat32::create_dir(udir.first_cluster, &names[i].to_ascii_uppercase());
+                        let _ = fat32::create_dir(udir.first_cluster, &target.to_ascii_uppercase());
                     }
                 }
-                self.show_toast("Contas de Usuario", &format!("Sessao alternada para {}!", names[i]));
+                if need_auth {
+                    self.lock_session(sh);
+                    return ClickAction::None;
+                }
+                self.show_toast("Contas de Usuario", &format!("Sessao alternada para {}!", target));
                 self.redraw_all(sh);
                 return ClickAction::None;
             }

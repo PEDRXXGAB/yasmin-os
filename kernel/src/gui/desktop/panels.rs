@@ -258,6 +258,12 @@ impl Desktop {
     pub(super) fn handle_updater_click(&mut self, mx: usize, my: usize, bx: usize, by: usize, sh: &Shell) {
         let btn_y = by + 28 + 84 + 94;
         if mx >= bx + 256 && mx < bx + 484 && my >= btn_y && my < btn_y + 32 {
+            if !fat32::is_mounted() || fat32::volume_size_mb() < 16 {
+                self.update_status = String::from("OTA bloqueado: partição FAT32/EFI indisponível ou menor que 16 MB.");
+                self.show_toast("Yasmin Update OTA", "Partição UEFI inválida para gravação.");
+                self.redraw_all(sh);
+                return;
+            }
             self.update_status = String::from("Gravando kernel atualizado na partição UEFI (EFI_SYSTEM)...");
             self.update_progress = 60;
             self.redraw_all(sh);

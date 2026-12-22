@@ -564,7 +564,7 @@ pub fn spawn_pe_with_env(
 ) -> Result<u64, &'static str> {
     if pe.len() < 0x80 || &pe[0..2] != b"MZ" { return Err("NAO E UM .EXE VALIDO"); }
     let e_lfanew = rd_u32(pe, 0x3C) as usize;
-    if e_lfanew + 0x108 > pe.len() || &pe[e_lfanew..e_lfanew + 4] != b"PE\0\0" { return Err("CABECALHO PE INVALIDO"); }
+    if e_lfanew.checked_add(0x108).is_none_or(|e| e > pe.len()) || &pe[e_lfanew..e_lfanew + 4] != b"PE\0\0" { return Err("CABECALHO PE INVALIDO"); }
 
     let coff = e_lfanew + 4;
     if rd_u16(pe, coff) != 0x8664 { return Err("SOMENTE .EXE 64 BITS SUPORTADO"); }
@@ -580,7 +580,7 @@ pub fn spawn_pe_with_env(
     let size_of_headers = rd_u32(pe, opt + 60) as usize;
     let import_rva = rd_u32(pe, opt + 120) as u64;
 
-    if image_base < 0x1000 || image_base + (size_of_image as u64) >= USER_ADDR_LIMIT {
+    if image_base < 0x1000 || image_base.checked_add(size_of_image as u64).is_none_or(|e| e >= USER_ADDR_LIMIT) {
         return Err("IMAGEBASE FORA DO ESPACO DE USUARIO");
     }
 
