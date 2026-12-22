@@ -294,11 +294,19 @@ impl Desktop {
                 .min(total.saturating_sub(BT_ROWS));
             let shown: Vec<_> = rows.iter().skip(offset).take(BT_ROWS).cloned().collect();
             if total == 0 {
+                self.draw_text_bold(
+                    x + 17,
+                    y + 124,
+                    "Nenhum dispositivo Bluetooth encontrado.",
+                    12,
+                    txt_fg,
+                    w - 34,
+                );
                 self.draw_text_aa(
                     x + 17,
-                    y + 128,
-                    "O host não informou dispositivos Bluetooth.",
-                    12,
+                    y + 144,
+                    "Ative o Bluetooth no host e clique em Atualizar.",
+                    11,
                     mut_fg,
                     w - 34,
                 );
@@ -474,11 +482,19 @@ impl Desktop {
             .cloned()
             .collect();
         if records.is_empty() {
-            self.draw_text_aa(
+            self.draw_text_bold(
                 x + 16,
-                y + 147,
+                y + 142,
                 "Nenhuma notificação nesta sessão.",
                 12,
+                txt_fg,
+                w - 32,
+            );
+            self.draw_text_aa(
+                x + 16,
+                y + 162,
+                "Use 'Testar aviso' abaixo para conferir som e histórico.",
+                11,
                 mut_fg,
                 w - 32,
             );

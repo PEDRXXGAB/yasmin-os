@@ -398,21 +398,26 @@ impl Desktop {
                 )
             })
             .collect();
+        let zebra = if self.dark_theme { (28, 30, 44) } else { (246, 246, 252) };
         for (k, (pid, fields)) in rows.iter().enumerate() {
             let ty = y + 25 + k * 22;
-            if !resource && Some(*pid) == self.performance.selected {
+            let is_sel = !resource && Some(*pid) == self.performance.selected;
+            if is_sel {
                 self.fill_vgrad(x + 1, ty, w - 2, 22, sel_top, sel_bot);
                 self.perf_frame(x + 1, ty, w - 2, 22, sel_edge);
+                self.fill_rect(x + 2, ty + 3, 2, 16, sel_edge);
+            } else if k % 2 == 1 {
+                self.fill_rect(x + 1, ty, w - 2, 22, zebra);
             }
             for (j, field) in fields.iter().enumerate() {
-                self.draw_text_aa(
-                    x + cols[j] + 6,
-                    ty + 4,
-                    field,
-                    12,
-                    row_fg,
-                    cols[j + 1] - cols[j] - 9,
-                );
+                let cw = cols[j + 1] - cols[j];
+                let tx = if (1..=4).contains(&j) {
+                    let fw = self.font.measure_width(field, 12);
+                    x + cols[j] + cw.saturating_sub(fw + 8)
+                } else {
+                    x + cols[j] + 6
+                };
+                self.draw_text_aa(tx, ty + 4, field, 12, row_fg, cw.saturating_sub(9));
             }
         }
         self.perf_frame(x, y, w, h, frame_col);

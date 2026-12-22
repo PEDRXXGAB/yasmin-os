@@ -170,15 +170,15 @@ impl Desktop {
     pub(super) fn draw_control_panel_content(&mut self, bx: usize, by: usize, bw: usize, _bh: usize) {
         self.draw_vista_command_bar(bx, by, bw, "Painel de Controle   •   Configurações do Yasmin OS");
         let cy = by + 36;
-        let heading_col = if self.dark_theme { (148, 202, 255) } else { (20, 74, 134) };
-        let card_border = if self.dark_theme { (58, 76, 98) } else { (204, 220, 236) };
+        let heading_col = if self.dark_theme { (186, 156, 255) } else { (96, 52, 198) };
+        let card_border = if self.dark_theme { (64, 66, 92) } else { (204, 206, 224) };
         let (card_top, card_bot) = if self.dark_theme {
-            ((34, 44, 58), (24, 32, 44))
+            ((36, 38, 54), (26, 28, 42))
         } else {
-            ((252, 254, 255), (236, 246, 254))
+            ((252, 252, 255), (240, 238, 250))
         };
-        let title_col = if self.dark_theme { (224, 238, 255) } else { (18, 72, 126) };
-        let sub_col = if self.dark_theme { (156, 178, 204) } else { (76, 102, 124) };
+        let title_col = if self.dark_theme { (236, 234, 252) } else { (58, 32, 128) };
+        let sub_col = if self.dark_theme { (164, 168, 192) } else { (84, 86, 108) };
         self.draw_text_bold(bx + 18, cy, "Ajustar as configurações do computador", 15, heading_col, bw - 36);
 
         let items = [

@@ -280,12 +280,15 @@ impl Desktop {
 
     pub(super) fn draw_visual_settings(&mut self, x: usize, y: usize, w: usize) {
         let l = Settings { x, y, w };
-        let ink = if self.dark_theme { (176, 214, 255) } else { (23, 65, 106) };
+        let ink = if self.dark_theme { (186, 156, 255) } else { (96, 52, 198) };
+        let sep = if self.dark_theme { (62, 64, 88) } else { (206, 208, 224) };
         self.draw_text_bold(x + 15, y + 80, "Temas prontos", 14, ink, w - 30);
+        self.fill_rect(x + 15, y + 99, w.saturating_sub(30), 1, sep);
         for (i, label) in THEME_NAMES.iter().enumerate() {
             self.gallery_button(l.theme(i), label, false);
         }
         self.draw_text_bold(x + 15, y + 145, "Meus temas", 14, ink, w - 30);
+        self.fill_rect(x + 15, y + 164, w.saturating_sub(30), 1, sep);
         for i in 0..3 {
             self.gallery_button(
                 l.slot(i, false),
@@ -302,6 +305,7 @@ impl Desktop {
             ink,
             w - 30,
         );
+        self.fill_rect(x + 15, y + 231, w.saturating_sub(30), 1, sep);
         let labels = [
             format!(
                 "Troca de fundos · {}",

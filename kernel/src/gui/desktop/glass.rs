@@ -76,16 +76,16 @@ impl Desktop {
                     (radius - 2).max(0),
                 );
                 let (c, a) = if rim < 160 {
-                    ((11, 27, 43), if active { 216 } else { 153 })
+                    (if active { (28, 22, 48) } else { (32, 34, 48) }, if active { 228 } else { 142 })
                 } else if lip < 160 {
                     (
-                        if active { gfx::lerp_rgb(sky,(251,255,255),181) } else { (213,229,242) },
+                        if active { gfx::lerp_rgb(sky, (238, 228, 255), 186) } else { (198, 200, 218) },
                         if max {
-                            55
+                            58
                         } else if active {
-                            218
+                            226
                         } else {
-                            74
+                            68
                         },
                     )
                 } else {

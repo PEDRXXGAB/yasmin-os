@@ -165,37 +165,34 @@ impl Panel {
 
 impl Desktop {
     pub(super) fn gallery_button(&mut self, r: WindowRect, label: &str, selected: bool) {
-        self.fill_rect(
+        let hovered = r.contains(self.cursor_x, self.cursor_y);
+        crate::gui::gfx::draw_yasmin_pill(
+            self.back_buf,
+            self.width,
+            self.height,
             r.x,
             r.y,
             r.w,
             r.h,
-            if selected {
-                (65, 122, 170)
-            } else {
-                (179, 197, 213)
-            },
+            selected,
+            hovered,
+            self.dark_theme,
         );
-        self.fill_vgrad(
-            r.x + 1,
-            r.y + 1,
-            r.w - 2,
-            r.h - 2,
-            (255, 255, 255),
-            if selected {
-                (187, 226, 252)
-            } else {
-                (226, 235, 243)
-            },
-        );
-        let tw = self.font.measure_width(label, 11).min(r.w - 8);
+        let fg = if self.dark_theme {
+            if selected { (248, 244, 255) } else { (226, 228, 244) }
+        } else if selected {
+            (72, 34, 158)
+        } else {
+            TITLE
+        };
+        let tw = self.font.measure_width(label, 11).min(r.w.saturating_sub(8));
         self.draw_text_aa(
-            r.x + (r.w - tw) / 2,
-            r.y + (r.h - 12) / 2,
+            r.x + (r.w.saturating_sub(tw)) / 2,
+            r.y + (r.h.saturating_sub(12)) / 2,
             label,
             11,
-            TITLE,
-            r.w - 8,
+            fg,
+            r.w.saturating_sub(8),
         );
     }
 

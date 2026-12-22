@@ -360,13 +360,14 @@ impl Desktop {
                 self.network.offset = offset;
                 let end = x + w - if max > 0 { 32 } else { 19 };
                 if n == 0 {
-                    let text = match self.network.radio.state {
-                        State::Idle | State::Loading => "Procurando redes...",
-                        State::Unavailable => "Sem acesso ao Wi-Fi do computador.",
-                        State::Failed => "Não foi possível consultar o Wi-Fi.",
-                        State::Ready => "Nenhuma rede Wi-Fi visível.",
+                    let (text, sub) = match self.network.radio.state {
+                        State::Idle | State::Loading => ("Procurando redes…", "Aguarde a resposta do adaptador."),
+                        State::Unavailable => ("Sem acesso ao Wi-Fi do computador.", "Use a conexão Ethernet ou verifique a ponte."),
+                        State::Failed => ("Não foi possível consultar o Wi-Fi.", "Tente atualizar a lista de redes."),
+                        State::Ready => ("Nenhuma rede Wi-Fi visível.", "Aproxime-se do roteador ou atualize."),
                     };
-                    self.draw_text_aa(x + 20, y + FIRST + 10, text, 12, gray, w - 42);
+                    self.draw_text_bold(x + 20, y + FIRST + 8, text, 12, ink, w - 42);
+                    self.draw_text_aa(x + 20, y + FIRST + 26, sub, 11, gray, w - 42);
                 }
                 for i in 0..cap.min(n - offset) {
                     let row = self.network.radio.rows[offset + i].clone();

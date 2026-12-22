@@ -816,14 +816,15 @@ impl Desktop {
         self.explorer.scroll_offset = self.explorer.scroll_offset.min(limit);
         let offset = self.explorer.scroll_offset;
         if n == 0 {
-            let msg = if path.starts_with("D:") {
-                crate::fs::extra_fs::drive_d_summary()
+            let (msg, hint) = if path.starts_with("D:") {
+                (crate::fs::extra_fs::drive_d_summary(), "Insira ou selecione uma unidade removível.")
             } else if !self.explorer.view.query.is_empty() {
-                "Nenhum resultado nesta pasta.".into()
+                ("Nenhum resultado nesta pasta.".into(), "Limpe a busca acima para exibir todos os itens.")
             } else {
-                "Esta pasta está vazia.".into()
+                ("Esta pasta está vazia.".into(), "Clique com o botão direito para criar uma nova pasta.")
             };
-            self.draw_text_aa(l.list + 16, l.top + 18, &msg, 13, muted, l.width - 25);
+            self.draw_text_bold(l.list + 16, l.top + 18, &msg, 13, ink, l.width - 25);
+            self.draw_text_aa(l.list + 16, l.top + 40, hint, 11, muted, l.width - 25);
         }
         for i in 0..l.rows * l.cols {
             let Some(&id) = self.explorer.view.visible.get(offset * l.cols + i) else {
@@ -832,8 +833,10 @@ impl Desktop {
             let e = self.explorer.entries[id].clone();
             let label = self.explorer.label(&e);
             let b = l.cell(i);
-            if self.explorer.view.hover == Some(id) || self.explorer.view.selected == Some(id) {
-                gfx::draw_vista_selection_pill(
+            let is_sel = self.explorer.view.selected == Some(id);
+            let is_hov = self.explorer.view.hover == Some(id);
+            if is_sel || is_hov {
+                gfx::draw_yasmin_pill(
                     self.back_buf,
                     self.width,
                     self.height,
@@ -841,7 +844,9 @@ impl Desktop {
                     b.y,
                     b.w - 4,
                     b.h - 1,
-                    true,
+                    is_sel,
+                    is_hov,
+                    self.dark_theme,
                 );
             }
             if mode==2 {
