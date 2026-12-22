@@ -249,6 +249,14 @@ impl Desktop {
     }
 
     fn draw_gadget_at(&mut self, i: usize, x: usize, y: usize) {
+        let (gw, gh) = {
+            let img = Self::face(&self.theme, i, self.sidebar.slide);
+            (img.width, img.height)
+        };
+        let hovered = self.cursor_x >= x && self.cursor_x < x + gw && self.cursor_y >= y && self.cursor_y < y + gh;
+        if hovered {
+            self.fill_rect_alpha(x.saturating_sub(2), y.saturating_sub(2), gw + 4, gh + 4, (168, 130, 255), 88);
+        }
         let img = Self::face(&self.theme, i, self.sidebar.slide);
         qoi::blit_rgba(
             self.back_buf,
@@ -273,6 +281,7 @@ impl Desktop {
                 );
                 self.hand(cx, y + 67, m, 49, 2, (14, 16, 17));
                 self.hand(cx, y + 67, dt.second as usize, 52, 1, (175, 40, 23));
+                self.fill_rect(cx.saturating_sub(2), y + 65, 5, 5, (112, 64, 216));
             }
             1 => {
                 let city = if self.weather_city == "Sao_Paulo" {
@@ -357,7 +366,7 @@ impl Desktop {
                         (194, 35, 9),
                     );
                     self.gadget_center(x + a, y + b + 5, label, 9, true, INK);
-                    let val_col = if n >= 85 { (194, 35, 9) } else { INK };
+                    let val_col = if n >= 85 { (194, 35, 9) } else if n >= 60 { (96, 52, 198) } else { INK };
                     self.gadget_center(
                         x + a,
                         y + b + if label == "RAM" { 13 } else { 16 },

@@ -33,8 +33,9 @@ impl Desktop {
             if (self.aero.icon_hidden & (1u32 << i)) != 0 { continue; }
             let r = self.icon_rect(i);
             let is_sel = (self.aero.selected_icons & (1u32 << i)) != 0;
-            if self.hover_icon == Some(i) || is_sel {
-                gfx::draw_vista_selection_pill(self.back_buf, self.width, self.height, r.x, r.y, r.w, r.h, is_sel);
+            let is_hov = self.hover_icon == Some(i);
+            if is_hov || is_sel {
+                gfx::draw_yasmin_pill(self.back_buf, self.width, self.height, r.x, r.y, r.w, r.h, is_sel, is_hov, self.dark_theme);
             }
             let icon=match i {
                 0=>&self.theme.computer,1=>&self.theme.logo_orb,2=>&self.theme.browser,
@@ -52,8 +53,9 @@ impl Desktop {
         for (ci, (label, _, cx, cy)) in customs.iter().enumerate() {
             let base_idx = DESKTOP_ICONS.len();
             let is_sel = (self.aero.selected_icons & (1u32 << (base_idx + ci))) != 0;
-            if self.hover_icon == Some(base_idx + ci) || is_sel {
-                gfx::draw_vista_selection_pill(self.back_buf, self.width, self.height, *cx, *cy, w, h, is_sel);
+            let is_hov = self.hover_icon == Some(base_idx + ci);
+            if is_hov || is_sel {
+                gfx::draw_yasmin_pill(self.back_buf, self.width, self.height, *cx, *cy, w, h, is_sel, is_hov, self.dark_theme);
             }
             qoi::blit_fit(self.back_buf, self.width, self.height, &self.theme.logo_orb, *cx+(w-size)/2, *cy+4, size, size);
             let tw = self.font.measure_width(label, 11);

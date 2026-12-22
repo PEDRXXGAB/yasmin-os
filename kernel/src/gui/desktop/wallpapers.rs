@@ -290,28 +290,17 @@ impl Desktop {
             let r = p.card(i);
             let id = i + if vista { FIRST_VISTA } else { 0 };
             let title = if vista { PHOTOS[i].title } else { BUILTIN[i].0 };
-            self.fill_rect(
-                r.x,
-                r.y,
-                r.w,
-                r.h,
-                if selected == id {
-                    (38, 138, 218)
-                } else {
-                    (188, 205, 221)
-                },
-            );
-            self.fill_rect(
-                r.x + 1,
-                r.y + 1,
-                r.w - 2,
-                r.h - 2,
-                if selected == id {
-                    (223, 242, 255)
-                } else {
-                    (250, 252, 255)
-                },
-            );
+            let is_active = self.active_wallpaper == id;
+            let is_sel = selected == id;
+            let (border, bg) = if is_sel {
+                ((112, 64, 216), (236, 228, 255))
+            } else if is_active {
+                ((148, 114, 224), (244, 240, 255))
+            } else {
+                ((192, 194, 214), (250, 250, 254))
+            };
+            self.fill_rect(r.x, r.y, r.w, r.h, border);
+            self.fill_rect(r.x + 1, r.y + 1, r.w - 2, r.h - 2, bg);
             self.wallpaper_swatch(
                 id,
                 WindowRect {
@@ -322,6 +311,10 @@ impl Desktop {
                 },
                 Placement::Fill,
             );
+            if is_active {
+                self.fill_rect_alpha(r.x + 5, r.y + 5, 42, 14, (78, 42, 168), 225);
+                self.draw_text_bold(r.x + 8, r.y + 6, "EM USO", 9, (255, 255, 255), 38);
+            }
             self.draw_text_aa(r.x + 4, r.y + r.h - 14, title, 10, TITLE, r.w - 8);
         }
         let r = p.preview;
@@ -330,7 +323,7 @@ impl Desktop {
             .or_else(|| BUILTIN.get(selected).map(|p| p.0))
             .unwrap_or("Imagem personalizada");
         self.draw_text_bold(r.x, r.y, title, 14, TITLE, r.w);
-        self.fill_rect(r.x, r.y + 23, r.w, r.h - 77, (55, 76, 99));
+        self.fill_rect(r.x, r.y + 23, r.w, r.h - 77, (96, 56, 178));
         self.wallpaper_swatch(
             selected,
             WindowRect {
@@ -352,7 +345,7 @@ impl Desktop {
             if changed { "Aplicar" } else { "Em uso" },
             changed,
         );
-        self.fill_rect(x + 16, p.footer - 6, w - 32, 1, (187, 206, 223));
+        self.fill_rect(x + 16, p.footer - 6, w - 32, 1, (196, 198, 218));
         self.gallery_button(p.auto(), "Cor Aero automática", self.auto_glass);
         for (i, (_, color, _)) in GLASS_PALETTES.iter().enumerate() {
             let r = p.swatch(i);
