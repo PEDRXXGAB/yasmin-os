@@ -49,6 +49,13 @@ pub fn init(hhdm_offset: u64) {
         }
 
         tlb::flush_all();
+        if (core::arch::x86_64::__cpuid(0x8000_0001).edx & (1 << 20)) != 0 {
+            unsafe {
+                x86_64::registers::model_specific::Efer::update(|flags| {
+                    *flags |= x86_64::registers::model_specific::EferFlags::NO_EXECUTE_ENABLE;
+                });
+            }
+        }
         serial_println!("[VMM] KERNEL_CR3={:#x} | PML4[0..256] pronta para espacos isolados por processo!", kernel_cr3_phys);
     }
 }

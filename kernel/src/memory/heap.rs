@@ -1,3 +1,4 @@
+use core::sync::atomic::{AtomicUsize, Ordering};
 use linked_list_allocator::LockedHeap;
 use crate::memory::pmm::{PAGE_SIZE, PMM};
 
@@ -5,6 +6,7 @@ const MIB: usize = 1024 * 1024;
 
 #[global_allocator]
 static ALLOCATOR: LockedHeap = LockedHeap::empty();
+static HEAP_TOTAL: AtomicUsize = AtomicUsize::new(0);
 
 pub fn init() -> bool {
     let mut guard = PMM.lock();
@@ -19,6 +21,7 @@ pub fn init() -> bool {
         if let Some(phys) = pmm.alloc_contiguous(size / PAGE_SIZE as usize) {
             let virt = pmm.phys_to_virt(phys) as *mut u8;
             unsafe { ALLOCATOR.lock().init(virt, size); }
+            HEAP_TOTAL.store(size, Ordering::Relaxed);
             return true;
         }
     }
@@ -27,6 +30,18 @@ pub fn init() -> bool {
 
 pub fn used_bytes() -> usize {
     ALLOCATOR.lock().used()
+}
+
+pub fn total_bytes() -> usize {
+    HEAP_TOTAL.load(Ordering::Relaxed)
+}
+
+pub fn usage_percent() -> u8 {
+    let total = total_bytes();
+    if total == 0 {
+        return 0;
+    }
+    ((used_bytes() * 100) / total).min(100) as u8
 }
 
 pub fn free_bytes() -> usize {

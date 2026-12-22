@@ -688,6 +688,13 @@ impl Shell {
                 crate::arch::smp::online_cpus()
             ));
             report.push(format!(
+                "Heap Kernel: {} / {} MB ({}% usado, {} MB livre)",
+                crate::memory::heap::used_bytes() >> 20,
+                crate::memory::heap::total_bytes() >> 20,
+                crate::memory::heap::usage_percent(),
+                crate::memory::heap::free_bytes() >> 20
+            ));
+            report.push(format!(
                 "Video UEFI GOP: {}x{} 32bpp",
                 self.video_w, self.video_h
             ));
