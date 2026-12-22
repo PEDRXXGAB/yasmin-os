@@ -261,7 +261,8 @@ pub fn user_range_ok(vaddr: u64, len: usize, need_write: bool) -> bool {
                 return false;
             }
         }
-        page += PAGE_SIZE;
+        let Some(next) = page.checked_add(PAGE_SIZE) else { break; };
+        page = next;
     }
     true
 }

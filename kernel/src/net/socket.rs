@@ -59,6 +59,9 @@ pub fn reserve_slot() -> Result<i32, &'static str> {
 }
 
 pub fn connect_reserved(sock_id: i32, ip: [u8; 4], port: u16) -> Result<(), &'static str> {
+    if port == 0 {
+        return Err("PORTA INVALIDA");
+    }
     if sock_id < 10 || (sock_id - 10) as usize >= MAX_SOCKETS {
         return Err("SOCKET INVALIDO");
     }
@@ -69,8 +72,19 @@ pub fn connect_reserved(sock_id: i32, ip: [u8; 4], port: u16) -> Result<(), &'st
 }
 
 pub fn accept(local_port: u16, timeout_ms: u64) -> Result<i32, &'static str> {
+    if local_port == 0 {
+        return Err("PORTA INVALIDA");
+    }
     let ticks = (timeout_ms / 10).max(1);
-    let tcp = TcpStream::accept(local_port, ticks)?;
+    let tcp = match TcpStream::accept(local_port, ticks) {
+        Ok(t) => t,
+        Err(e) => {
+            if e.contains("FIREWALL") {
+                crate::serial_println!("[FIREWALL] Conexao de entrada bloqueada na porta {}", local_port);
+            }
+            return Err(e);
+        }
+    };
     let mut table = SOCKETS.lock();
     let Some(idx) = table.iter().position(|s| matches!(s, SocketSlot::Empty)) else {
         return Err("LIMITE DE SOCKETS ATINGIDO");
@@ -80,6 +94,9 @@ pub fn accept(local_port: u16, timeout_ms: u64) -> Result<i32, &'static str> {
 }
 
 pub fn connect(ip: [u8; 4], port: u16, use_tls: bool, server_name: Option<&str>) -> Result<i32, &'static str> {
+    if port == 0 {
+        return Err("PORTA INVALIDA");
+    }
     let tcp = TcpStream::connect(ip, port)?;
 
     let entry = if use_tls {

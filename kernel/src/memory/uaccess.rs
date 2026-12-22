@@ -7,11 +7,13 @@ use alloc::vec::Vec;
 
 use crate::memory::vmm;
 
+const MAX_UACCESS_BYTES: usize = 16 * 1024 * 1024;
+
 pub fn read_bytes(ptr: u64, len: usize) -> Option<Vec<u8>> {
     if len == 0 {
         return Some(Vec::new());
     }
-    if ptr == 0 || !vmm::user_range_ok(ptr, len, false) {
+    if len > MAX_UACCESS_BYTES || ptr == 0 || !vmm::user_range_ok(ptr, len, false) {
         return None;
     }
     let mut out = Vec::new();
@@ -37,7 +39,7 @@ pub fn write_bytes(ptr: u64, data: &[u8]) -> bool {
 
 /// Le string C terminada em NUL (no maximo `max` bytes), validando pagina a pagina.
 pub fn read_cstr(ptr: u64, max: usize) -> Option<String> {
-    if ptr == 0 {
+    if ptr == 0 || max == 0 {
         return None;
     }
     let mut bytes = Vec::new();

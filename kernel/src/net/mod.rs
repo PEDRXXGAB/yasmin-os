@@ -91,6 +91,7 @@ struct NetStack {
 
 static NET: Mutex<Option<NetStack>> = Mutex::new(None);
 static FIREWALL_BLOCK_INBOUND: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+static FIREWALL_BLOCKED_COUNT: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
 
 pub fn set_firewall_enabled(on: bool) {
     FIREWALL_BLOCK_INBOUND.store(on, core::sync::atomic::Ordering::Relaxed);
@@ -98,6 +99,10 @@ pub fn set_firewall_enabled(on: bool) {
 
 pub fn is_firewall_enabled() -> bool {
     FIREWALL_BLOCK_INBOUND.load(core::sync::atomic::Ordering::Relaxed)
+}
+
+pub fn firewall_blocked_count() -> u64 {
+    FIREWALL_BLOCKED_COUNT.load(core::sync::atomic::Ordering::Relaxed)
 }
 
 fn be16(b: &[u8], off: usize) -> u16 {
@@ -930,6 +935,7 @@ impl TcpStream {
     /// Escuta uma porta TCP local ate receber um SYN (servidor HTTP/FTP Ring 3!)
     pub fn accept(local_port: u16, timeout_ticks: u64) -> Result<Self, &'static str> {
         if is_firewall_enabled() {
+            FIREWALL_BLOCKED_COUNT.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
             return Err("BLOQUEADO PELO YASMIN FIREWALL");
         }
         let mut guard = NET.lock();

@@ -149,6 +149,10 @@ pub fn fill(dst: &mut [u8]) {
     st.counter = st.counter.wrapping_add(1);
 }
 
+pub fn is_hw_seeded() -> bool {
+    has_rdseed() || has_rdrand()
+}
+
 pub fn u64() -> u64 {
     let mut b = [0u8; 8];
     fill(&mut b);

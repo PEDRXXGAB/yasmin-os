@@ -226,10 +226,16 @@ impl Desktop {
         self.draw_text_aa(bx + 16, cy + 50, "TX:", 11, fg, 40);
         self.fill_vgrad(bx + 52, cy + 50, tw, 14, (74, 168, 244), (32, 108, 186));
 
-        self.draw_text_bold(bx + 16, cy + 82, "Portas de Serviço Monitoradas:", 11, fg, bw - 32);
+        self.draw_text_bold(bx + 16, cy + 82, "Portas de Serviço & Segurança:", 11, fg, bw - 32);
         let p_st = if on { "BLOQUEADA" } else { "ABERTA" };
-        let l2 = format!("• Porta 80 (HTTPd) [{}]   • Porta 21 (FTPd) [{}]   • Porta 9000 (MSN) [{}]", p_st, p_st, p_st);
+        let l2 = format!("• Porta 80 (HTTPd) [{}]   • Porta 21 (FTPd) [{}]   • Bloqueios: {}", p_st, p_st, net::firewall_blocked_count());
         self.draw_text_aa(bx + 16, cy + 102, &l2, 11, fg, bw - 32);
+        let rng_lbl = if crate::rng::is_hw_seeded() {
+            "CSPRNG: Hardware (RDSEED/RDRAND + SHA-256 DRBG)"
+        } else {
+            "CSPRNG: Jitter RDTSC + SHA-256 DRBG (emulador)"
+        };
+        self.draw_text_aa(bx + 16, cy + 118, rng_lbl, 10, if crate::rng::is_hw_seeded() { (74, 198, 132) } else { (224, 168, 72) }, bw - 32);
 
         // Botao Alternar Firewall
         let by_btn = cy + 136;
