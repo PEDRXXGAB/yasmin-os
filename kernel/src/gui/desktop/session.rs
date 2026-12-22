@@ -143,6 +143,8 @@ impl Desktop {
         self.flip3d = None;
         self.login_input.clear();
         self.login_error = false;
+        self.login_show_pw = false;
+        self.vault_unlocked = false;
         self.screen_mode = ScreenMode::LockScreen;
         self.lock_backdrop.clear();
         self.redraw_all(sh);
@@ -256,7 +258,13 @@ impl Desktop {
             self.draw_text_shadow_bold(btn_x + 15, inp_y + 7, "Entrar", 12, (255, 255, 255), 60);
         }
 
-        if self.login_error {
+        let now = crate::arch::idt::ticks();
+        if now < self.login_lockout_until {
+            let secs = (self.login_lockout_until - now + 99) / 100;
+            let err = format!("Muitas tentativas. Aguarde {}s.", secs);
+            let ew = self.font.measure_width(&err, 11);
+            self.draw_text_bold(cx + (cw_box.saturating_sub(ew)) / 2, inp_y + 38, &err, 11, (255, 198, 120), cw_box - 16);
+        } else if self.login_error {
             let err = "Senha incorreta.";
             let ew = self.font.measure_width(err, 11);
             self.draw_text_bold(cx + (cw_box.saturating_sub(ew)) / 2, inp_y + 38, err, 11, (255, 148, 142), cw_box - 16);
@@ -299,9 +307,19 @@ impl Desktop {
     }
 
     fn try_unlock(&mut self, sh: &Shell) {
+        let now = crate::arch::idt::ticks();
+        if self.password_required() && now < self.login_lockout_until {
+            self.login_input.clear();
+            self.system_sound(crate::drivers::audio::SystemSound::Warning);
+            self.redraw_all(sh);
+            return;
+        }
         if !self.password_required() || super::setup::verify_password(&self.password_hash, &self.login_input) {
             self.login_input.clear();
             self.login_error = false;
+            self.login_show_pw = false;
+            self.login_failures = 0;
+            self.login_lockout_until = 0;
             if fat32::is_mounted() {
                 let root = fat32::root_cluster();
                 let udir = match fat32::find_entry(root, "USERS") {
@@ -325,6 +343,11 @@ impl Desktop {
         } else {
             self.login_input.clear();
             self.login_error = true;
+            self.login_failures = self.login_failures.saturating_add(1);
+            if self.login_failures >= 5 {
+                self.login_lockout_until = now + 1500;
+                self.login_failures = 0;
+            }
             self.system_sound(crate::drivers::audio::SystemSound::Warning);
             self.redraw_all(sh);
         }

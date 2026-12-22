@@ -470,6 +470,12 @@ impl Desktop {
         for i in 0..3 {
             let iy = 62 + i * 48;
             if ly >= iy + 8 && ly <= iy + 32 && lx >= bw.saturating_sub(116) {
+                if !self.vault_unlocked {
+                    self.show_toast("Yasmin Vault", "Destranque o cofre antes de copiar senhas!");
+                    self.system_sound(crate::drivers::audio::SystemSound::Warning);
+                    self.redraw_all(sh);
+                    return ClickAction::None;
+                }
                 clipboard::set_text(passes[i]);
                 self.show_toast("Yasmin Vault", "Senha copiada para o Clipboard Global!");
                 self.redraw_all(sh);
@@ -481,15 +487,22 @@ impl Desktop {
                 self.vault_unlocked = !self.vault_unlocked;
                 self.redraw_all(sh);
             } else if lx >= 204 && lx <= 388 {
-                let key = sha256_hash(b"yasmin_master_key_v8");
+                let mut salt = [0u8; 16];
+                crate::rng::fill(&mut salt);
+                let key = sha256_hash(&salt);
                 let plain = b"GitHub=ghp_yasmin_v8_token_2026\nWiFi=VistaAero#2026\nFTP=admin:yasmin21\n";
-                let cipher: Vec<u8> = plain.iter().enumerate().map(|(i, b)| b ^ key[i % 32]).collect();
+                let mut blob = Vec::with_capacity(5 + salt.len() + plain.len());
+                blob.extend_from_slice(b"YASV2");
+                blob.extend_from_slice(&salt);
+                for (i, b) in plain.iter().enumerate() {
+                    blob.push(b ^ key[i % 32]);
+                }
                 if fat32::is_mounted() {
                     if let Some(ydir) = fat32::find_entry(fat32::root_cluster(), "YASMIN").filter(|e| e.is_dir) {
-                        let _ = fat32::save_file_exact(ydir.first_cluster, "VAULT.DAT", &cipher);
+                        let _ = fat32::save_file_exact(ydir.first_cluster, "VAULT.DAT", &blob);
                     }
                 }
-                self.show_toast("Yasmin Vault", "VAULT.DAT cifrado (SHA-256) salvo em C:\\YASMIN\\!");
+                self.show_toast("Yasmin Vault", "VAULT.DAT cifrado (SHA-256 + CSPRNG) salvo em C:\\YASMIN\\!");
                 self.redraw_all(sh);
             }
         }

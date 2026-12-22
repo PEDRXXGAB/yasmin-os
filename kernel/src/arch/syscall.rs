@@ -107,6 +107,17 @@ pub extern "C" fn rust_syscall_handler(regs: &mut SyscallRegs) -> i64 {
     } else {
         linux::handle_syscall(regs)
     };
+    // Impede retorno nao-canonico em SYSRETQ (CVE Intel x86_64: evita #GP em Ring 0 com RSP de usuario)
+    const USER_CANONICAL_LIMIT: u64 = 0x0000_8000_0000_0000;
+    if regs.rcx >= USER_CANONICAL_LIMIT || regs.user_rsp >= USER_CANONICAL_LIMIT {
+        serial_println!(
+            "[SYSCALL] BLOQUEADO: endereco nao-canonico em SYSRETQ (rcx={:#x}, rsp={:#x})",
+            regs.rcx,
+            regs.user_rsp
+        );
+        regs.rcx = 0;
+        regs.user_rsp = 0;
+    }
     // Garante IF=0 antes de restaurar RSP do usuario e executar SYSRETQ!
     x86_64::instructions::interrupts::disable();
     ret
