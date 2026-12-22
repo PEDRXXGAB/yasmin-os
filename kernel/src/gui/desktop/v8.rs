@@ -367,22 +367,33 @@ impl Desktop {
 
         let side_w = 128usize;
         let body_h = bh.saturating_sub(36);
-        self.fill_rect(bx + 1, by + 35, side_w, body_h, (236, 244, 252));
-        self.fill_rect(bx + 1 + side_w, by + 35, 1, body_h, (186, 206, 228));
+        let side_bg = if self.dark_theme { (26, 34, 46) } else { (236, 244, 252) };
+        let body_bg = if self.dark_theme { (20, 26, 36) } else { (255, 255, 255) };
+        let sel_bg = if self.dark_theme { (42, 68, 102) } else { (194, 224, 252) };
+        let sep_col = if self.dark_theme { (58, 76, 98) } else { (186, 206, 228) };
+        let folder_fg = if self.dark_theme { (214, 232, 252) } else { (22, 54, 92) };
+        let hdr_fg = if self.dark_theme { (148, 202, 255) } else { (24, 62, 106) };
+        let subj_fg = if self.dark_theme { (232, 242, 255) } else { (16, 36, 62) };
+        let msg_fg = if self.dark_theme { (206, 220, 238) } else { (34, 48, 66) };
+        let hint_fg = if self.dark_theme { (142, 166, 192) } else { (92, 114, 138) };
+
+        self.fill_rect(bx + 1, by + 35, side_w, body_h, side_bg);
+        self.fill_rect(bx + 1 + side_w, by + 35, bw.saturating_sub(side_w + 2), body_h, body_bg);
+        self.fill_rect(bx + 1 + side_w, by + 35, 1, body_h, sep_col);
         let folders = ["Caixa de Entrada", "Itens Enviados", "Rascunhos"];
         for (i, f) in folders.iter().enumerate() {
             let fy = by + 44 + i * 28;
             if self.mail_folder == i {
-                self.fill_rect(bx + 6, fy, side_w - 12, 24, (194, 224, 252));
+                self.fill_rect(bx + 6, fy, side_w - 12, 24, sel_bg);
             }
-            self.draw_text_bold(bx + 12, fy + 5, f, 11, (22, 54, 92), side_w - 20);
+            self.draw_text_bold(bx + 12, fy + 5, f, 11, folder_fg, side_w - 20);
         }
 
         let rx = bx + side_w + 10;
         let rw = bw.saturating_sub(side_w + 18);
-        self.draw_text_bold(rx, by + 44, "De: equipe@yasmin-os.dev", 11, (24, 62, 106), rw);
-        self.draw_text_bold(rx, by + 62, &format!("Assunto: Bem-vindo ao Yasmin OS {}!", crate::OS_VERSION), 12, (16, 36, 62), rw);
-        self.fill_rect(rx, by + 82, rw, 1, (206, 220, 236));
+        self.draw_text_bold(rx, by + 44, "De: equipe@yasmin-os.dev", 11, hdr_fg, rw);
+        self.draw_text_bold(rx, by + 62, &format!("Assunto: Bem-vindo ao Yasmin OS {}!", crate::OS_VERSION), 12, subj_fg, rw);
+        self.fill_rect(rx, by + 82, rw, 1, sep_col);
         let msg = match self.mail_folder {
             1 => format!("Enviados ({}):\n{}", self.mail_sent_count, self.mail_draft),
             2 => format!("Rascunho atual:\n{}", self.mail_draft),
@@ -390,9 +401,9 @@ impl Desktop {
         };
         for (i, chunk) in msg.as_bytes().chunks(48).take(5).enumerate() {
             let s = core::str::from_utf8(chunk).unwrap_or("");
-            self.draw_text_aa(rx, by + 92 + i * 18, s, 11, (34, 48, 66), rw);
+            self.draw_text_aa(rx, by + 92 + i * 18, s, 11, msg_fg, rw);
         }
-        self.draw_text_aa(rx, by + bh.saturating_sub(28), "Clique em 'Enviar E-mail' para gravar em C:\\YASMIN\\MAIL.TXT", 10, (92, 114, 138), rw);
+        self.draw_text_aa(rx, by + bh.saturating_sub(28), "Clique em 'Enviar E-mail' para gravar em C:\\YASMIN\\MAIL.TXT", 10, hint_fg, rw);
     }
 
     pub(super) fn handle_mail_click(&mut self, lx: usize, ly: usize, bw: usize, sh: &Shell) -> ClickAction {
@@ -423,7 +434,12 @@ impl Desktop {
         self.draw_text_bold(bx + 16, by + 10, "Yasmin Vault  |  Cofre Criptografado SHA-256", 13, (255, 255, 255), bw - 32);
         self.draw_text_aa(bx + 16, by + 28, "Arquivo cifrado: C:\\YASMIN\\VAULT.DAT (Chave derivada via sha2::Sha256)", 10, (216, 196, 255), bw - 32);
 
-        self.fill_rect(bx + 1, by + 49, bw.saturating_sub(2), bh.saturating_sub(50), (246, 244, 252));
+        let bg = if self.dark_theme { (22, 20, 32) } else { (246, 244, 252) };
+        let card_bg = if self.dark_theme { (34, 30, 50) } else { (234, 228, 248) };
+        let site_fg = if self.dark_theme { (230, 218, 255) } else { (46, 22, 86) };
+        let pass_fg = if self.dark_theme { (182, 164, 216) } else { (84, 62, 116) };
+
+        self.fill_rect(bx + 1, by + 49, bw.saturating_sub(2), bh.saturating_sub(50), bg);
 
         let items = [
             ("GitHub (PEDRXXGAB)", "ghp_yasmin_v8_token_2026"),
@@ -432,10 +448,10 @@ impl Desktop {
         ];
         for (i, (site, pass)) in items.iter().enumerate() {
             let iy = by + 62 + i * 48;
-            self.fill_rect(bx + 16, iy, bw.saturating_sub(32), 40, (234, 228, 248));
-            self.draw_text_bold(bx + 24, iy + 5, site, 12, (46, 22, 86), 240);
+            self.fill_rect(bx + 16, iy, bw.saturating_sub(32), 40, card_bg);
+            self.draw_text_bold(bx + 24, iy + 5, site, 12, site_fg, 240);
             let shown = if self.vault_unlocked { *pass } else { "••••••••••••••••••••" };
-            self.draw_text_aa(bx + 24, iy + 22, shown, 11, (84, 62, 116), 240);
+            self.draw_text_aa(bx + 24, iy + 22, shown, 11, pass_fg, 240);
 
             self.fill_rect(bx + bw.saturating_sub(116), iy + 8, 88, 24, (92, 46, 158));
             self.draw_text_bold(bx + bw.saturating_sub(100), iy + 13, "Copiar", 11, (255, 255, 255), 64);

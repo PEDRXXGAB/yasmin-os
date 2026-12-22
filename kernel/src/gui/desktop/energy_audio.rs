@@ -215,9 +215,10 @@ impl Desktop {
         let v = audio::volume() as usize;
         let muted = audio::is_muted();
         self.speaker(cx - 15, y + 14, 2, false);
-        let label = format!("{}%", v);
+        let label = if muted { format!("Mudo") } else { format!("{}%", v) };
+        let lbl_col = if muted { (194, 38, 32) } else { INK };
         let tw = self.font.measure_width(&label, 13);
-        self.draw_text_aa(cx - tw / 2, y + 49, &label, 13, INK, 50);
+        self.draw_text_aa(cx - tw / 2, y + 49, &label, 13, lbl_col, 50);
         self.fill_rect(cx - 4, y + 73, 8, 136, (127, 145, 159));
         self.fill_rect(cx - 3, y + 74, 6, 134, (233, 239, 244));
         for j in 0..=10 {

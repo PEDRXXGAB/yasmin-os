@@ -417,6 +417,9 @@ impl Desktop {
             if w < 18 {
                 continue;
             }
+            if (x..x + w.saturating_sub(14)).contains(&self.cursor_x) && (y + 2..y + 22).contains(&self.cursor_y) {
+                self.fill_rect_alpha(x.saturating_sub(2), y + 2, w.saturating_sub(10), 20, (58, 152, 224), 56);
+            }
             self.draw_text_aa(x, y + 5, &name, 12, (17, 36, 52), w - 16);
             for d in 0..4 {
                 self.fill_rect(x + w - 12 + d, y + 9 + d, 1, 7 - 2 * d, (41, 57, 73));
