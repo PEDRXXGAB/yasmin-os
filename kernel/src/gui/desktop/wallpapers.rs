@@ -1,5 +1,5 @@
 //! Built-in wallpaper collections and the shared Personalize layout.
-use super::{Desktop, WindowRect, extras::GLASS_PALETTES};
+use super::{Desktop, WindowRect, extras::GLASS_PALETTES, visual::AppearancePage};
 use crate::{gui::qoi, shell::Shell};
 
 type Color = (u8, u8, u8);
@@ -58,6 +58,13 @@ const MODES: [(Placement, &str); 3] = [
     (Placement::Fit, "Ajustar"),
     (Placement::Center, "Centralizar"),
 ];
+const TABS: [(AppearancePage, &str); 5] = [
+    (AppearancePage::Themes, "Temas"),
+    (AppearancePage::Wallpapers, "Fundos"),
+    (AppearancePage::Photos, "Fotos"),
+    (AppearancePage::Glass, "Vidro e cor"),
+    (AppearancePage::Options, "Opções"),
+];
 const TITLE: Color = (20, 54, 86);
 
 #[derive(Default)]
@@ -68,6 +75,33 @@ pub(super) struct Collection {
     pub(super) pending: Placement,
     thumbs: [Option<qoi::RgbaImage>; PHOTOS.len()],
     home: Option<qoi::RgbaImage>,
+}
+
+struct AppearanceLayout {
+    window: WindowRect,
+    rail: usize,
+}
+
+impl AppearanceLayout {
+    fn new(x: usize, y: usize, w: usize, h: usize) -> Self {
+        let rail = if w >= 504 { (w / 5).clamp(106, 152).min(w - 388) } else { 0 };
+        Self { window: WindowRect { x, y, w, h }, rail }
+    }
+
+    fn content(&self) -> WindowRect {
+        let WindowRect { x, y, w, h } = self.window;
+        WindowRect { x: x + self.rail, y, w: w - self.rail, h }
+    }
+
+    fn link(&self, i: usize) -> WindowRect {
+        let WindowRect { x, y, w, .. } = self.window;
+        if self.rail != 0 {
+            WindowRect { x: x + 11, y: y + 58 + i * 35, w: self.rail - 22, h: 29 }
+        } else {
+            let step = ((w - 32) / TABS.len()).min(115);
+            WindowRect { x: x + 16 + i * step, y: y + 39, w: step - 4, h: 26 }
+        }
+    }
 }
 
 struct Panel {
@@ -97,14 +131,6 @@ impl Panel {
                 h: column_h,
             },
             footer,
-        }
-    }
-    fn tab(&self, i: usize) -> WindowRect {
-        WindowRect {
-            x: self.body.x + 16 + i * 108,
-            y: self.body.y + 39,
-            w: 104,
-            h: 26,
         }
     }
     fn card(&self, i: usize) -> WindowRect {
@@ -166,33 +192,11 @@ impl Panel {
 impl Desktop {
     pub(super) fn gallery_button(&mut self, r: WindowRect, label: &str, selected: bool) {
         let hovered = r.contains(self.cursor_x, self.cursor_y);
-        if selected || hovered {
-            crate::gui::gfx::draw_vista_selection_pill(
-                self.back_buf,
-                self.width,
-                self.height,
-                r.x,
-                r.y,
-                r.w,
-                r.h,
-                selected,
-            );
-        } else {
-            let (bd, top, bot) = if self.dark_theme {
-                ((64, 92, 118), (34, 48, 62), (24, 36, 48))
-            } else {
-                ((156, 182, 206), (250, 253, 255), (224, 236, 248))
-            };
-            self.fill_rect(r.x, r.y, r.w, r.h, bd);
-            self.fill_vgrad(r.x + 1, r.y + 1, r.w.saturating_sub(2), r.h.saturating_sub(2), top, bot);
-        }
-        let fg = if self.dark_theme {
-            if selected { (246, 252, 255) } else { (214, 232, 248) }
-        } else if selected {
-            (12, 54, 98)
-        } else {
-            TITLE
-        };
+        crate::gui::gfx::draw_yasmin_pill(
+            self.back_buf, self.width, self.height, r.x, r.y, r.w, r.h,
+            selected, hovered, self.dark_theme,
+        );
+        let fg = if self.dark_theme { (242, 229, 255) } else { (58, 34, 96) };
         let tw = self.font.measure_width(label, 11).min(r.w.saturating_sub(8));
         self.draw_text_aa(
             r.x + (r.w.saturating_sub(tw)) / 2,
@@ -204,7 +208,7 @@ impl Desktop {
         );
     }
 
-    fn wallpaper_swatch(&mut self, id: usize, r: WindowRect, mode: Placement) {
+    pub(super) fn wallpaper_swatch(&mut self, id: usize, r: WindowRect, mode: Placement) {
         if let Some(photo) = vista_photo(id) {
             let slot = &mut self.wallpaper_collection.thumbs[id - FIRST_VISTA];
             if slot.is_none() {
@@ -279,6 +283,17 @@ impl Desktop {
         }
     }
 
+    pub(super) fn personalize_gallery_bounds(&self) -> Option<(WindowRect, bool)> {
+        let window = self.rects[super::WindowId::Personalize.index()];
+        let top = Self::window_top_chrome_h(super::WindowId::Personalize);
+        let (w, h) = (window.w.saturating_sub(16), window.h.saturating_sub(top + 8));
+        if w < 388 || h < 318 {
+            return None;
+        }
+        let layout = AppearanceLayout::new(window.x + 8, window.y + top, w, h);
+        Some((layout.content(), layout.rail != 0))
+    }
+
     pub(super) fn draw_personalize_content(&mut self, x: usize, y: usize, w: usize, h: usize) {
         if w < 388 || h < 318 {
             self.draw_text_aa(
@@ -291,13 +306,45 @@ impl Desktop {
             );
             return;
         }
-        self.draw_vista_command_bar(x, y, w, "Personalizar • Papéis de parede e vidro Aero");
-        let p = Panel::new(x, y, w, h);
-        let vista = self.wallpaper_collection.vista;
-        for (i, label) in ["Vista Clássico", "Vista Beta (7)", "Temas e opções"].iter().enumerate() {
-            self.gallery_button(p.tab(i),label,if i==2{self.visual.themes_open}else{!self.visual.themes_open && vista==(i==1)});
+        self.fill_vgrad(x, y, w, 28, (110, 68, 162), (47, 28, 78));
+        self.fill_rect_alpha(x, y, w, 1, (233, 204, 255), 185);
+        self.draw_text_shadow_bold(x + 16, y + 6, "Personalizar o Yasmin OS", 13, (252, 246, 255), w - 32);
+        let layout = AppearanceLayout::new(x, y, w, h);
+        if layout.rail != 0 {
+            let (top, bottom, edge, ink) = if self.dark_theme {
+                ((49, 37, 73), (30, 25, 47), (91, 66, 128), (235, 214, 255))
+            } else {
+                ((241, 231, 252), (224, 211, 242), (186, 164, 214), (79, 44, 131))
+            };
+            self.fill_vgrad(x, y + 28, layout.rail, h - 28, top, bottom);
+            self.fill_rect(x + layout.rail - 1, y + 28, 1, h - 28, edge);
+            self.draw_text_bold(x + 12, y + 36, "Aparência", 12, ink, layout.rail - 24);
         }
-        if self.visual.themes_open { self.draw_visual_settings(x,y,w);return; }
+        for (i, &(page, label)) in TABS.iter().enumerate() {
+            self.gallery_button(layout.link(i), label, self.visual.page == page);
+        }
+        let bounds = layout.content();
+        let WindowRect { x, y, w, h } = bounds;
+        let mut p = Panel::new(x, y, w, h);
+        match self.visual.page {
+            AppearancePage::Themes => {
+                self.draw_theme_gallery(bounds, layout.rail != 0);
+                return;
+            }
+            AppearancePage::Options => {
+                self.draw_visual_settings(x, y, w);
+                return;
+            }
+            AppearancePage::Glass => {
+                let ink = if self.dark_theme { (230, 212, 255) } else { (83, 42, 150) };
+                self.draw_text_bold(x + 16, y + 81, "Cor e transparência do vidro Aero", 14, ink, w - 32);
+                p.footer = y + 114;
+                self.draw_personalize_glass(&p);
+                return;
+            }
+            _ => {}
+        }
+        let vista = self.visual.page == AppearancePage::Photos;
         let selected = self
             .wallpaper_collection
             .selected
@@ -311,9 +358,9 @@ impl Desktop {
             let is_active = self.active_wallpaper == id;
             let is_sel = selected == id;
             let (border, bg) = if is_sel {
-                ((36, 134, 206), (218, 239, 254))
+                ((131, 71, 217), (231, 214, 255))
             } else if is_active {
-                ((74, 152, 204), (234, 245, 253))
+                ((151, 111, 213), (242, 233, 255))
             } else {
                 ((186, 206, 222), (249, 252, 255))
             };
@@ -340,7 +387,8 @@ impl Desktop {
             .map(|p| p.title)
             .or_else(|| BUILTIN.get(selected).map(|p| p.0))
             .unwrap_or("Imagem personalizada");
-        self.draw_text_bold(r.x, r.y, title, 14, TITLE, r.w);
+        let preview_ink = if self.dark_theme { (235, 220, 255) } else { TITLE };
+        self.draw_text_bold(r.x, r.y, title, 14, preview_ink, r.w);
         self.fill_rect(r.x, r.y + 23, r.w, r.h - 77, (44, 118, 174));
         self.wallpaper_swatch(
             selected,
@@ -363,6 +411,11 @@ impl Desktop {
             if changed { "Aplicar" } else { "Em uso" },
             changed,
         );
+        self.draw_personalize_glass(&p);
+    }
+
+    fn draw_personalize_glass(&mut self, p: &Panel) {
+        let WindowRect { x, w, .. } = p.body;
         self.fill_rect(x + 16, p.footer - 6, w - 32, 1, (186, 206, 222));
         self.gallery_button(p.auto(), "Cor Aero automática", self.auto_glass);
         for (i, (_, color, _)) in GLASS_PALETTES.iter().enumerate() {
@@ -405,17 +458,37 @@ impl Desktop {
         if w < 388 || h < 318 {
             return;
         }
-        let p = Panel::new(x, y, w, h);
-        for i in 0..3 {
-            if p.tab(i).contains(mx, my) {
-                self.visual.themes_open=i==2;
-                if i<2{self.wallpaper_collection.vista = i == 1;}
+        let layout = AppearanceLayout::new(x, y, w, h);
+        for (i, &(page, _)) in TABS.iter().enumerate() {
+            if layout.link(i).contains(mx, my) {
+                self.visual.page = page;
                 self.redraw_all(sh);
                 return;
             }
         }
-        if self.visual.themes_open {self.click_visual_settings(x,y,w,mx,my,sh);return;}
-        let vista = self.wallpaper_collection.vista;
+        if mx < x + layout.rail {
+            return;
+        }
+        let bounds = layout.content();
+        let WindowRect { x, y, w, h } = bounds;
+        let mut p = Panel::new(x, y, w, h);
+        match self.visual.page {
+            AppearancePage::Themes => {
+                self.click_theme_gallery(bounds, layout.rail != 0, mx, my, sh);
+                return;
+            }
+            AppearancePage::Options => {
+                self.click_visual_settings(x, y, w, mx, my, sh);
+                return;
+            }
+            AppearancePage::Glass => {
+                p.footer = y + 114;
+                self.click_personalize_glass(&p, mx, my, sh);
+                return;
+            }
+            _ => {}
+        }
+        let vista = self.visual.page == AppearancePage::Photos;
         for i in 0..if vista { PHOTOS.len() } else { BUILTIN.len() } {
             if p.card(i).contains(mx, my) {
                 self.wallpaper_collection.selected = Some(i + if vista { FIRST_VISTA } else { 0 });
@@ -444,6 +517,11 @@ impl Desktop {
             }
             return;
         }
+        self.click_personalize_glass(&p, mx, my, sh);
+    }
+
+    fn click_personalize_glass(&mut self, p: &Panel, mx: usize, my: usize, sh: &Shell) {
+        let WindowRect { x, w, .. } = p.body;
         if self.glass_click(mx, my, x, p.footer + 36, w, sh) {
             return;
         }
