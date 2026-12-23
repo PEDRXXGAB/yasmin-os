@@ -5,16 +5,17 @@ use crate::drivers::mouse::MouseSnapshot;
 use crate::shell::Shell;
 use alloc::{format, string::String, vec::Vec};
 
-pub(super) const DEFAULT_ICONS: [(usize, usize); super::DESKTOP_ICONS.len()] = [
-    (10, 12),
-    (10, 96),
-    (10, 180),
-    (10, 264),
-    (10, 348),
-    (10, 432),
-    (108, 12),
-    (108, 96),
-];
+pub(super) const DEFAULT_ICONS: [(usize, usize); super::DESKTOP_ICONS.len()] = {
+    let mut out = [(10usize, 12usize); super::DESKTOP_ICONS.len()];
+    let mut i = 0;
+    while i < super::DESKTOP_ICONS.len() {
+        let col = i / 6;
+        let row = i % 6;
+        out[i] = (10 + col * 98, 12 + row * 84);
+        i += 1;
+    }
+    out
+};
 
 #[derive(Default)]
 struct Preview {
@@ -47,6 +48,7 @@ pub(super) struct Aero {
     pub(super) marquee: Option<(usize, usize, usize, usize)>,
     pub(super) selected_icons: u32,
     pub(super) icon_hidden: u32,
+    pub(super) icon_count_match: bool,
     pub(super) custom_icons: Vec<(String, String, usize, usize)>,
 }
 
@@ -62,6 +64,7 @@ impl Default for Aero {
             marquee: None,
             selected_icons: 0,
             icon_hidden: 0,
+            icon_count_match: false,
             custom_icons: Vec::new(),
         }
     }
@@ -97,7 +100,13 @@ impl Desktop {
         match key {
             "TRANSPARENCY" => self.aero.transparency = value.parse::<u32>().unwrap_or(100).min(100),
             "BLUR" => self.aero.blur = value.parse::<usize>().unwrap_or(5).min(10),
+            "ICON_COUNT" => {
+                self.aero.icon_count_match = value.parse::<usize>().ok() == Some(self.icon_positions.len());
+            }
             _ => {
+                if !self.aero.icon_count_match {
+                    return;
+                }
                 let Some(i) = key
                     .strip_prefix("ICON")
                     .and_then(|v| v.parse::<usize>().ok())

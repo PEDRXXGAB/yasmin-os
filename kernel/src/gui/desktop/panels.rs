@@ -452,7 +452,9 @@ impl Desktop {
             ("Protetor de Tela (Bolhas)", "@SCREENSAVER"),
             ("Mozilla Firefox ESR", "@FIREFOX"),
             ("NetSurf Web Browser (Rapido)", "@NETSURF"),
+            ("GIMP 3 (Editor de Imagem)", "@GIMP"),
             ("LibreOffice Writer", "@LIBREOFFICE"),
+            ("Ollama IA (LLM Local)", "@OLLAMA"),
             ("Yasmin Explorer (Navegador)", "BROWSER.ELF"),
             ("Emulador CHIP-8 (Jogos)", "CHIP8.ELF"),
             ("Pong Windows (Win32 .EXE)", "PONGWIN.EXE"),
@@ -651,6 +653,40 @@ impl Desktop {
                 match crate::subsystems::linux::spawn_libreoffice(false) {
                     Ok(_) => self.show_toast("LibreOffice", "Writer iniciado via Wayland."),
                     Err(e) => self.show_toast("LibreOffice", e),
+                }
+                self.redraw_all(sh);
+                ClickAction::None
+            }
+            "@GIMP" => {
+                if self.focus_running_app(&["gimp"], sh) {
+                    return ClickAction::None;
+                }
+                if !crate::subsystems::linux::is_gimp_available() {
+                    self.show_toast("GIMP", "GIMP ausente no RootFS EXT2 da ISO.");
+                    self.redraw_all(sh);
+                    return ClickAction::None;
+                }
+                self.show_toast("GIMP", "Carregando GIMP via Wayland…");
+                self.redraw_all(sh);
+                match crate::subsystems::linux::spawn_gimp(false) {
+                    Ok(_) => self.show_toast("GIMP", "GIMP iniciado via Wayland."),
+                    Err(e) => self.show_toast("GIMP", e),
+                }
+                self.redraw_all(sh);
+                ClickAction::None
+            }
+            "@OLLAMA" => {
+                if !crate::subsystems::linux::is_ollama_available() {
+                    self.show_toast("Ollama", "Ollama ausente no RootFS EXT2 da ISO.");
+                    self.redraw_all(sh);
+                    return ClickAction::None;
+                }
+                match crate::subsystems::linux::spawn_ollama(&["--version"], true) {
+                    Ok(_) => {
+                        self.open_or_focus(WindowId::Console, sh);
+                        self.show_toast("Ollama", "Ollama iniciado (use 'ollama serve' ou 'ollama --version' no terminal).");
+                    }
+                    Err(e) => self.show_toast("Ollama", e),
                 }
                 self.redraw_all(sh);
                 ClickAction::None

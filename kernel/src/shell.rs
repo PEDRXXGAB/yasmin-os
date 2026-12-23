@@ -1036,6 +1036,21 @@ impl Shell {
                 Ok(pid)=>self.push_line(&format!("[LibreOffice] Iniciando PID {} via Wayland",pid)),
                 Err(e)=>self.push_line(&format!("[LibreOffice] {}",e)),
             },
+            "GIMP" => match crate::subsystems::linux::spawn_gimp(true) {
+                Ok(pid)=>self.push_line(&format!("[GIMP] Iniciando PID {} via Wayland",pid)),
+                Err(e)=>self.push_line(&format!("[GIMP] {}",e)),
+            },
+            "OLLAMA" => {
+                let mut oargs: Vec<&str> = Vec::new();
+                if !arg.is_empty() {
+                    oargs.push(arg);
+                    oargs.extend(parts);
+                }
+                match crate::subsystems::linux::spawn_ollama(&oargs, true) {
+                    Ok(pid)=>self.push_line(&format!("[Ollama] Iniciando PID {} (args={:?})", pid, oargs)),
+                    Err(e)=>self.push_line(&format!("[Ollama] {}", e)),
+                }
+            }
             "RUN" | "START" => {
                 if arg.is_empty() {
                     self.push_line("Uso: run <app> [args...]");

@@ -66,15 +66,15 @@ struct DemandExt2Map {
     file_bytes: usize,
 }
 static DEMAND_EXT2_MAPS: Mutex<Vec<DemandExt2Map>> = Mutex::new(Vec::new());
-// (cr3, [(sa_handler, sa_flags, sa_restorer); 32])
-static SIG_HANDLERS: Mutex<Vec<(u64, [(u64, u64, u64); 32])>> = Mutex::new(Vec::new());
+// (cr3, [(sa_handler, sa_flags, sa_restorer, sa_mask); 65]) — suporta sinais 1..=64 (incluindo SIGRTMIN..SIGRTMAX usados pelo Go/Ollama!)
+static SIG_HANDLERS: Mutex<Vec<(u64, [(u64, u64, u64, u64); 65])>> = Mutex::new(Vec::new());
 
 /// Monta um frame minimalista `ucontext_t` + `siginfo_t` em Ring 3 para entrega de `SIGSEGV`/`SIGFPE` (base HotSpot JVM).
 #[allow(dead_code)]
 pub fn build_sig_ucontext_frame(sig: usize, fault_addr: u64, rip: u64, rsp: u64) -> Option<(u64, u64)> {
-    if sig == 0 || sig >= 32 { return None; }
+    if sig == 0 || sig >= 65 { return None; }
     let cr3 = vmm::current_cr3();
-    let (handler, _flags, restorer) = SIG_HANDLERS
+    let (handler, _flags, restorer, _mask) = SIG_HANDLERS
         .lock()
         .iter()
         .find(|(c, _)| *c == cr3)
@@ -83,7 +83,9 @@ pub fn build_sig_ucontext_frame(sig: usize, fault_addr: u64, rip: u64, rsp: u64)
         return None;
     }
     let frame_size = 512u64;
-    let new_rsp = (rsp.saturating_sub(frame_size)) & !0xF;
+    // System V AMD64 ABI: ao entrar em sa_handler com o endereco de retorno em [RSP],
+    // RSP precisa ser 16n + 8 (equivalente a apos uma instrucao `call`), para que `push rbp` alinhe RBP em 16 bytes!
+    let new_rsp = ((rsp.saturating_sub(frame_size + 128)) & !0xF).saturating_sub(8);
     if new_rsp < 0x1000 || !vmm::user_range_ok(new_rsp, frame_size as usize, true) {
         return None;
     }
@@ -283,6 +285,84 @@ pub fn spawn_netsurf(from_shell: bool) -> Result<u64, &'static str> {
         }
     }
     Err("NetSurf ausente (instale com YASMIN_NETSURF=1 ou ypkg deb)")
+}
+
+const OLLAMA_BINS: [&str; 3] = [
+    "/usr/local/bin/ollama",
+    "/usr/bin/ollama",
+    "/opt/ollama/ollama",
+];
+
+pub fn is_ollama_available() -> bool {
+    OLLAMA_BINS.iter().any(|exe| {
+        vfs::ramfs_exists(exe)
+            || (crate::fs::ext2::is_mounted() && crate::fs::ext2::stat_path(exe).is_some())
+    })
+}
+
+pub fn spawn_ollama(user_args: &[&str], from_shell: bool) -> Result<u64, &'static str> {
+    for exe in OLLAMA_BINS {
+        if let Some(elf) = vfs::ramfs_read_file(exe)
+            .or_else(|| crate::fs::ext2::read_file(exe, 96 * 1024 * 1024))
+        {
+            for dir in ["/home/yasmin/.ollama/models", "/tmp", "/dev/shm"] {
+                vfs::ramfs_mkdir_p(dir);
+            }
+            let mut argv: Vec<&str> = Vec::with_capacity(user_args.len() + 2);
+            argv.push(exe);
+            if user_args.is_empty() {
+                argv.push("--version");
+            } else {
+                argv.extend_from_slice(user_args);
+            }
+            return spawn_elf_with_env("ollama", &elf, &argv, "/home/yasmin", None, from_shell);
+        }
+    }
+    Err("Ollama ausente no RootFS EXT2 (monte a ISO Batch 1 com /boot/rootfs.ext2)")
+}
+
+const GIMP_BINS: [&str; 4] = [
+    "/usr/bin/gimp-3.2",
+    "/usr/bin/gimp-3.0",
+    "/usr/bin/gimp",
+    "/opt/gimp/bin/gimp",
+];
+
+pub fn is_gimp_available() -> bool {
+    GIMP_BINS.iter().any(|exe| {
+        vfs::ramfs_exists(exe)
+            || (crate::fs::ext2::is_mounted() && crate::fs::ext2::stat_path(exe).is_some())
+    })
+}
+
+pub fn spawn_gimp(from_shell: bool) -> Result<u64, &'static str> {
+    if sched::has_running_name("gimp") {
+        return Err("GIMP ja esta em execucao!");
+    }
+    for exe in GIMP_BINS {
+        if let Some(elf) = vfs::ramfs_read_file(exe)
+            .or_else(|| crate::fs::ext2::read_file(exe, 32 * 1024 * 1024))
+        {
+            for dir in [
+                "/home/yasmin/.config/GIMP/3.0",
+                "/home/yasmin/.cache/gimp",
+                "/tmp/gegl",
+                "/dev/shm",
+                "/run/user/0",
+            ] {
+                vfs::ramfs_mkdir_p(dir);
+            }
+            return spawn_elf_with_env(
+                "gimp",
+                &elf,
+                &[exe, "--no-splash", "--new-instance"],
+                "/home/yasmin",
+                None,
+                from_shell,
+            );
+        }
+    }
+    Err("GIMP ausente no RootFS EXT2 (monte a ISO Batch 1 com /boot/rootfs.ext2)")
 }
 
 const LIBREOFFICE_BINS: [&str; 2] = [
@@ -588,7 +668,26 @@ fn load_elf_image(name: &str, elf: &[u8], args: &[&str], env: Option<&[&str]>) -
             "NO_AT_BRIDGE=1", "DBUS_SESSION_BUS_ADDRESS=unix:path=/nonexistent",
             "LD_LIBRARY_PATH=/usr/lib/libreoffice/program:/lib/x86_64-linux-gnu:/usr/lib/x86_64-linux-gnu:/usr/lib",
         ];
-        let defaults: &[&str] = if name == "soffice.bin" { &office_env } else { &default_env };
+        let gimp_env = [
+            "LANG=pt_BR.UTF-8", "LANGUAGE=pt_BR:pt", "HOME=/home/yasmin", "USER=yasmin", "TMPDIR=/tmp",
+            "GDK_BACKEND=wayland", "WAYLAND_DISPLAY=wayland-0", "XDG_RUNTIME_DIR=/run/user/0",
+            "XDG_SESSION_TYPE=wayland", "XDG_CONFIG_HOME=/home/yasmin/.config", "XDG_CACHE_HOME=/home/yasmin/.cache",
+            "GEGL_SWAP=RAM", "GEGL_THREADS=2", "GSETTINGS_BACKEND=memory",
+            "NO_AT_BRIDGE=1", "DBUS_SESSION_BUS_ADDRESS=unix:path=/nonexistent",
+            "LD_LIBRARY_PATH=/usr/lib/x86_64-linux-gnu/gimp/3.0:/usr/lib/x86_64-linux-gnu:/lib/x86_64-linux-gnu:/usr/lib",
+        ];
+        let ollama_env = [
+            "LANG=pt_BR.UTF-8", "HOME=/home/yasmin", "USER=yasmin", "TMPDIR=/tmp",
+            "OLLAMA_MODELS=/home/yasmin/.ollama/models", "OLLAMA_HOST=127.0.0.1:11434",
+            "OLLAMA_NOPRUNE=1", "GOMAXPROCS=2", "GOGC=50",
+            "LD_LIBRARY_PATH=/lib/x86_64-linux-gnu:/usr/lib/x86_64-linux-gnu:/usr/lib:/usr/local/lib",
+        ];
+        let defaults: &[&str] = match name {
+            "soffice.bin" => &office_env,
+            "gimp" => &gimp_env,
+            "ollama" => &ollama_env,
+            _ => &default_env,
+        };
         for &env_s in env.unwrap_or(defaults) {
             let b = env_s.as_bytes();
             str_cursor -= (b.len() as u64) + 1;
@@ -760,13 +859,7 @@ pub fn handle_syscall(regs: &mut SyscallRegs) -> i64 {
             while written < slice_vec.len() {
                 match vfs::poll_write(&handle, &slice_vec[written..]) {
                     WritePoll::ConsoleOut => {
-                        let pid = sched::with_current_mut(|proc| {
-                            if proc.stdout.len() + slice_vec.len() <= 32768 {
-                                proc.stdout.extend_from_slice(&slice_vec);
-                            }
-                            proc.pid
-                        })
-                        .unwrap_or(0);
+                        let pid = sched::append_group_stdout(&slice_vec);
                         if let Ok(s) = core::str::from_utf8(&slice_vec) {
                             serial_println!("[PID {} stdout] {}", pid, s.trim_end());
                         }
@@ -1325,8 +1418,8 @@ pub fn handle_syscall(regs: &mut SyscallRegs) -> i64 {
             0
         }
 
-        // glibc fork uses CLONE_CHILD_SETTID | CLONE_CHILD_CLEARTID | SIGCHLD.
-        56 | 57 if regs.rax == 57 || (regs.rsi == 0 && matches!(regs.rdi, 0x1200011 | 17)) => {
+        // glibc fork/vfork uses SYS_fork(57), SYS_vfork(58) or SYS_clone with CLONE_CHILD_SETTID | CLONE_CHILD_CLEARTID | SIGCHLD.
+        56 | 57 | 58 if matches!(regs.rax, 57 | 58) || (regs.rsi == 0 && matches!(regs.rdi, 0x1200011 | 17)) => {
             let ctid = if regs.rax == 56 && regs.rdi == 0x1200011 { regs.r10 } else { 0 };
             if ctid != 0 && !vmm::user_range_ok(ctid, 4, true) { return EFAULT; }
             let pid = NEXT_PID.fetch_add(1, Ordering::Relaxed) + 1;
@@ -1433,7 +1526,7 @@ pub fn handle_syscall(regs: &mut SyscallRegs) -> i64 {
         97 => {
             if regs.rsi != 0 {
                 let mut lim = [0u8; 16];
-                let val: u64 = 64 * 1024 * 1024;
+                let val: u64 = if regs.rdi == 7 { vfs::MAX_FDS as u64 } else { 64 * 1024 * 1024 };
                 lim[0..8].copy_from_slice(&val.to_le_bytes());
                 lim[8..16].copy_from_slice(&val.to_le_bytes());
                 let _ = uaccess::write_bytes(regs.rsi, &lim);
@@ -1483,11 +1576,12 @@ pub fn handle_syscall(regs: &mut SyscallRegs) -> i64 {
         // SYS_rt_sigaction(signum, act, oldact, sigsetsize)
         13 => {
             let sig = regs.rdi as usize;
-            if sig == 0 || sig >= 32 { return EINVAL; }
+            if sig == 0 || sig >= 65 { return EINVAL; }
+            if regs.rsi != 0 && (sig == 9 || sig == 19) { return EINVAL; }
             let cr3 = vmm::current_cr3();
             let mut table = SIG_HANDLERS.lock();
             if !table.iter().any(|(c, _)| *c == cr3) && table.len() < 64 {
-                table.push((cr3, [(0u64, 0u64, 0u64); 32]));
+                table.push((cr3, [(0u64, 0u64, 0u64, 0u64); 65]));
             }
             if let Some((_, arr)) = table.iter_mut().find(|(c, _)| *c == cr3) {
                 if regs.rdx != 0 {
@@ -1495,11 +1589,14 @@ pub fn handle_syscall(regs: &mut SyscallRegs) -> i64 {
                     old[0..8].copy_from_slice(&arr[sig].0.to_le_bytes());
                     old[8..16].copy_from_slice(&arr[sig].1.to_le_bytes());
                     old[16..24].copy_from_slice(&arr[sig].2.to_le_bytes());
+                    old[24..32].copy_from_slice(&arr[sig].3.to_le_bytes());
                     let _ = uaccess::write_bytes(regs.rdx, &old);
                 }
                 if regs.rsi != 0 {
-                    if let Some(ab) = uaccess::read_bytes(regs.rsi, 24) {
-                        arr[sig] = (rd_u64(&ab, 0), rd_u64(&ab, 8), rd_u64(&ab, 16));
+                    if let Some(ab) = uaccess::read_bytes(regs.rsi, 32) {
+                        arr[sig] = (rd_u64(&ab, 0), rd_u64(&ab, 8), rd_u64(&ab, 16), rd_u64(&ab, 24));
+                    } else if let Some(ab) = uaccess::read_bytes(regs.rsi, 24) {
+                        arr[sig] = (rd_u64(&ab, 0), rd_u64(&ab, 8), rd_u64(&ab, 16), 0);
                     }
                 }
             }
@@ -1755,7 +1852,7 @@ pub fn handle_syscall(regs: &mut SyscallRegs) -> i64 {
             if flags & 0x30 == 0x20 && regs.rdx == 0 && len >= 64 * 1024 * 1024 {
                 return vmm::reserve_high(req_addr, len as u64).map_or(-12, |addr| addr as i64);
             }
-            if len > 256 * 1024 * 1024 {
+            if len > 512 * 1024 * 1024 {
                 return -12; // ENOMEM
             }
             let Some((cr3, cur_brk)) = sched::with_current_mut(|p| (p.cr3_phys, p.brk_or_heap)) else {
@@ -2180,10 +2277,7 @@ pub fn handle_syscall(regs: &mut SyscallRegs) -> i64 {
                 };
                 match vfs::poll_write(&handle, &kbuf) {
                     WritePoll::ConsoleOut => {
-                        let pid=sched::with_current_mut(|p| {
-                            if p.stdout.len()+kbuf.len()<=32768 {p.stdout.extend_from_slice(&kbuf);}
-                            p.pid
-                        }).unwrap_or(0);
+                        let pid = sched::append_group_stdout(&kbuf);
                         serial_println!("[PID {} stdout] {}",pid,String::from_utf8_lossy(&kbuf).trim_end());
                         total += kbuf.len();
                         if ilen < requested { break; }
@@ -2342,9 +2436,9 @@ pub fn handle_syscall(regs: &mut SyscallRegs) -> i64 {
         302 => {
             if regs.r10 != 0 {
                 let mut lim = [0u8; 16];
-                let eight_mb: u64 = 8 * 1024 * 1024;
-                lim[0..8].copy_from_slice(&eight_mb.to_le_bytes());
-                lim[8..16].copy_from_slice(&eight_mb.to_le_bytes());
+                let val: u64 = if regs.rsi == 7 { vfs::MAX_FDS as u64 } else { 8 * 1024 * 1024 };
+                lim[0..8].copy_from_slice(&val.to_le_bytes());
+                lim[8..16].copy_from_slice(&val.to_le_bytes());
                 let _ = uaccess::write_bytes(regs.r10, &lim);
             }
             0

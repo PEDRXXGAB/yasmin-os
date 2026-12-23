@@ -68,15 +68,18 @@ const CURSOR_SHAPE: [&[u8; CURSOR_W]; CURSOR_H] = [
 
 const SIN15: [i32; 16] = [0, 10, 21, 31, 41, 50, 59, 67, 74, 81, 87, 91, 95, 98, 99, 100];
 
-pub(super) const DESKTOP_ICONS: [&str; 8] = [
-    "Computador",
+// Icones da Area de Trabalho em ordem alfabetica (A-Z)
+pub(super) const DESKTOP_ICONS: [&str; 10] = [
     "Boas-Vindas",
-    "Yasmin Explorer",
     "Calc Windows",
+    "Computador",
     "Console",
+    "GIMP",
+    "LibreOffice",
     "Lixeira",
     "Mozilla Firefox",
-    "LibreOffice",
+    "Ollama",
+    "Yasmin Explorer",
 ];
 
 const NOTEPAD_TABS: [(&str, usize, usize); 5] = [
@@ -1821,6 +1824,7 @@ impl Desktop {
         let _=writeln!(cfg,"WELCOME={}", self.welcome.startup as u8);
         let _=writeln!(cfg,"TABLET={}", self.tablet_mode as u8);
         let _=writeln!(cfg,"TRANSPARENCY={}\nBLUR={}",self.aero.transparency,self.aero.blur);
+        let _=writeln!(cfg,"ICON_COUNT={}",self.icon_positions.len());
         for (i,(x,y)) in self.icon_positions.iter().enumerate(){let _=writeln!(cfg,"ICON{}={},{}",i,x,y);}
         let _ = fat32::save_file_exact(dir, "CONFIG.INI", cfg.as_bytes());
     }
@@ -2961,30 +2965,32 @@ impl Desktop {
             return ClickAction::None;
         }
 
-        // 5. Icones da Area de Trabalho
+        // 5. Icones da Area de Trabalho (ordem alfabetica A-Z)
         if self.visual.hide_icons { return ClickAction::None; }
         for i in 0..DESKTOP_ICONS.len() {
             if self.icon_rect(i).contains(mx, my) {
                 match i {
-                    0 => { self.explorer.refresh(); self.open_or_focus(WindowId::Explorer, sh); }
-                    1 => self.open_or_focus(WindowId::SysMonitor, sh),
-                    2 => {
-                        if let Some(act) = self.try_launch_system_app("BROWSER.ELF") {
-                            return act;
-                        }
-                    }
-                    3 => {
+                    0 => self.open_or_focus(WindowId::SysMonitor, sh),
+                    1 => {
                         if let Some(act) = self.try_launch_system_app("CALCWIN.EXE") {
                             return act;
                         }
                     }
-                    4 => self.open_or_focus(WindowId::Console, sh),
-                    5 => {
+                    2 => { self.explorer.refresh(); self.open_or_focus(WindowId::Explorer, sh); }
+                    3 => self.open_or_focus(WindowId::Console, sh),
+                    4 => return self.launch_search_target("@GIMP", sh),
+                    5 => return self.launch_search_target("@LIBREOFFICE", sh),
+                    6 => {
                         self.explorer.open_recycle_bin();
                         self.open_or_focus(WindowId::Explorer, sh);
                     }
-                    6 => return self.launch_internet(sh),
-                    7 => return self.launch_search_target("@LIBREOFFICE", sh),
+                    7 => return self.launch_internet(sh),
+                    8 => return self.launch_search_target("@OLLAMA", sh),
+                    9 => {
+                        if let Some(act) = self.try_launch_system_app("BROWSER.ELF") {
+                            return act;
+                        }
+                    }
                     _ => {}
                 }
                 return ClickAction::None;

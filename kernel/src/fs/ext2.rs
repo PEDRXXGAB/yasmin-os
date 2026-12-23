@@ -13,8 +13,13 @@ use crate::serial_println;
 const EXT2_SUPER_MAGIC: u16 = 0xEF53;
 const EXT2_ROOT_INO: u32 = 2;
 
+enum Ext2Backend {
+    Disk { part_lba: u64 },
+    Memory(&'static [u8]),
+}
+
 struct Ext2Fs {
-    part_lba: u64,
+    backend: Ext2Backend,
     block_size: usize,
     inodes_per_group: u32,
     inode_size: usize,
@@ -41,30 +46,44 @@ impl Ext2Fs {
         if block_num == 0 || out.len() < self.block_size {
             return false;
         }
-        {
-            let cache = EXT2_BLOCK_CACHE.lock();
-            if let Some((_, data)) = cache.iter().find(|(b, _)| *b == block_num) {
-                if data.len() == self.block_size {
-                    out[..self.block_size].copy_from_slice(data);
-                    return true;
+        match self.backend {
+            Ext2Backend::Memory(img) => {
+                let off = (block_num as usize).checked_mul(self.block_size);
+                let Some(start) = off else { return false; };
+                let Some(end) = start.checked_add(self.block_size) else { return false; };
+                if end > img.len() {
+                    return false;
                 }
+                out[..self.block_size].copy_from_slice(&img[start..end]);
+                true
+            }
+            Ext2Backend::Disk { part_lba } => {
+                {
+                    let cache = EXT2_BLOCK_CACHE.lock();
+                    if let Some((_, data)) = cache.iter().find(|(b, _)| *b == block_num) {
+                        if data.len() == self.block_size {
+                            out[..self.block_size].copy_from_slice(data);
+                            return true;
+                        }
+                    }
+                }
+                let sectors_per_block = (self.block_size / 512) as u64;
+                let lba = part_lba + (block_num as u64) * sectors_per_block;
+                if drivers::read_sectors(lba, sectors_per_block as u16, &mut out[..self.block_size]).is_err() {
+                    return false;
+                }
+                let mut cache = EXT2_BLOCK_CACHE.lock();
+                if cache.len() < MAX_CACHED_BLOCKS {
+                    cache.push((block_num, out[..self.block_size].to_vec()));
+                } else {
+                    let mut cur = EXT2_BLOCK_CURSOR.lock();
+                    let slot = *cur % MAX_CACHED_BLOCKS;
+                    *cur = slot + 1;
+                    cache[slot] = (block_num, out[..self.block_size].to_vec());
+                }
+                true
             }
         }
-        let sectors_per_block = (self.block_size / 512) as u64;
-        let lba = self.part_lba + (block_num as u64) * sectors_per_block;
-        if drivers::read_sectors(lba, sectors_per_block as u16, &mut out[..self.block_size]).is_err() {
-            return false;
-        }
-        let mut cache = EXT2_BLOCK_CACHE.lock();
-        if cache.len() < MAX_CACHED_BLOCKS {
-            cache.push((block_num, out[..self.block_size].to_vec()));
-        } else {
-            let mut cur = EXT2_BLOCK_CURSOR.lock();
-            let slot = *cur % MAX_CACHED_BLOCKS;
-            *cur = slot + 1;
-            cache[slot] = (block_num, out[..self.block_size].to_vec());
-        }
-        true
     }
 
     fn read_inode(&self, ino: u32) -> Option<Ext2Inode> {
@@ -166,10 +185,25 @@ impl Ext2Fs {
                 }
                 if run >= 2 {
                     let bytes = run * self.block_size;
-                    let lba = self.part_lba + (bnum as u64) * sectors_per_block;
-                    if drivers::read_sectors(lba, (run as u64 * sectors_per_block) as u16, &mut dst[done..done + bytes]).is_ok() {
-                        done += bytes;
-                        continue;
+                    match self.backend {
+                        Ext2Backend::Disk { part_lba } => {
+                            let lba = part_lba + (bnum as u64) * sectors_per_block;
+                            if drivers::read_sectors(lba, (run as u64 * sectors_per_block) as u16, &mut dst[done..done + bytes]).is_ok() {
+                                done += bytes;
+                                continue;
+                            }
+                        }
+                        Ext2Backend::Memory(img) => {
+                            if let Some(start) = (bnum as usize).checked_mul(self.block_size) {
+                                if let Some(end) = start.checked_add(bytes) {
+                                    if end <= img.len() {
+                                        dst[done..done + bytes].copy_from_slice(&img[start..end]);
+                                        done += bytes;
+                                        continue;
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -262,11 +296,18 @@ impl Ext2Fs {
     }
 
     fn resolve_path(&self, raw_path: &str, depth: usize) -> Option<Ext2Inode> {
-        if depth > 8 { return None; }
+        if depth > 12 { return None; }
         let p = raw_path.strip_prefix("/rootfs").unwrap_or(raw_path);
-        let mut cur = self.read_inode(EXT2_ROOT_INO)?;
+        let mut stack: Vec<&str> = Vec::new();
         for seg in p.split('/') {
-            if seg.is_empty() || seg == "." { continue; }
+            match seg {
+                "" | "." => {}
+                ".." => { stack.pop(); }
+                s => stack.push(s),
+            }
+        }
+        let mut cur = self.read_inode(EXT2_ROOT_INO)?;
+        for (idx, &seg) in stack.iter().enumerate() {
             if !cur.is_dir() { return None; }
             let entries = self.read_dir_entries(&cur);
             let (_, next_ino, _) = entries.into_iter().find(|(n, _, _)| n == seg)?;
@@ -278,17 +319,22 @@ impl Ext2Fs {
                     let b = self.read_inode_data(&cur, 256);
                     String::from_utf8_lossy(&b).into_owned()
                 };
+                let mut combined = String::new();
                 if target.starts_with('/') {
-                    cur = self.resolve_path(&target, depth + 1)?;
+                    combined.push_str(&target);
                 } else {
-                    // Symlink relativo no mesmo diretorio
-                    let mut base = String::new();
-                    if let Some(pos) = p.rfind('/') {
-                        base.push_str(&p[..=pos]);
+                    for parent in &stack[..idx] {
+                        combined.push('/');
+                        combined.push_str(parent);
                     }
-                    base.push_str(&target);
-                    cur = self.resolve_path(&base, depth + 1)?;
+                    combined.push('/');
+                    combined.push_str(&target);
                 }
+                for rem in &stack[idx + 1..] {
+                    combined.push('/');
+                    combined.push_str(rem);
+                }
+                return self.resolve_path(&combined, depth + 1);
             }
         }
         Some(cur)
@@ -309,6 +355,37 @@ impl Ext2Inode {
     fn is_symlink(&self) -> bool { (self.mode & 0xF000) == 0xA000 }
 }
 
+pub fn mount_from_memory(img: &'static [u8]) -> bool {
+    if img.len() < 2048 {
+        return false;
+    }
+    let sb = &img[1024..2048];
+    if rd_u16(sb, 56) != EXT2_SUPER_MAGIC {
+        return false;
+    }
+    let log_bs = rd_u32(sb, 24);
+    let block_size = 1024usize << log_bs.min(4);
+    let inodes_per_group = rd_u32(sb, 40).max(1);
+    let first_data_block = rd_u32(sb, 20);
+    let rev_level = rd_u32(sb, 76);
+    let inode_size = if rev_level >= 1 { rd_u16(sb, 88).max(128) as usize } else { 128 };
+    EXT2_BLOCK_CACHE.lock().clear();
+    EXT2_INODE_CACHE.lock().clear();
+    *EXT2.lock() = Some(Ext2Fs {
+        backend: Ext2Backend::Memory(img),
+        block_size,
+        inodes_per_group,
+        inode_size,
+        first_data_block,
+    });
+    serial_println!(
+        "[EXT2] RootFS Linux montado direto da ISO em RAM ({} MB, block={}B)!",
+        img.len() / (1024 * 1024),
+        block_size
+    );
+    true
+}
+
 pub fn mount_from_partitions(parts: &[Partition]) -> bool {
     let mut sb = [0u8; 1024];
     for p in parts {
@@ -324,8 +401,10 @@ pub fn mount_from_partitions(parts: &[Partition]) -> bool {
         let first_data_block = rd_u32(&sb, 20);
         let rev_level = rd_u32(&sb, 76);
         let inode_size = if rev_level >= 1 { rd_u16(&sb, 88).max(128) as usize } else { 128 };
+        EXT2_BLOCK_CACHE.lock().clear();
+        EXT2_INODE_CACHE.lock().clear();
         *EXT2.lock() = Some(Ext2Fs {
-            part_lba: p.first_lba,
+            backend: Ext2Backend::Disk { part_lba: p.first_lba },
             block_size,
             inodes_per_group,
             inode_size,

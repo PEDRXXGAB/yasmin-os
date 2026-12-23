@@ -702,6 +702,35 @@ pub fn fault_exit_current(fault_name: &str, rip: u64, sig: i64) -> ! {
     exit_group(sig)
 }
 
+/// Anexa bytes ao buffer `stdout` do lider do grupo de threads (`tgid`) para exibir no Terminal
+/// mesmo quando uma thread trabalhadora (ex.: runtime Go do Ollama) escreve em `fd 1/2`.
+pub fn append_group_stdout(bytes: &[u8]) -> u64 {
+    interrupts::without_interrupts(|| {
+        let mut sched = SCHED.lock();
+        let cur = sched.current;
+        if cur == 0 || cur >= MAX_TASKS {
+            return 0;
+        }
+        let pid = sched.tasks[cur].pid;
+        let tgid = sched.tasks[cur].tgid;
+        let target = if tgid != 0 && tgid != pid {
+            (1..MAX_TASKS)
+                .find(|&i| {
+                    sched.tasks[i].pid == tgid
+                        && !matches!(sched.tasks[i].state, ProcState::Unused | ProcState::Zombie)
+                })
+                .unwrap_or(cur)
+        } else {
+            cur
+        };
+        let proc = &mut sched.tasks[target];
+        if proc.stdout.len() + bytes.len() <= 32768 {
+            proc.stdout.extend_from_slice(bytes);
+        }
+        pid
+    })
+}
+
 pub fn exit_group(code: i64) -> ! {
     interrupts::disable();
     let siblings = {
@@ -714,13 +743,17 @@ pub fn exit_group(code: i64) -> ! {
             .collect::<Vec<_>>()
     };
     for pid in siblings {
-        kill_pid(pid);
+        kill_pid_with_code(pid, code);
     }
     exit_current(code)
 }
 
 /// Mata um processo externo pelo PID (comando `kill <pid>` ou fechar janela travada).
 pub fn kill_pid(target_pid: u64) -> bool {
+    kill_pid_with_code(target_pid, -9)
+}
+
+fn kill_pid_with_code(target_pid: u64, exit_code: i64) -> bool {
     if target_pid == 0 {
         return false;
     }
@@ -733,7 +766,7 @@ pub fn kill_pid(target_pid: u64) -> bool {
                 && !matches!(sched.tasks[i].state, ProcState::Unused | ProcState::Zombie)
                 && i != sched.current
             {
-                sched.tasks[i].exit_code = -9;
+                sched.tasks[i].exit_code = exit_code;
                 sched.tasks[i].state = ProcState::Zombie;
                 ZOMBIE_COUNT.fetch_add(1, Ordering::Release);
                 dropped_fds = sched.tasks[i].fds.take();

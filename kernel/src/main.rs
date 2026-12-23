@@ -139,7 +139,8 @@ pub unsafe extern "C" fn kmain() -> ! {
     let acpi_info = arch::acpi::init(rsdp_addr, hhdm_offset);
     arch::smp::init(MP_REQUEST.response.load(core::sync::atomic::Ordering::Acquire));
 
-    // 2. Hardware PCI + SATA AHCI + FAT32 C:\ + Modulos de Boot UEFI (para Instalador)
+    // 2. Hardware PCI + SATA AHCI + FAT32 C:\ + Modulos de Boot UEFI (para Instalador + RootFS ISO)
+    let mut iso_rootfs_ext2: Option<&'static [u8]> = None;
     if let Some(mresp) = MODULE_REQUEST.response() {
         let mut boot_efi: Option<&'static [u8]> = None;
         let mut kern_bin: Option<&'static [u8]> = None;
@@ -158,9 +159,11 @@ pub unsafe extern "C" fn kmain() -> ! {
                 kern_bin = Some(slice);
             } else if path.ends_with("limine.conf") {
                 lim_cfg = Some(slice);
+            } else if path.ends_with("rootfs.ext2") {
+                iso_rootfs_ext2 = Some(slice);
             }
         }
-        fs::installer::register_boot_modules(boot_efi, kern_bin, lim_cfg);
+        fs::installer::register_boot_modules(boot_efi, kern_bin, lim_cfg, iso_rootfs_ext2);
     }
     let pci_count = drivers::pci::scan_all();
     serial_println!("[PCI] {} dispositivos encontrados.", pci_count);
@@ -170,7 +173,16 @@ pub unsafe extern "C" fn kmain() -> ! {
         let _ = fs::fat32::init_drive_c();
         // Sonda particoes secundarias ext2 / exFAT e monta RootFS Linux em /rootfs!
         let parts = fs::partition::scan_disk();
-        let _ = fs::ext2::mount_from_partitions(&parts);
+        // Em Live Boot pela ISO com rootfs.ext2 embutido, prioriza o RootFS da ISO;
+        // em boot instalado no disco (YASROOT.CFG presente), prioriza a particao EXT2 do disco!
+        let mounted_ext2 = if fs::installer::boot_target().is_none() {
+            iso_rootfs_ext2.is_some_and(fs::ext2::mount_from_memory)
+                || fs::ext2::mount_from_partitions(&parts)
+        } else {
+            fs::ext2::mount_from_partitions(&parts)
+                || iso_rootfs_ext2.is_some_and(fs::ext2::mount_from_memory)
+        };
+        let _ = mounted_ext2;
         for p in parts.iter().skip(2) {
             if let Some(vol) = fs::extra_fs::probe_exfat(p.first_lba) {
                 fs::extra_fs::register_drive_d(vol);
@@ -181,6 +193,8 @@ pub unsafe extern "C" fn kmain() -> ! {
                 break;
             }
         }
+    } else if let Some(img) = iso_rootfs_ext2 {
+        let _ = fs::ext2::mount_from_memory(img);
     }
     let _xhci_hids = drivers::xhci::init();
     let _ = drivers::audio::init();

@@ -26,6 +26,36 @@ impl Desktop {
         }
     }
 
+    pub(super) fn draw_linux_app_badge(
+        &mut self,
+        x: usize,
+        y: usize,
+        size: usize,
+        top: (u8, u8, u8),
+        bot: (u8, u8, u8),
+        monogram: &str,
+    ) {
+        let pad = (size / 10).max(2);
+        let bx = x + pad;
+        let by = y + pad;
+        let bs = size.saturating_sub(pad * 2).max(16);
+        self.fill_rect_alpha(bx + 2, by + 3, bs, bs, (4, 8, 16), 120);
+        for row in 0..bs {
+            let c = gfx::lerp_rgb(top, bot, (row * 255 / bs.max(1)) as u32);
+            self.fill_rect_alpha(bx, by + row, bs, 1, c, 245);
+        }
+        self.fill_rect_alpha(bx + 1, by + 1, bs.saturating_sub(2), bs / 2, (255, 255, 255), 54);
+        self.fill_rect_alpha(bx, by, bs, 1, (230, 240, 255), 210);
+        self.fill_rect_alpha(bx, by + bs - 1, bs, 1, (16, 24, 38), 200);
+        self.fill_rect_alpha(bx, by, 1, bs, (210, 226, 246), 180);
+        self.fill_rect_alpha(bx + bs - 1, by, 1, bs, (16, 24, 38), 180);
+        let fs: u16 = if bs >= 40 { 15 } else { 12 };
+        let tw = self.font.measure_width(monogram, fs);
+        let tx = bx + bs.saturating_sub(tw) / 2;
+        let ty = by + bs.saturating_sub((fs + 2) as usize) / 2;
+        self.draw_text_shadow(tx, ty, monogram, fs, (255, 255, 255), bs);
+    }
+
     pub(super) fn draw_desktop_icons(&mut self) {
         if self.visual.hide_icons{return;}
         let (w,h,size)=self.icon_metrics();
@@ -37,12 +67,20 @@ impl Desktop {
             if is_hov || is_sel {
                 gfx::draw_yasmin_pill(self.back_buf, self.width, self.height, r.x, r.y, r.w, r.h, is_sel, is_hov, self.dark_theme);
             }
-            let icon=match i {
-                0=>&self.theme.computer,1=>&self.theme.logo_orb,2=>&self.theme.browser,
-                3=>&self.theme.winapp,4=>&self.theme.console,5=>&self.theme.recycle,6=>&self.theme.firefox,
-                _=>&self.theme.writer,
-            };
-            qoi::blit_fit(self.back_buf,self.width,self.height,icon,r.x+(r.w-size)/2,r.y+4,size,size);
+            let ix = r.x + (r.w - size) / 2;
+            let iy = r.y + 4;
+            match i {
+                0 => qoi::blit_fit(self.back_buf, self.width, self.height, &self.theme.logo_orb, ix, iy, size, size),
+                1 => qoi::blit_fit(self.back_buf, self.width, self.height, &self.theme.winapp, ix, iy, size, size),
+                2 => qoi::blit_fit(self.back_buf, self.width, self.height, &self.theme.computer, ix, iy, size, size),
+                3 => qoi::blit_fit(self.back_buf, self.width, self.height, &self.theme.console, ix, iy, size, size),
+                4 => self.draw_linux_app_badge(ix, iy, size, (132, 68, 186), (74, 34, 118), "GP"),
+                5 => qoi::blit_fit(self.back_buf, self.width, self.height, &self.theme.writer, ix, iy, size, size),
+                6 => qoi::blit_fit(self.back_buf, self.width, self.height, &self.theme.recycle, ix, iy, size, size),
+                7 => qoi::blit_fit(self.back_buf, self.width, self.height, &self.theme.firefox, ix, iy, size, size),
+                8 => self.draw_linux_app_badge(ix, iy, size, (22, 142, 168), (12, 68, 92), "AI"),
+                _ => qoi::blit_fit(self.back_buf, self.width, self.height, &self.theme.browser, ix, iy, size, size),
+            }
             let tw = self.font.measure_width(label, 11);
             let tx = r.x + r.w.saturating_sub(tw) / 2;
             self.draw_text_alpha(tx + 1, r.y + size + 8, label, 11, (8, 16, 26), 140, r.w);

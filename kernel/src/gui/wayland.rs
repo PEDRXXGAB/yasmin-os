@@ -293,6 +293,17 @@ pub fn client_write(client_id: usize, data: &[u8], passed_fds: &mut VecDeque<Fil
                         }
                         (5, _) | (_, "wl_output") => {
                             cli.set_obj(new_id, WlObj::Output);
+                            // wl_output::geometry (opcode 0): x=0, y=0, 338x211mm (~96 DPI p/ 1280x800)
+                            let mut pg = Vec::new();
+                            WlClient::push_u32(&mut pg, 0);
+                            WlClient::push_u32(&mut pg, 0);
+                            WlClient::push_u32(&mut pg, 338);
+                            WlClient::push_u32(&mut pg, 211);
+                            WlClient::push_u32(&mut pg, 0); // subpixel unknown
+                            WlClient::push_str(&mut pg, "Yasmin");
+                            WlClient::push_str(&mut pg, "Aero Display");
+                            WlClient::push_u32(&mut pg, 0); // transform normal
+                            cli.push_event(new_id, 0, &pg);
                             // wl_output::mode (opcode 1): flags=3 (current|preferred), 1280x800 @ 60000mHz
                             let mut pm = Vec::new();
                             WlClient::push_u32(&mut pm, 3);
@@ -300,6 +311,10 @@ pub fn client_write(client_id: usize, data: &[u8], passed_fds: &mut VecDeque<Fil
                             WlClient::push_u32(&mut pm, 800);
                             WlClient::push_u32(&mut pm, 60000);
                             cli.push_event(new_id, 1, &pm);
+                            // wl_output::scale (opcode 3): factor=1
+                            let mut ps = Vec::new();
+                            WlClient::push_u32(&mut ps, 1);
+                            cli.push_event(new_id, 3, &ps);
                             cli.push_event(new_id, 2, &[]); // wl_output::done
                         }
                         (6, _) | (_, "wl_data_device_manager") => {

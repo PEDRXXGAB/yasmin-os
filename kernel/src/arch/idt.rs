@@ -114,14 +114,25 @@ extern "x86-interrupt" fn breakpoint_handler(stack_frame: InterruptStackFrame) {
 fn handle_exception(name: &str, stack_frame: &InterruptStackFrame, code: u64, sig: i64) {
     let from_user = (stack_frame.code_segment.0 & 3) == 3;
     let rip = stack_frame.instruction_pointer.as_u64();
-    serial_println!(
-        "[IDT] {} (ring={}) | codigo={:#x} | RIP={:#x}",
-        name, if from_user { 3 } else { 0 }, code, rip
-    );
+    let rsp = stack_frame.stack_pointer.as_u64();
     if from_user {
+        let mut insn = [0u8; 16];
+        let mut n = 0usize;
+        if let Some(bytes) = crate::memory::uaccess::read_bytes(rip, 16) {
+            n = bytes.len().min(16);
+            insn[..n].copy_from_slice(&bytes[..n]);
+        }
+        serial_println!(
+            "[IDT] {} (ring=3) | codigo={:#x} | RIP={:#x} | RSP={:#x} | bytes={:02x?}",
+            name, code, rip, rsp, &insn[..n]
+        );
         // Isolamento real de falhas: encerra APENAS o processo Ring 3 infrator!
         crate::sched::fault_exit_current(name, rip, sig);
     }
+    serial_println!(
+        "[IDT] {} (ring=0) | codigo={:#x} | RIP={:#x} | RSP={:#x}",
+        name, code, rip, rsp
+    );
     x86_64::instructions::interrupts::disable();
     loop { x86_64::instructions::hlt(); }
 }
@@ -169,6 +180,10 @@ extern "x86-interrupt" fn page_fault_handler(mut sf: InterruptStackFrame, error_
     if from_user {
         let rsp = sf.stack_pointer.as_u64();
         if let Some((handler, new_rsp)) = crate::subsystems::linux::build_sig_ucontext_frame(11, fault_addr, rip, rsp) {
+            serial_println!(
+                "[IDT] #PF->SIGSEGV (ring=3) | CR2={:#x} | RIP={:#x} | err={:?} -> handler={:#x}",
+                fault_addr, rip, error_code, handler
+            );
             unsafe {
                 sf.as_mut().update(|frame| {
                     frame.instruction_pointer = x86_64::VirtAddr::new(handler);

@@ -15,28 +15,33 @@ struct BootModules {
     bootx64_efi: Option<&'static [u8]>,
     kernel_elf: Option<&'static [u8]>,
     limine_conf: Option<&'static [u8]>,
+    rootfs_ext2: Option<&'static [u8]>,
 }
 
 static BOOT_MODS: Mutex<BootModules> = Mutex::new(BootModules {
     bootx64_efi: None,
     kernel_elf: None,
     limine_conf: None,
+    rootfs_ext2: None,
 });
 
 pub fn register_boot_modules(
     bootx64_efi: Option<&'static [u8]>,
     kernel_elf: Option<&'static [u8]>,
     limine_conf: Option<&'static [u8]>,
+    rootfs_ext2: Option<&'static [u8]>,
 ) {
     let mut g = BOOT_MODS.lock();
     g.bootx64_efi = bootx64_efi;
     g.kernel_elf = kernel_elf;
     g.limine_conf = limine_conf;
+    g.rootfs_ext2 = rootfs_ext2;
     serial_println!(
-        "[BOOT MODS] BOOTX64.EFI={} B | yasmin-kernel={} B | limine.conf={} B",
+        "[BOOT MODS] BOOTX64.EFI={} B | yasmin-kernel={} B | limine.conf={} B | rootfs.ext2={} B",
         bootx64_efi.map_or(0, |b| b.len()),
         kernel_elf.map_or(0, |b| b.len()),
         limine_conf.map_or(0, |b| b.len()),
+        rootfs_ext2.map_or(0, |b| b.len()),
     );
 }
 
@@ -72,9 +77,9 @@ pub fn install_selected(system_lba: u64, efi_lba: u64, user: &str, config: &[u8]
     }
     let system_vol = fat32::mount_partition(system).ok_or("Volume do sistema inválido.")?;
     let efi_vol = fat32::mount_partition(efi).ok_or("Volume EFI inválido.")?;
-    let (boot, kernel) = {
+    let (boot, kernel, rootfs_ext2) = {
         let mods = BOOT_MODS.lock();
-        (mods.bootx64_efi, mods.kernel_elf)
+        (mods.bootx64_efi, mods.kernel_elf, mods.rootfs_ext2)
     };
     let (Some(boot), Some(kernel)) = (boot, kernel)
         else { return Err("A imagem de inicialização não inclui os arquivos UEFI."); };
@@ -115,6 +120,46 @@ pub fn install_selected(system_lba: u64, efi_lba: u64, user: &str, config: &[u8]
         (&["EFI", "BOOT"], "BOOTX64.EFI", boot),
     ])?;
     fat32::write_volume_files(&system_vol, &[(&["YASMIN"], "OOBE.CFG", config)])?;
+    if let Some(rootfs) = rootfs_ext2 {
+        let needed_sectors = (rootfs.len() as u64).div_ceil(512);
+        if let Some(linux_part) = parts.iter().find(|p| {
+            let sectors = p.last_lba.saturating_sub(p.first_lba).saturating_add(1);
+            p.scheme == partition::Scheme::Gpt
+                && !p.is_fat32
+                && !is_esp(p)
+                && sectors >= needed_sectors
+        }) {
+            let mut written_sec = 0u64;
+            const CHUNK_SECS: u64 = 128; // 64 KiB DMA chunks
+            let mut pad = alloc::vec![0u8; (CHUNK_SECS * 512) as usize];
+            while written_sec < needed_sectors {
+                let count = (needed_sectors - written_sec).min(CHUNK_SECS);
+                let byte_start = (written_sec * 512) as usize;
+                let byte_len = ((count * 512) as usize).min(rootfs.len().saturating_sub(byte_start));
+                let slice = if byte_len == (count * 512) as usize {
+                    &rootfs[byte_start..byte_start + byte_len]
+                } else {
+                    pad[..byte_len].copy_from_slice(&rootfs[byte_start..byte_start + byte_len]);
+                    pad[byte_len..(count * 512) as usize].fill(0);
+                    &pad[..(count * 512) as usize]
+                };
+                crate::drivers::write_sectors(linux_part.first_lba + written_sec, count as u16, slice)
+                    .map_err(|_| "Falha ao gravar RootFS Linux EXT2 na partição de destino.")?;
+                written_sec += count;
+            }
+            serial_println!(
+                "[INSTALL] RootFS Linux ({} MB) gravado na particao GPT #{} (LBA={})!",
+                rootfs.len() / (1024 * 1024),
+                linux_part.index,
+                linux_part.first_lba
+            );
+        } else {
+            serial_println!(
+                "[INSTALL] Aviso: nenhuma particao GPT Linux (>= {} MB) encontrada para gravar rootfs.ext2.",
+                rootfs.len().div_ceil(1024 * 1024)
+            );
+        }
+    }
     serial_println!("[INSTALL] Yasmin OS: FAT32 #{} / EFI #{}", system.index, efi.index);
     Ok(())
 }
