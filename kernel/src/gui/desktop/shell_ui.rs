@@ -79,6 +79,9 @@ impl Desktop {
                 6 => qoi::blit_fit(self.back_buf, self.width, self.height, &self.theme.recycle, ix, iy, size, size),
                 7 => qoi::blit_fit(self.back_buf, self.width, self.height, &self.theme.firefox, ix, iy, size, size),
                 8 => self.draw_linux_app_badge(ix, iy, size, (22, 142, 168), (12, 68, 92), "AI"),
+                9 => self.draw_linux_app_badge(ix, iy, size, (46, 134, 218), (20, 68, 136), "qB"),
+                10 => self.draw_linux_app_badge(ix, iy, size, (34, 98, 188), (18, 46, 108), "TB"),
+                11 => self.draw_linux_app_badge(ix, iy, size, (238, 122, 24), (176, 62, 12), "VLC"),
                 _ => qoi::blit_fit(self.back_buf, self.width, self.height, &self.theme.browser, ix, iy, size, size),
             }
             let tw = self.font.measure_width(label, 11);

@@ -1040,6 +1040,18 @@ impl Shell {
                 Ok(pid)=>self.push_line(&format!("[GIMP] Iniciando PID {} via Wayland",pid)),
                 Err(e)=>self.push_line(&format!("[GIMP] {}",e)),
             },
+            "QBITTORRENT" => match crate::subsystems::linux::spawn_qbittorrent(true) {
+                Ok(pid)=>self.push_line(&format!("[qBittorrent] Iniciando PID {} via Wayland (Qt6)",pid)),
+                Err(e)=>self.push_line(&format!("[qBittorrent] {}",e)),
+            },
+            "THUNDERBIRD" => match crate::subsystems::linux::spawn_thunderbird(true) {
+                Ok(pid)=>self.push_line(&format!("[Thunderbird] Iniciando PID {} via Wayland (Gecko)",pid)),
+                Err(e)=>self.push_line(&format!("[Thunderbird] {}",e)),
+            },
+            "VLC" => match crate::subsystems::linux::spawn_vlc(true) {
+                Ok(pid)=>self.push_line(&format!("[VLC] Iniciando PID {} via Wayland (Qt5)",pid)),
+                Err(e)=>self.push_line(&format!("[VLC] {}",e)),
+            },
             "OLLAMA" => {
                 let mut oargs: Vec<&str> = Vec::new();
                 if !arg.is_empty() {

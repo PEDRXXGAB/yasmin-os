@@ -206,6 +206,7 @@ impl Desktop {
 
     fn reveal_lock_form(&mut self, sh: &Shell) {
         self.lock_stage = if self.visual.reduce_motion {
+            crate::serial_println!("[SESSION] Tela de credenciais pronta");
             LockStage::Credentials
         } else {
             LockStage::Sliding(idt::ticks())
@@ -219,6 +220,7 @@ impl Desktop {
             LockStage::Sliding(start) => {
                 if now.saturating_sub(start) >= COVER_SLIDE_TICKS {
                     self.lock_stage = LockStage::Credentials;
+                    crate::serial_println!("[SESSION] Tela de credenciais pronta");
                 }
                 self.redraw_all(sh);
                 true
@@ -536,6 +538,7 @@ impl Desktop {
         self.load_saved_theme_from_disk();self.load_shortcuts();
         self.screen_mode = ScreenMode::Desktop;
         self.lock_backdrop = Vec::new();
+        crate::serial_println!("[SESSION] Desbloqueado como '{}'", self.user_name);
         self.system_sound(crate::drivers::audio::SystemSound::Confirm);
         self.open_startup_apps(sh);
         self.redraw_all(sh);

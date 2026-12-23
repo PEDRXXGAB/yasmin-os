@@ -255,24 +255,27 @@ impl Desktop {
         add(0, 4, 2, false, "Personalizar", "Temas e vidro", "@PERSONALIZE", (166, 44, 152), TileIcon::Control, LiveKind::None);
         add(0, 5, 2, false, "Bloco de Notas", "Editor de texto", "notes", (52, 92, 156), TileIcon::Notepad, LiveKind::None);
 
-        // ---- Grupo 1: Produtividade & Internet (5 colunas) ----
-        add(1, 0, 0, false, "LibreOffice", "Writer", "@LIBREOFFICE", (36, 98, 206), TileIcon::Writer, LiveKind::None);
-        add(1, 1, 0, false, "GIMP", "Editor de Imagem", "@GIMP", (134, 72, 184), TileIcon::Photos, LiveKind::None);
+        // ---- Grupo 1: Produtividade, Mídia & Apps Linux (6 colunas) ----
+        add(1, 0, 0, false, "GIMP", "Editor de Imagem", "@GIMP", (134, 72, 184), TileIcon::Photos, LiveKind::None);
+        add(1, 1, 0, false, "LibreOffice", "Writer", "@LIBREOFFICE", (36, 98, 206), TileIcon::Writer, LiveKind::None);
         add(1, 2, 0, false, "Ollama IA", "LLM Local", "@OLLAMA", (22, 118, 152), TileIcon::Console, LiveKind::None);
-        add(1, 3, 0, false, "NetSurf Web", "Navegador leve", "@NETSURF", (16, 138, 178), TileIcon::Browser, LiveKind::None);
-        add(1, 4, 0, false, "Yasmin WordPad", "Texto rico", "@WORDPAD", (76, 86, 196), TileIcon::File, LiveKind::None);
+        add(1, 3, 0, false, "qBittorrent", "Torrents Qt6", "@QBITTORRENT", (42, 126, 208), TileIcon::Browser, LiveKind::None);
+        add(1, 4, 0, false, "Thunderbird", "E-mail ESR", "@THUNDERBIRD", (28, 86, 174), TileIcon::Mail, LiveKind::None);
+        add(1, 5, 0, false, "VLC Media", "Vídeo & Áudio", "@VLC", (222, 108, 22), TileIcon::Media, LiveKind::None);
 
-        add(1, 0, 1, false, "Yasmin Calc", "Planilha CSV", "@CALC", (24, 138, 84), TileIcon::File, LiveKind::None);
-        add(1, 1, 1, false, "Yasmin Slides", "Apresentações", "@SLIDES", (206, 92, 34), TileIcon::Photos, LiveKind::None);
-        add(1, 2, 1, false, "Leitor de PDF", "Documentos", "@PDF", (186, 40, 56), TileIcon::File, LiveKind::None);
-        add(1, 3, 1, false, "Yasmin Code", "IDE BASIC", "@CODE", (82, 48, 156), TileIcon::Console, LiveKind::None);
-        add(1, 4, 1, false, "Nota Rápida", "Lembretes", "@STICKY", (196, 138, 22), TileIcon::Note, LiveKind::None);
+        add(1, 0, 1, false, "NetSurf Web", "Navegador leve", "@NETSURF", (16, 138, 178), TileIcon::Browser, LiveKind::None);
+        add(1, 1, 1, false, "Yasmin Calc", "Planilha CSV", "@CALC", (24, 138, 84), TileIcon::File, LiveKind::None);
+        add(1, 2, 1, false, "Yasmin Slides", "Apresentações", "@SLIDES", (206, 92, 34), TileIcon::Photos, LiveKind::None);
+        add(1, 3, 1, false, "Leitor de PDF", "Documentos", "@PDF", (186, 40, 56), TileIcon::File, LiveKind::None);
+        add(1, 4, 1, false, "Yasmin Code", "IDE BASIC", "@CODE", (82, 48, 156), TileIcon::Console, LiveKind::None);
+        add(1, 5, 1, false, "Nota Rápida", "Lembretes", "@STICKY", (196, 138, 22), TileIcon::Note, LiveKind::None);
 
-        add(1, 0, 2, false, "Yasmin News", "Notícias RSS", "@NEWS", (176, 38, 72), TileIcon::Browser, LiveKind::None);
-        add(1, 1, 2, false, "Yasmin AI", "Assistente", "@ASSISTANT", (128, 62, 214), TileIcon::Store, LiveKind::None);
-        add(1, 2, 2, false, "Calculadora", "Win32 App", "CALCWIN.EXE", (18, 132, 128), TileIcon::WinApp, LiveKind::None);
-        add(1, 3, 2, false, "Prompt C:\\", "Terminal", "@CONSOLE", (44, 54, 72), TileIcon::Console, LiveKind::None);
-        add(1, 4, 2, false, "Bloco de Notas", "Texto", "notes", (52, 92, 156), TileIcon::Notepad, LiveKind::None);
+        add(1, 0, 2, false, "Yasmin WordPad", "Texto rico", "@WORDPAD", (76, 86, 196), TileIcon::File, LiveKind::None);
+        add(1, 1, 2, false, "Yasmin News", "Notícias RSS", "@NEWS", (176, 38, 72), TileIcon::Browser, LiveKind::None);
+        add(1, 2, 2, false, "Yasmin AI", "Assistente", "@ASSISTANT", (128, 62, 214), TileIcon::Store, LiveKind::None);
+        add(1, 3, 2, false, "Calculadora", "Win32 App", "CALCWIN.EXE", (18, 132, 128), TileIcon::WinApp, LiveKind::None);
+        add(1, 4, 2, false, "Prompt C:\\", "Terminal", "@CONSOLE", (44, 54, 72), TileIcon::Console, LiveKind::None);
+        add(1, 5, 2, false, "Bloco de Notas", "Texto", "notes", (52, 92, 156), TileIcon::Notepad, LiveKind::None);
 
         // ---- Grupo 2: Sistema & Ferramentas (7 colunas) ----
         add(2, 0, 0, true, "Gerenciador de Tarefas", "CPU e RAM", "@TASKMGR", (30, 82, 148), TileIcon::Meter, LiveKind::TaskMeter);
@@ -340,7 +343,7 @@ impl Desktop {
             extra_idx += 1;
         }
 
-        let group_cols = [6, 5, 7, extra_idx.div_ceil(3)];
+        let group_cols = [6, 6, 7, extra_idx.div_ceil(3)];
         (tiles, group_cols)
     }
 

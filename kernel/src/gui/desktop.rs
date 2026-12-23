@@ -69,7 +69,7 @@ const CURSOR_SHAPE: [&[u8; CURSOR_W]; CURSOR_H] = [
 const SIN15: [i32; 16] = [0, 10, 21, 31, 41, 50, 59, 67, 74, 81, 87, 91, 95, 98, 99, 100];
 
 // Icones da Area de Trabalho em ordem alfabetica (A-Z)
-pub(super) const DESKTOP_ICONS: [&str; 10] = [
+pub(super) const DESKTOP_ICONS: [&str; 13] = [
     "Boas-Vindas",
     "Calc Windows",
     "Computador",
@@ -79,6 +79,9 @@ pub(super) const DESKTOP_ICONS: [&str; 10] = [
     "Lixeira",
     "Mozilla Firefox",
     "Ollama",
+    "qBittorrent",
+    "Thunderbird",
+    "VLC Media",
     "Yasmin Explorer",
 ];
 
@@ -2078,7 +2081,7 @@ impl Desktop {
         if self.flip3d.is_some(){self.rotate_flip(delta<0,sh);return;}
         if self.picker_scroll(delta,sh){return;}
         if self.screen_mode != ScreenMode::Desktop || delta == 0 { return; }
-        if self.handle_tablet_scroll(delta, sh) {
+        if self.handle_tablet_scroll(delta, sh) || self.scroll_theme_gallery(delta, sh) {
             return;
         }
         if self.top_visible_window() == Some(WindowId::TaskManager) {
@@ -2986,7 +2989,10 @@ impl Desktop {
                     }
                     7 => return self.launch_internet(sh),
                     8 => return self.launch_search_target("@OLLAMA", sh),
-                    9 => {
+                    9 => return self.launch_search_target("@QBITTORRENT", sh),
+                    10 => return self.launch_search_target("@THUNDERBIRD", sh),
+                    11 => return self.launch_search_target("@VLC", sh),
+                    12 => {
                         if let Some(act) = self.try_launch_system_app("BROWSER.ELF") {
                             return act;
                         }

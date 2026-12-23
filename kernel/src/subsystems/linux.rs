@@ -68,6 +68,32 @@ struct DemandExt2Map {
 static DEMAND_EXT2_MAPS: Mutex<Vec<DemandExt2Map>> = Mutex::new(Vec::new());
 // (cr3, [(sa_handler, sa_flags, sa_restorer, sa_mask); 65]) — suporta sinais 1..=64 (incluindo SIGRTMIN..SIGRTMAX usados pelo Go/Ollama!)
 static SIG_HANDLERS: Mutex<Vec<(u64, [(u64, u64, u64, u64); 65])>> = Mutex::new(Vec::new());
+// (tgid, pending_sigmask) para entrega real de sinais a sigwait / SYS_rt_sigtimedwait (ex.: VLC main loop)
+static PENDING_SIGNALS: Mutex<Vec<(u64, u64)>> = Mutex::new(Vec::new());
+
+fn queue_signal(tgid: u64, sig: i32) {
+    if tgid == 0 || sig < 1 || sig > 64 { return; }
+    let bit = 1u64 << ((sig - 1) as u32);
+    let mut q = PENDING_SIGNALS.lock();
+    if let Some(entry) = q.iter_mut().find(|(t, _)| *t == tgid) {
+        entry.1 |= bit;
+    } else if q.len() < 128 {
+        q.push((tgid, bit));
+    }
+}
+
+fn take_pending_signal(tgid: u64, wait_mask: u64) -> Option<i32> {
+    let mut q = PENDING_SIGNALS.lock();
+    let pos = q.iter().position(|(t, _)| *t == tgid)?;
+    let hit = q[pos].1 & wait_mask;
+    if hit == 0 { return None; }
+    let bit_idx = hit.trailing_zeros();
+    q[pos].1 &= !(1u64 << bit_idx);
+    if q[pos].1 == 0 {
+        q.swap_remove(pos);
+    }
+    Some((bit_idx + 1) as i32)
+}
 
 /// Monta um frame minimalista `ucontext_t` + `siginfo_t` em Ring 3 para entrega de `SIGSEGV`/`SIGFPE` (base HotSpot JVM).
 #[allow(dead_code)]
@@ -365,6 +391,147 @@ pub fn spawn_gimp(from_shell: bool) -> Result<u64, &'static str> {
     Err("GIMP ausente no RootFS EXT2 (monte a ISO Batch 1 com /boot/rootfs.ext2)")
 }
 
+const QBITTORRENT_BINS: [&str; 2] = ["/usr/bin/qbittorrent", "/usr/local/bin/qbittorrent"];
+
+pub fn is_qbittorrent_available() -> bool {
+    QBITTORRENT_BINS.iter().any(|exe| {
+        vfs::ramfs_exists(exe)
+            || (crate::fs::ext2::is_mounted() && crate::fs::ext2::stat_path(exe).is_some())
+    })
+}
+
+pub fn spawn_qbittorrent(from_shell: bool) -> Result<u64, &'static str> {
+    if sched::has_running_name("qbittorrent") {
+        return Err("qBittorrent ja esta em execucao!");
+    }
+    for exe in QBITTORRENT_BINS {
+        if let Some(elf) = vfs::ramfs_read_file(exe)
+            .or_else(|| crate::fs::ext2::read_file(exe, 32 * 1024 * 1024))
+        {
+            for dir in [
+                "/home/yasmin/.config/qBittorrent",
+                "/home/yasmin/.local/share/qBittorrent",
+                "/home/yasmin/.cache/qBittorrent",
+                "/home/yasmin/Downloads",
+                "/tmp",
+                "/dev/shm",
+                "/run/user/0",
+            ] {
+                vfs::ramfs_mkdir_p(dir);
+            }
+            if !vfs::ramfs_exists("/home/yasmin/.config/qBittorrent/qBittorrent.conf") {
+                vfs::ramfs_install_file(
+                    "/home/yasmin/.config/qBittorrent/qBittorrent.conf",
+                    b"[LegalNotice]\nAccepted=true\n\n[Preferences]\nGeneral\\Locale=pt_BR\n",
+                );
+            }
+            return spawn_elf_with_env("qbittorrent", &elf, &[exe], "/home/yasmin", None, from_shell);
+        }
+    }
+    Err("qBittorrent ausente no RootFS EXT2 (monte a ISO Batch 2 com /boot/rootfs.ext2)")
+}
+
+const VLC_BINS: [&str; 2] = ["/usr/bin/vlc", "/usr/local/bin/vlc"];
+
+pub fn is_vlc_available() -> bool {
+    VLC_BINS.iter().any(|exe| {
+        vfs::ramfs_exists(exe)
+            || (crate::fs::ext2::is_mounted() && crate::fs::ext2::stat_path(exe).is_some())
+    })
+}
+
+pub fn spawn_vlc(from_shell: bool) -> Result<u64, &'static str> {
+    if sched::has_running_name("vlc") {
+        return Err("VLC ja esta em execucao!");
+    }
+    for exe in VLC_BINS {
+        if let Some(elf) = vfs::ramfs_read_file(exe)
+            .or_else(|| crate::fs::ext2::read_file(exe, 16 * 1024 * 1024))
+        {
+            for dir in [
+                "/home/yasmin/.config/vlc",
+                "/home/yasmin/.cache/vlc",
+                "/home/yasmin/.local/share/vlc",
+                "/tmp",
+                "/dev/shm",
+                "/run/user/0",
+            ] {
+                vfs::ramfs_mkdir_p(dir);
+            }
+            return spawn_elf_with_env(
+                "vlc",
+                &elf,
+                &[exe, "--no-dbus", "--no-plugins-cache", "--vout=wl_shm", "--aout=dummy", "--no-video-title-show"],
+                "/home/yasmin",
+                None,
+                from_shell,
+            );
+        }
+    }
+    Err("VLC ausente no RootFS EXT2 (monte a ISO Batch 2 com /boot/rootfs.ext2)")
+}
+
+const THUNDERBIRD_BINS: [&str; 3] = [
+    "/opt/thunderbird/thunderbird-bin",
+    "/opt/thunderbird/thunderbird",
+    "/usr/lib/thunderbird/thunderbird",
+];
+
+pub fn is_thunderbird_available() -> bool {
+    THUNDERBIRD_BINS.iter().any(|exe| {
+        vfs::ramfs_exists(exe)
+            || (crate::fs::ext2::is_mounted() && crate::fs::ext2::stat_path(exe).is_some())
+    })
+}
+
+pub fn spawn_thunderbird(from_shell: bool) -> Result<u64, &'static str> {
+    if sched::has_running_name("thunderbird") {
+        return Err("Thunderbird ja esta em execucao!");
+    }
+    for exe in THUNDERBIRD_BINS {
+        if let Some(elf) = vfs::ramfs_read_file(exe)
+            .or_else(|| crate::fs::ext2::read_file(exe, 16 * 1024 * 1024))
+        {
+            for dir in [
+                "/home/yasmin/thunderbird",
+                "/home/yasmin/.thunderbird",
+                "/home/yasmin/.cache/thunderbird",
+                "/tmp",
+                "/dev/shm",
+                "/run/user/0",
+            ] {
+                vfs::ramfs_mkdir_p(dir);
+            }
+            if !vfs::ramfs_exists("/home/yasmin/thunderbird/user.js") {
+                vfs::ramfs_install_file(
+                    "/home/yasmin/thunderbird/user.js",
+                    concat!(
+                        "user_pref(\"gfx.webrender.software\", true);\n",
+                        "user_pref(\"gfx.webrender.all\", false);\n",
+                        "user_pref(\"layers.acceleration.disabled\", true);\n",
+                        "user_pref(\"browser.tabs.remote.autostart\", false);\n",
+                        "user_pref(\"browser.tabs.remote.autostart.2\", false);\n",
+                        "user_pref(\"mailnews.start_page.enabled\", false);\n",
+                        "user_pref(\"mail.shell.checkDefaultClient\", false);\n",
+                        "user_pref(\"security.sandbox.content.level\", 0);\n",
+                        "user_pref(\"toolkit.telemetry.enabled\", false);\n",
+                        "user_pref(\"app.update.enabled\", false);\n",
+                    ).as_bytes(),
+                );
+            }
+            return spawn_elf_with_env(
+                "thunderbird",
+                &elf,
+                &[exe, "--no-remote", "--profile", "/home/yasmin/thunderbird"],
+                "/home/yasmin",
+                None,
+                from_shell,
+            );
+        }
+    }
+    Err("Thunderbird ausente no RootFS EXT2 (monte a ISO Batch 2 com /boot/rootfs.ext2)")
+}
+
 const LIBREOFFICE_BINS: [&str; 2] = [
     "/usr/lib/libreoffice/program/soffice.bin",
     "/opt/libreoffice/program/soffice.bin",
@@ -595,7 +762,11 @@ fn load_elf_image(name: &str, elf: &[u8], args: &[&str], env: Option<&[&str]>) -
         }
     }
 
-    let stack_size = if name == "firefox" || name.ends_with("/firefox-bin") {
+    let stack_size = if name == "firefox"
+        || name.ends_with("/firefox-bin")
+        || name == "thunderbird"
+        || name.ends_with("/thunderbird-bin")
+    {
         8 * 1024 * 1024
     } else if interp_base != 0 {
         // GTK and GIO use more than the freestanding programs' 64 KiB stack.
@@ -682,10 +853,47 @@ fn load_elf_image(name: &str, elf: &[u8], args: &[&str], env: Option<&[&str]>) -
             "OLLAMA_NOPRUNE=1", "GOMAXPROCS=2", "GOGC=50",
             "LD_LIBRARY_PATH=/lib/x86_64-linux-gnu:/usr/lib/x86_64-linux-gnu:/usr/lib:/usr/local/lib",
         ];
+        let qbit_env = [
+            "LANG=pt_BR.UTF-8", "LANGUAGE=pt_BR:pt", "HOME=/home/yasmin", "USER=yasmin", "TMPDIR=/tmp",
+            "WAYLAND_DISPLAY=wayland-0", "XDG_RUNTIME_DIR=/run/user/0", "XDG_SESSION_TYPE=wayland",
+            "XDG_CONFIG_HOME=/home/yasmin/.config", "XDG_DATA_HOME=/home/yasmin/.local/share", "XDG_CACHE_HOME=/home/yasmin/.cache",
+            "QT_QPA_PLATFORM=wayland",
+            "QT_QPA_PLATFORM_PLUGIN_PATH=/usr/lib/x86_64-linux-gnu/qt6/plugins/platforms",
+            "QT_PLUGIN_PATH=/usr/lib/x86_64-linux-gnu/qt6/plugins",
+            "QT_WAYLAND_DISABLE_WINDOWDECORATION=1",
+            "DBUS_SESSION_BUS_ADDRESS=unix:path=/nonexistent", "NO_AT_BRIDGE=1",
+            "LD_LIBRARY_PATH=/usr/lib/x86_64-linux-gnu:/lib/x86_64-linux-gnu:/usr/lib",
+        ];
+        let vlc_env = [
+            "LANG=pt_BR.UTF-8", "LANGUAGE=pt_BR:pt", "HOME=/home/yasmin", "USER=yasmin", "TMPDIR=/tmp",
+            "WAYLAND_DISPLAY=wayland-0", "XDG_RUNTIME_DIR=/run/user/0", "XDG_SESSION_TYPE=wayland",
+            "XDG_CONFIG_HOME=/home/yasmin/.config", "XDG_CACHE_HOME=/home/yasmin/.cache",
+            "QT_QPA_PLATFORM=wayland",
+            "QT_QPA_PLATFORM_PLUGIN_PATH=/usr/lib/x86_64-linux-gnu/qt5/plugins/platforms",
+            "QT_PLUGIN_PATH=/usr/lib/x86_64-linux-gnu/qt5/plugins",
+            "QT_WAYLAND_DISABLE_WINDOWDECORATION=1",
+            "VLC_PLUGIN_PATH=/usr/lib/x86_64-linux-gnu/vlc/plugins",
+            "DBUS_SESSION_BUS_ADDRESS=unix:path=/nonexistent", "NO_AT_BRIDGE=1",
+            "LD_LIBRARY_PATH=/usr/lib/x86_64-linux-gnu/vlc:/usr/lib/x86_64-linux-gnu:/lib/x86_64-linux-gnu:/usr/lib",
+        ];
+        let thunderbird_env = [
+            "LANG=pt_BR.UTF-8", "LANGUAGE=pt_BR:pt", "HOME=/home/yasmin", "USER=yasmin", "TMPDIR=/tmp",
+            "WAYLAND_DISPLAY=wayland-0", "XDG_RUNTIME_DIR=/run/user/0", "XDG_SESSION_TYPE=wayland",
+            "GDK_BACKEND=wayland", "GTK_A11Y=none", "NO_AT_BRIDGE=1",
+            "DBUS_SESSION_BUS_ADDRESS=unix:path=/nonexistent",
+            "MOZ_ENABLE_WAYLAND=1", "MOZ_DISABLE_WAYLAND_PROXY=1",
+            "MOZ_DISABLE_CONTENT_SANDBOX=1", "MOZ_DISABLE_GMP_SANDBOX=1",
+            "MOZ_DISABLE_RDD_SANDBOX=1", "MOZ_DISABLE_SOCKET_PROCESS_SANDBOX=1",
+            "MOZ_FORCE_DISABLE_E10S=1",
+            "LD_LIBRARY_PATH=/opt/thunderbird:/lib/x86_64-linux-gnu:/usr/lib/x86_64-linux-gnu:/usr/lib",
+        ];
         let defaults: &[&str] = match name {
             "soffice.bin" => &office_env,
             "gimp" => &gimp_env,
             "ollama" => &ollama_env,
+            "qbittorrent" => &qbit_env,
+            "vlc" => &vlc_env,
+            "thunderbird" => &thunderbird_env,
             _ => &default_env,
         };
         for &env_s in env.unwrap_or(defaults) {
@@ -1602,8 +1810,56 @@ pub fn handle_syscall(regs: &mut SyscallRegs) -> i64 {
             }
             0
         }
-        // SYS_rt_sigprocmask(14) | SYS_rt_sigreturn(15) | SYS_tgkill(234)
-        14 | 15 | 234 => 0,
+        // SYS_rt_sigprocmask(14) | SYS_rt_sigreturn(15) | SYS_alarm(37)
+        14 | 15 | 37 => 0,
+        // SYS_tgkill(tgid, tid, sig) | SYS_tkill(tid, sig)
+        200 | 234 => {
+            let (tgid, sig) = if regs.rax == 234 {
+                (regs.rdi, regs.rdx as i32)
+            } else {
+                (sched::with_current_mut(|p| p.tgid).unwrap_or(regs.rdi), regs.rsi as i32)
+            };
+            if sig > 0 && sig <= 64 {
+                queue_signal(tgid, sig);
+            }
+            0
+        }
+        // SYS_rt_sigtimedwait(uthese, uinfo, uts, sigsetsize) — usado por VLC (sigwait) para manter a GUI ativa!
+        128 => {
+            let wait_mask = if regs.rdi != 0 {
+                uaccess::read_u64(regs.rdi).unwrap_or(u64::MAX)
+            } else {
+                u64::MAX
+            };
+            let uinfo = regs.rsi;
+            let uts = regs.rdx;
+            let tgid = sched::with_current_mut(|p| p.tgid).unwrap_or(0);
+            let deadline = if uts != 0 {
+                let Some(ts) = uaccess::read_bytes(uts, 16) else { return EFAULT; };
+                let secs = i64::from_le_bytes(ts[0..8].try_into().unwrap()).max(0) as u64;
+                let nsecs = i64::from_le_bytes(ts[8..16].try_into().unwrap()).max(0) as u64;
+                let ticks = secs.saturating_mul(100).saturating_add(nsecs / 10_000_000);
+                Some(idt::ticks().saturating_add(ticks))
+            } else {
+                None
+            };
+            loop {
+                if let Some(sig) = take_pending_signal(tgid, wait_mask) {
+                    if uinfo != 0 {
+                        let mut si = [0u8; 128];
+                        si[0..4].copy_from_slice(&sig.to_le_bytes());
+                        let _ = uaccess::write_bytes(uinfo, &si);
+                    }
+                    return sig as i64;
+                }
+                if let Some(dl) = deadline {
+                    if idt::ticks() >= dl {
+                        return -11; // -EAGAIN
+                    }
+                }
+                sched::sleep_current_ms(50);
+            }
+        }
 
         // SYS_gettid(186)
         186 => sched::current_pid() as i64,
@@ -2983,6 +3239,9 @@ pub fn handle_syscall(regs: &mut SyscallRegs) -> i64 {
             }
             if target_pid > 0 && !sched::is_pid_alive(target_pid as u64) {
                 return -3; // -ESRCH
+            }
+            if target_pid > 0 && sig > 0 && sig <= 64 {
+                queue_signal(target_pid as u64, sig);
             }
             0
         }

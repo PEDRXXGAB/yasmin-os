@@ -455,6 +455,9 @@ impl Desktop {
             ("GIMP 3 (Editor de Imagem)", "@GIMP"),
             ("LibreOffice Writer", "@LIBREOFFICE"),
             ("Ollama IA (LLM Local)", "@OLLAMA"),
+            ("qBittorrent (Torrents)", "@QBITTORRENT"),
+            ("Thunderbird (E-mail)", "@THUNDERBIRD"),
+            ("VLC Media Player", "@VLC"),
             ("Yasmin Explorer (Navegador)", "BROWSER.ELF"),
             ("Emulador CHIP-8 (Jogos)", "CHIP8.ELF"),
             ("Pong Windows (Win32 .EXE)", "PONGWIN.EXE"),
@@ -687,6 +690,60 @@ impl Desktop {
                         self.show_toast("Ollama", "Ollama iniciado (use 'ollama serve' ou 'ollama --version' no terminal).");
                     }
                     Err(e) => self.show_toast("Ollama", e),
+                }
+                self.redraw_all(sh);
+                ClickAction::None
+            }
+            "@QBITTORRENT" => {
+                if self.focus_running_app(&["qbittorrent"], sh) {
+                    return ClickAction::None;
+                }
+                if !crate::subsystems::linux::is_qbittorrent_available() {
+                    self.show_toast("qBittorrent", "qBittorrent ausente no RootFS EXT2 da ISO.");
+                    self.redraw_all(sh);
+                    return ClickAction::None;
+                }
+                self.show_toast("qBittorrent", "Carregando qBittorrent via Wayland…");
+                self.redraw_all(sh);
+                match crate::subsystems::linux::spawn_qbittorrent(false) {
+                    Ok(_) => self.show_toast("qBittorrent", "qBittorrent iniciado via Wayland."),
+                    Err(e) => self.show_toast("qBittorrent", e),
+                }
+                self.redraw_all(sh);
+                ClickAction::None
+            }
+            "@THUNDERBIRD" => {
+                if self.focus_running_app(&["thunderbird"], sh) {
+                    return ClickAction::None;
+                }
+                if !crate::subsystems::linux::is_thunderbird_available() {
+                    self.show_toast("Thunderbird", "Thunderbird ausente no RootFS EXT2 da ISO.");
+                    self.redraw_all(sh);
+                    return ClickAction::None;
+                }
+                self.show_toast("Thunderbird", "Carregando Thunderbird ESR via Wayland…");
+                self.redraw_all(sh);
+                match crate::subsystems::linux::spawn_thunderbird(false) {
+                    Ok(_) => self.show_toast("Thunderbird", "Thunderbird iniciado via Wayland."),
+                    Err(e) => self.show_toast("Thunderbird", e),
+                }
+                self.redraw_all(sh);
+                ClickAction::None
+            }
+            "@VLC" => {
+                if self.focus_running_app(&["vlc"], sh) {
+                    return ClickAction::None;
+                }
+                if !crate::subsystems::linux::is_vlc_available() {
+                    self.show_toast("VLC Media", "VLC ausente no RootFS EXT2 da ISO.");
+                    self.redraw_all(sh);
+                    return ClickAction::None;
+                }
+                self.show_toast("VLC Media", "Carregando VLC Media Player via Wayland…");
+                self.redraw_all(sh);
+                match crate::subsystems::linux::spawn_vlc(false) {
+                    Ok(_) => self.show_toast("VLC Media", "VLC iniciado via Wayland."),
+                    Err(e) => self.show_toast("VLC Media", e),
                 }
                 self.redraw_all(sh);
                 ClickAction::None
