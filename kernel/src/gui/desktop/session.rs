@@ -21,11 +21,11 @@ pub enum ScreenMode {
 
 const COVER_SLIDE_TICKS: u64 = 28;
 const WELCOME_TICKS: u64 = 500;
-const CARD_WIDTH: usize = 490;
-const CARD_HEIGHT: usize = 218;
+const CARD_WIDTH: usize = 510;
+const CARD_HEIGHT: usize = 248;
 const FORM_X: usize = 156;
-const FORM_Y: usize = 91;
-const PASSWORD_WIDTH: usize = 214;
+const FORM_Y: usize = 88;
+const PASSWORD_WIDTH: usize = 218;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum LockStage {
@@ -170,6 +170,8 @@ impl Desktop {
         self.vault_unlocked = false;
         self.screen_mode = ScreenMode::LockScreen;
         self.lock_stage = LockStage::Cover;
+        self.lock_focus = 0;
+        self.lock_guest_confirm = false;
         self.lock_backdrop.clear();
         self.redraw_all(sh);
     }
@@ -184,8 +186,8 @@ impl Desktop {
     fn lock_account_buttons(&self) -> [WindowRect; 2] {
         let (x, y) = self.lock_card_origin();
         [
-            WindowRect { x: x + FORM_X, y: y + 169, w: 146, h: 27 },
-            WindowRect { x: x + FORM_X + 154, y: y + 169, w: 154, h: 27 },
+            WindowRect { x: x + FORM_X, y: y + 170, w: 162, h: 52 },
+            WindowRect { x: x + FORM_X + 170, y: y + 170, w: 162, h: 52 },
         ]
     }
 
@@ -201,7 +203,39 @@ impl Desktop {
         self.login_input.clear();
         self.login_show_pw = false;
         self.login_error = false;
+        self.lock_guest_confirm = false;
+        self.lock_focus = if guest { 4 } else { 0 };
         self.redraw_all(sh);
+    }
+
+    fn draw_lock_focus_ring(&mut self, x: usize, y: usize, w: usize, h: usize) {
+        let c = (196, 158, 255);
+        self.fill_rect_alpha(x.saturating_sub(2), y.saturating_sub(2), w + 4, 2, c, 235);
+        self.fill_rect_alpha(x.saturating_sub(2), y + h, w + 4, 2, c, 235);
+        self.fill_rect_alpha(x.saturating_sub(2), y, 2, h, c, 235);
+        self.fill_rect_alpha(x + w, y, 2, h, c, 235);
+    }
+
+    fn next_lock_focus(&self, cur: u8) -> u8 {
+        let has_guest = !self.local_user.eq_ignore_ascii_case("Convidado");
+        if self.lock_guest_confirm {
+            return if cur == 5 { 6 } else { 5 };
+        }
+        if self.password_required() {
+            match cur {
+                0 => 1,
+                1 => 2,
+                2 if has_guest => 3,
+                3 if has_guest => 4,
+                _ => 0,
+            }
+        } else {
+            match cur {
+                0 if has_guest => 3,
+                3 if has_guest => 4,
+                _ => 0,
+            }
+        }
     }
 
     fn reveal_lock_form(&mut self, sh: &Shell) {
@@ -383,14 +417,33 @@ impl Desktop {
         self.draw_text_aa(inp_x, cy + 62, sub, 13, (233, 221, 255), text_width);
 
         let (mx, my) = (self.cursor_x, self.cursor_y);
-        if !self.password_required() {
+        if self.lock_guest_confirm {
+            self.draw_text_aa(inp_x, inp_y - 2, "Entrar como Convidado (sessão temporária)?", 12, (238, 224, 255), text_width);
+            let ok_hov = mx >= inp_x && mx < inp_x + 126 && my >= inp_y + 22 && my < inp_y + 52;
+            let no_hov = mx >= inp_x + 136 && mx < inp_x + 250 && my >= inp_y + 22 && my < inp_y + 52;
+            gfx::draw_yasmin_pill(self.back_buf, self.width, self.height, inp_x, inp_y + 22, 126, 30, true, ok_hov, true);
+            self.draw_text_shadow_bold(inp_x + 28, inp_y + 30, "Confirmar", 12, (255, 255, 255), 100);
+            gfx::draw_yasmin_pill(self.back_buf, self.width, self.height, inp_x + 136, inp_y + 22, 114, 30, false, no_hov, true);
+            self.draw_text_shadow(inp_x + 165, inp_y + 30, "Cancelar", 12, (240, 232, 255), 90);
+            if self.lock_focus == 5 {
+                self.draw_lock_focus_ring(inp_x, inp_y + 22, 126, 30);
+            } else if self.lock_focus == 6 {
+                self.draw_lock_focus_ring(inp_x + 136, inp_y + 22, 114, 30);
+            }
+        } else if !self.password_required() {
             let bx = inp_x;
             let hov = mx >= bx && mx < bx + 180 && my >= inp_y && my < inp_y + 32;
             gfx::draw_yasmin_pill(self.back_buf, self.width, self.height, bx, inp_y, 180, 32, true, hov, true);
             self.draw_text_shadow_bold(bx + 46, inp_y + 8, "Desbloquear", 13, (255, 255, 255), 140);
+            if self.lock_focus == 0 {
+                self.draw_lock_focus_ring(bx, inp_y, 180, 32);
+            }
         } else {
-            self.fill_rect(inp_x, inp_y, inp_w, 28, (158, 118, 248));
+            self.fill_rect(inp_x, inp_y, inp_w, 28, if self.lock_focus == 0 { (196, 158, 255) } else { (158, 118, 248) });
             self.fill_vgrad(inp_x + 1, inp_y + 1, inp_w - 2, 26, (254, 250, 255), (230, 218, 249));
+            if self.lock_focus == 0 {
+                self.draw_lock_focus_ring(inp_x, inp_y, inp_w, 28);
+            }
             let shown = if self.login_show_pw {
                 format!("{}|", self.login_input)
             } else if self.login_input.is_empty() {
@@ -409,11 +462,17 @@ impl Desktop {
             let eye_hov = mx >= eye_x && mx < eye_x + 24 && my >= inp_y + 3 && my < inp_y + 25;
             gfx::draw_yasmin_pill(self.back_buf, self.width, self.height, eye_x, inp_y + 3, 24, 22, self.login_show_pw, eye_hov, false);
             self.draw_text_bold(eye_x + 6, inp_y + 6, if self.login_show_pw { "O" } else { "*" }, 11, (72, 34, 158), 16);
+            if self.lock_focus == 1 {
+                self.draw_lock_focus_ring(eye_x, inp_y + 3, 24, 22);
+            }
 
             let btn_x = inp_x + inp_w + 8;
-            let btn_hov = mx >= btn_x && mx < btn_x + 70 && my >= inp_y && my < inp_y + 28;
-            gfx::draw_yasmin_pill(self.back_buf, self.width, self.height, btn_x, inp_y, 70, 28, true, btn_hov, true);
-            self.draw_text_shadow_bold(btn_x + 15, inp_y + 7, "Entrar", 12, (255, 255, 255), 60);
+            let btn_hov = mx >= btn_x && mx < btn_x + 74 && my >= inp_y && my < inp_y + 28;
+            gfx::draw_yasmin_pill(self.back_buf, self.width, self.height, btn_x, inp_y, 74, 28, true, btn_hov, true);
+            self.draw_text_shadow_bold(btn_x + 17, inp_y + 7, "Entrar", 12, (255, 255, 255), 60);
+            if self.lock_focus == 2 {
+                self.draw_lock_focus_ring(btn_x, inp_y, 74, 28);
+            }
         }
 
         let now = crate::arch::idt::ticks();
@@ -433,13 +492,51 @@ impl Desktop {
         }
 
         if !self.local_user.eq_ignore_ascii_case("Convidado") {
-            let local = format!("Conta: {}", self.local_user);
+            let local_name = self.local_user.clone();
             let guest_selected = self.user_name.eq_ignore_ascii_case("Convidado");
-            for (index, (button, label)) in self.lock_account_buttons().into_iter().zip([local.as_str(), "Sessão de convidado"]).enumerate() {
-                let selected = (index == 1) == guest_selected;
+            let cards = [
+                (local_name.as_str(), "Conta local", false, 3u8),
+                ("Convidado", "Sessão temp.", true, 4u8),
+            ];
+            for (button, (name, role, is_guest, focus_id)) in self.lock_account_buttons().into_iter().zip(cards) {
+                let selected = is_guest == guest_selected;
                 let hover = button.contains(mx, my);
-                gfx::draw_yasmin_pill(self.back_buf, self.width, self.height, button.x, button.y, button.w, button.h, selected, hover, true);
-                self.draw_text_shadow(button.x + 10, button.y + 6, label, 12, (245, 238, 255), button.w - 20);
+                let focused = self.lock_focus == focus_id;
+                let bg = if selected {
+                    (92, 56, 168)
+                } else if hover {
+                    (66, 48, 108)
+                } else {
+                    (36, 28, 56)
+                };
+                let border = if selected {
+                    (196, 162, 255)
+                } else if hover {
+                    (148, 118, 214)
+                } else {
+                    (86, 70, 122)
+                };
+                self.fill_rect_alpha(button.x, button.y, button.w, button.h, border, if selected { 240 } else { 190 });
+                self.fill_rect_alpha(button.x + 1, button.y + 1, button.w - 2, button.h - 2, bg, if selected { 225 } else { 195 });
+                if selected {
+                    self.fill_rect_alpha(button.x + 1, button.y + button.h - 3, button.w - 2, 2, (214, 188, 255), 230);
+                }
+                let av_bx = button.x + 8;
+                let av_by = button.y + 9;
+                let av_top = if is_guest { (118, 146, 198) } else { (194, 152, 255) };
+                let av_bot = if is_guest { (56, 72, 122) } else { (98, 52, 178) };
+                self.fill_vgrad(av_bx, av_by, 34, 34, av_top, av_bot);
+                self.fill_vgrad(av_bx + 2, av_by + 2, 30, 30, (44, 32, 74), (24, 18, 42));
+                qoi::blit_fit(self.back_buf, self.width, self.height, &self.theme.logo_big, av_bx + 5, av_by + 5, 24, 24);
+
+                self.draw_text_shadow_bold(button.x + 48, button.y + 10, name, 12, (255, 255, 255), button.w - 64);
+                self.draw_text_aa(button.x + 48, button.y + 28, if selected { "Ativa" } else { role }, 10, if selected { (232, 212, 255) } else { (192, 182, 214) }, button.w - 64);
+                if selected {
+                    self.draw_text_bold(button.x + button.w - 16, button.y + 8, "*", 12, (238, 218, 255), 12);
+                }
+                if focused {
+                    self.draw_lock_focus_ring(button.x, button.y, button.w, button.h);
+                }
             }
         }
     }
@@ -458,29 +555,68 @@ impl Desktop {
         }
         match ev {
             KeyEvent::Escape => {
-                self.login_input.clear();
-                self.login_show_pw = false;
-                self.login_error = false;
-                self.lock_stage = LockStage::Cover;
-                self.redraw_all(sh);
+                if self.lock_guest_confirm {
+                    self.lock_guest_confirm = false;
+                    self.lock_focus = 0;
+                    self.redraw_all(sh);
+                } else {
+                    self.login_input.clear();
+                    self.login_show_pw = false;
+                    self.login_error = false;
+                    self.lock_focus = 0;
+                    self.lock_stage = LockStage::Cover;
+                    self.redraw_all(sh);
+                }
             }
             KeyEvent::Tab => {
-                self.select_lock_account(!self.user_name.eq_ignore_ascii_case("Convidado"), sh);
+                self.lock_focus = self.next_lock_focus(self.lock_focus);
+                self.redraw_all(sh);
             }
             KeyEvent::Char(c) if !c.is_control() => {
-                if self.login_input.len() + c.len_utf8() <= 64 {
+                if !self.lock_guest_confirm && self.password_required() && self.login_input.len() + c.len_utf8() <= 64 {
+                    self.lock_focus = 0;
                     self.login_input.push(c);
                     self.login_error = false;
                     self.redraw_all(sh);
                 }
             }
             KeyEvent::Backspace => {
-                self.login_input.pop();
-                self.login_error = false;
-                self.redraw_all(sh);
+                if !self.lock_guest_confirm && self.password_required() {
+                    self.lock_focus = 0;
+                    self.login_input.pop();
+                    self.login_error = false;
+                    self.redraw_all(sh);
+                }
             }
             KeyEvent::Enter => {
-                self.try_unlock(sh);
+                if self.lock_guest_confirm {
+                    if self.lock_focus == 6 {
+                        self.lock_guest_confirm = false;
+                        self.lock_focus = 0;
+                        self.redraw_all(sh);
+                    } else {
+                        self.lock_guest_confirm = false;
+                        self.finish_unlock(sh);
+                    }
+                } else {
+                    match self.lock_focus {
+                        1 if self.password_required() => {
+                            self.login_show_pw = !self.login_show_pw;
+                            self.redraw_all(sh);
+                        }
+                        3 => self.select_lock_account(false, sh),
+                        4 => self.select_lock_account(true, sh),
+                        _ => {
+                            if self.user_name.eq_ignore_ascii_case("Convidado") && !self.local_user.eq_ignore_ascii_case("Convidado") {
+                                self.lock_guest_confirm = true;
+                                self.lock_focus = 5;
+                                self.redraw_all(sh);
+                            } else {
+                                self.try_unlock(sh);
+                            }
+                        }
+                    }
+                }
             }
             _ => {}
         }
@@ -559,22 +695,47 @@ impl Desktop {
         let (cx, cy) = self.lock_card_origin();
         let inp_x = cx + FORM_X;
         let inp_y = cy + FORM_Y;
-        if !self.password_required() {
+        if self.lock_guest_confirm {
+            if mx >= inp_x && mx < inp_x + 126 && my >= inp_y + 22 && my < inp_y + 52 {
+                self.lock_guest_confirm = false;
+                self.finish_unlock(sh);
+                return;
+            }
+            if mx >= inp_x + 136 && mx < inp_x + 250 && my >= inp_y + 22 && my < inp_y + 52 {
+                self.lock_guest_confirm = false;
+                self.lock_focus = 0;
+                self.redraw_all(sh);
+                return;
+            }
+        } else if !self.password_required() {
             let bx = inp_x;
             if mx >= bx && mx < bx + 180 && my >= inp_y && my < inp_y + 32 {
-                self.try_unlock(sh);
+                if self.user_name.eq_ignore_ascii_case("Convidado") && !self.local_user.eq_ignore_ascii_case("Convidado") {
+                    self.lock_guest_confirm = true;
+                    self.lock_focus = 5;
+                    self.redraw_all(sh);
+                } else {
+                    self.try_unlock(sh);
+                }
                 return;
             }
         } else {
             let eye_x = inp_x + PASSWORD_WIDTH - 28;
             if mx >= eye_x && mx < eye_x + 24 && my >= inp_y + 3 && my < inp_y + 25 {
+                self.lock_focus = 1;
                 self.login_show_pw = !self.login_show_pw;
                 self.redraw_all(sh);
                 return;
             }
             let btn_x = inp_x + PASSWORD_WIDTH + 8;
-            if mx >= btn_x && mx < btn_x + 70 && my >= inp_y && my < inp_y + 28 {
+            if mx >= btn_x && mx < btn_x + 74 && my >= inp_y && my < inp_y + 28 {
+                self.lock_focus = 2;
                 self.try_unlock(sh);
+                return;
+            }
+            if mx >= inp_x && mx < eye_x && my >= inp_y && my < inp_y + 28 {
+                self.lock_focus = 0;
+                self.redraw_all(sh);
                 return;
             }
         }

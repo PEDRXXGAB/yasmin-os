@@ -1,4 +1,4 @@
-use core::sync::atomic::{AtomicU64, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use spin::Mutex;
 use x86_64::instructions::tlb;
 use x86_64::registers::control::{Cr3, Cr3Flags};
@@ -14,6 +14,7 @@ const MMIO_VIRT_BASE: u64 = 0xFFFF_FF00_0000_0000;
 static NEXT_MMIO_VIRT: AtomicU64 = AtomicU64::new(MMIO_VIRT_BASE);
 static HHDM_OFFSET: AtomicU64 = AtomicU64::new(0);
 static KERNEL_CR3: AtomicU64 = AtomicU64::new(0);
+static NX_SUPPORTED: AtomicBool = AtomicBool::new(false);
 static VMM_LOCK: Mutex<()> = Mutex::new(());
 
 pub fn init(hhdm_offset: u64) {
@@ -55,6 +56,7 @@ pub fn init(hhdm_offset: u64) {
                     *flags |= x86_64::registers::model_specific::EferFlags::NO_EXECUTE_ENABLE;
                 });
             }
+            NX_SUPPORTED.store(true, Ordering::Release);
         }
         serial_println!("[VMM] KERNEL_CR3={:#x} | PML4[0..256] pronta para espacos isolados por processo!", kernel_cr3_phys);
     }
@@ -131,6 +133,7 @@ pub fn destroy_user_cr3(cr3_phys: u64) -> usize {
     SHARED_VIEWS.lock().retain(|(owner, _)| *owner != cr3_phys);
     RESERVATIONS.lock().retain(|r| r.0 != cr3_phys);
     crate::subsystems::linux::cleanup_demand_maps(cr3_phys);
+    crate::subsystems::windows::cleanup_win32_process(cr3_phys);
     if current_cr3() == cr3_phys {
         unsafe { switch_cr3(k_cr3); }
     }
@@ -272,6 +275,115 @@ pub fn user_page_present(addr: u64) -> bool {
         return false;
     }
     user_page_ok(current_cr3(), HHDM_OFFSET.load(Ordering::Relaxed), addr, false)
+}
+
+#[inline]
+#[allow(dead_code)]
+pub fn nx_supported() -> bool {
+    NX_SUPPORTED.load(Ordering::Acquire)
+}
+
+/// Altera atomicamentre as permissoes de todas as paginas de usuario no intervalo
+/// `[addr, addr + size)` dentro de `cr3_phys`.
+/// - Valida TODO o intervalo antes de modificar qualquer PTE (zero alteracao parcial!).
+/// - Preserva isolamento de processo (somente PML4[0..256] e `USER_ACCESSIBLE`).
+/// - Atualiza a TLB quando `cr3_phys == current_cr3()`.
+/// Retorna `Ok(old_win32_protect)` da primeira pagina ou `Err(win32_error_code)`.
+pub fn protect_user_range(
+    cr3_phys: u64,
+    addr: u64,
+    size: usize,
+    new_writable: bool,
+    new_no_exec: bool,
+) -> Result<u32, u32> {
+    if size == 0 {
+        return Err(87); // ERROR_INVALID_PARAMETER
+    }
+    let end_raw = addr.checked_add(size as u64).ok_or(487u32)?; // ERROR_INVALID_ADDRESS
+    let start_aligned = addr & !0xFFF;
+    let end_aligned = end_raw.checked_add(0xFFF).ok_or(487u32)? & !0xFFF;
+    if start_aligned < 0x1000 || end_aligned > 0x0000_7FFF_FFFF_F000 {
+        return Err(487); // ERROR_INVALID_ADDRESS
+    }
+
+    let _guard = VMM_LOCK.lock();
+    let hhdm = HHDM_OFFSET.load(Ordering::SeqCst);
+    let nx_ok = NX_SUPPORTED.load(Ordering::Acquire);
+
+    // Passo 1: validar todas as paginas e ler a protecao anterior da primeira pagina.
+    let mut first_old_protect: Option<u32> = None;
+    let mut vaddr = start_aligned;
+    while vaddr < end_aligned {
+        let idx = [
+            ((vaddr >> 39) & 0x1FF) as usize,
+            ((vaddr >> 30) & 0x1FF) as usize,
+            ((vaddr >> 21) & 0x1FF) as usize,
+            ((vaddr >> 12) & 0x1FF) as usize,
+        ];
+        let mut table_phys = cr3_phys;
+        let mut leaf_flags: Option<PageTableFlags> = None;
+        for (level, &i) in idx.iter().enumerate() {
+            let table: &PageTable = unsafe { &*((table_phys + hhdm) as *const PageTable) };
+            let flags = table[i].flags();
+            if !flags.contains(PageTableFlags::PRESENT) || !flags.contains(PageTableFlags::USER_ACCESSIBLE) {
+                return Err(487); // ERROR_INVALID_ADDRESS
+            }
+            if level < 3 {
+                if flags.contains(PageTableFlags::HUGE_PAGE) {
+                    return Err(487);
+                }
+                table_phys = table[i].addr().as_u64();
+            } else {
+                leaf_flags = Some(flags);
+            }
+        }
+        let f = leaf_flags.ok_or(487u32)?;
+        if first_old_protect.is_none() {
+            let was_w = f.contains(PageTableFlags::WRITABLE);
+            let was_nx = nx_ok && f.contains(PageTableFlags::NO_EXECUTE);
+            let old = match (was_w, was_nx) {
+                (true, false) => 0x40,  // PAGE_EXECUTE_READWRITE
+                (false, false) => 0x20, // PAGE_EXECUTE_READ
+                (true, true) => 0x04,   // PAGE_READWRITE
+                (false, true) => 0x02,  // PAGE_READONLY
+            };
+            first_old_protect = Some(old);
+        }
+        vaddr += PAGE_SIZE;
+    }
+
+    // Passo 2: aplicar novas flags em todas as paginas (garantidamente validas) e invalidar TLB.
+    let is_active = current_cr3() == cr3_phys;
+    let mut vaddr = start_aligned;
+    while vaddr < end_aligned {
+        let idx = [
+            ((vaddr >> 39) & 0x1FF) as usize,
+            ((vaddr >> 30) & 0x1FF) as usize,
+            ((vaddr >> 21) & 0x1FF) as usize,
+            ((vaddr >> 12) & 0x1FF) as usize,
+        ];
+        let mut table_phys = cr3_phys;
+        for (level, &i) in idx.iter().enumerate() {
+            let table: &mut PageTable = unsafe { &mut *((table_phys + hhdm) as *mut PageTable) };
+            if level < 3 {
+                table_phys = table[i].addr().as_u64();
+            } else {
+                let mut flags = table[i].flags();
+                flags.set(PageTableFlags::WRITABLE, new_writable);
+                if nx_ok {
+                    flags.set(PageTableFlags::NO_EXECUTE, new_no_exec);
+                }
+                let paddr = table[i].addr();
+                table[i].set_addr(paddr, flags);
+            }
+        }
+        if is_active {
+            tlb::flush(VirtAddr::new(vaddr));
+        }
+        vaddr += PAGE_SIZE;
+    }
+
+    Ok(first_old_protect.unwrap_or(0x04))
 }
 
 fn user_page_ok(cr3: u64, hhdm: u64, vaddr: u64, need_write: bool) -> bool {

@@ -108,7 +108,190 @@ const OP_GET_DEVICE_CAPS: u32 = 0x0001_0055;
 const OP_GET_MODULE_FILENAME: u32 = 0x0001_0056;
 const OP_GET_TEMP_PATH: u32 = 0x0001_0057;
 const OP_GET_FULL_PATH: u32 = 0x0001_0058;
+const OP_GET_LAST_ERROR: u32 = 0x0001_0059;
+const OP_SET_LAST_ERROR: u32 = 0x0001_005A;
+const OP_GET_CURRENT_THREAD_ID: u32 = 0x0001_005B;
+const OP_WAIT_FOR_SINGLE_OBJECT: u32 = 0x0001_005C;
+const OP_EXIT_THREAD: u32 = 0x0001_005D;
+const OP_TLS_ALLOC: u32 = 0x0001_005E;
+const OP_TLS_SET_VALUE: u32 = 0x0001_005F;
+const OP_TLS_GET_VALUE: u32 = 0x0001_0060;
+const OP_TLS_FREE: u32 = 0x0001_0061;
+const OP_INIT_CRITICAL_SECTION: u32 = 0x0001_0062;
+const OP_ENTER_CRITICAL_SECTION: u32 = 0x0001_0063;
+const OP_LEAVE_CRITICAL_SECTION: u32 = 0x0001_0064;
+const OP_DELETE_CRITICAL_SECTION: u32 = 0x0001_0065;
+const OP_VIRTUAL_PROTECT: u32 = 0x0001_0066;
 const OP_UNKNOWN_API: u32 = 0x0001_00FF;
+
+const WIN_THREAD_TRAMPOLINE_ADDR: u64 = WIN_STUB_BASE + 0x0F80;
+const WIN_THREAD_HANDLE_BASE: u64 = 0x4000_0000;
+const WIN_ERROR_SUCCESS: u32 = 0;
+const WIN_ERROR_INVALID_HANDLE: u32 = 6;
+const WIN_ERROR_NOT_ENOUGH_MEMORY: u32 = 8;
+const WIN_ERROR_INVALID_PARAMETER: u32 = 87;
+const WIN_ERROR_NO_MORE_ITEMS: u32 = 259;
+const WIN_ERROR_INVALID_ADDRESS: u32 = 487;
+const WIN_ERROR_NOACCESS: u32 = 998;
+const WAIT_OBJECT_0: i64 = 0;
+const WAIT_TIMEOUT: i64 = 0x0000_0102;
+const WAIT_FAILED: i64 = 0xFFFF_FFFF;
+const TLS_OUT_OF_INDEXES: i64 = 0xFFFF_FFFF;
+const TLS_MAX_SLOTS: usize = 64;
+
+struct WinThreadObj {
+    tid: u64,
+    cr3: u64,
+    alive: bool,
+    exited: bool,
+    exit_code: u32,
+    handle_refs: usize,
+    waiters: Vec<u64>,
+}
+
+struct WinThreadHandle {
+    handle: u64,
+    cr3: u64,
+    tid: u64,
+}
+
+struct TlsProcessState {
+    cr3: u64,
+    allocated: [bool; TLS_MAX_SLOTS],
+    generation: [u32; TLS_MAX_SLOTS],
+}
+
+struct TlsThreadState {
+    tid: u64,
+    cr3: u64,
+    slots: [(u32, u64); TLS_MAX_SLOTS],
+}
+
+struct CriticalSectionObj {
+    cr3: u64,
+    ptr: u64,
+    owner_tid: u64,
+    recursion: u32,
+    waiters: Vec<u64>,
+}
+
+struct WinSyncState {
+    next_handle: u64,
+    thread_objs: Vec<WinThreadObj>,
+    thread_handles: Vec<WinThreadHandle>,
+    tls_procs: Vec<TlsProcessState>,
+    tls_threads: Vec<TlsThreadState>,
+    crit_sections: Vec<CriticalSectionObj>,
+    logged_unknown: Vec<String>,
+}
+
+impl WinSyncState {
+    const fn new() -> Self {
+        Self {
+            next_handle: 1,
+            thread_objs: Vec::new(),
+            thread_handles: Vec::new(),
+            tls_procs: Vec::new(),
+            tls_threads: Vec::new(),
+            crit_sections: Vec::new(),
+            logged_unknown: Vec::new(),
+        }
+    }
+}
+
+static WIN_SYNC: spin::Mutex<WinSyncState> = spin::Mutex::new(WinSyncState::new());
+
+fn log_unknown_api_once(label: &str) {
+    let should_log = {
+        let mut st = WIN_SYNC.lock();
+        if st.logged_unknown.iter().any(|s| s == label) {
+            false
+        } else {
+            if st.logged_unknown.len() < 128 {
+                st.logged_unknown.push(String::from(label));
+            }
+            true
+        }
+    };
+    if should_log {
+        serial_println!("[Win32] API nao implementada (1a ocorrencia): {}", label);
+    }
+}
+
+pub fn notify_thread_exit(tid: u64, exit_code: i64) {
+    let waiters_to_wake = {
+        let mut st = WIN_SYNC.lock();
+        st.tls_threads.retain(|t| t.tid != tid);
+        let mut wake = Vec::new();
+        if let Some(pos) = st.thread_objs.iter().position(|o| o.tid == tid) {
+            let obj = &mut st.thread_objs[pos];
+            obj.alive = false;
+            obj.exited = true;
+            obj.exit_code = exit_code as u32;
+            wake = core::mem::take(&mut obj.waiters);
+            if obj.handle_refs == 0 {
+                st.thread_objs.swap_remove(pos);
+            }
+        }
+        wake
+    };
+    for w in waiters_to_wake {
+        sched::wake_object_waiter(w);
+    }
+}
+
+pub fn cleanup_win32_process(cr3: u64) {
+    let waiters_to_wake = {
+        let mut st = WIN_SYNC.lock();
+        let mut wake = Vec::new();
+        st.thread_handles.retain(|h| h.cr3 != cr3);
+        st.thread_objs.retain(|o| {
+            if o.cr3 == cr3 {
+                wake.extend_from_slice(&o.waiters);
+                false
+            } else {
+                true
+            }
+        });
+        st.tls_procs.retain(|p| p.cr3 != cr3);
+        st.tls_threads.retain(|t| t.cr3 != cr3);
+        st.crit_sections.retain(|cs| {
+            if cs.cr3 == cr3 {
+                wake.extend_from_slice(&cs.waiters);
+                false
+            } else {
+                true
+            }
+        });
+        wake
+    };
+    for w in waiters_to_wake {
+        sched::wake_object_waiter(w);
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ImportStatus {
+    Implemented,
+    Simulated,
+    Missing,
+}
+
+fn classify_win32_api(name: &str) -> ImportStatus {
+    let op = resolve_win32_op(name);
+    match op {
+        OP_UNKNOWN_API => ImportStatus::Missing,
+        OP_RETURN_ONE | OP_VIRTUAL_FREE | OP_LOAD_LIBRARY | OP_REG_OPEN_KEY | OP_REG_CLOSE_KEY => {
+            ImportStatus::Simulated
+        }
+        OP_VIRTUAL_ALLOC if name == "HeapAlloc" => ImportStatus::Simulated,
+        OP_EXIT_PROCESS if name == "PostQuitMessage" => ImportStatus::Simulated,
+        OP_BITBLT | OP_GET_WINDOW_RECT | OP_GET_TEXT_EXTENT | OP_CREATE_SOLID_BRUSH => {
+            ImportStatus::Simulated
+        }
+        _ => ImportStatus::Implemented,
+    }
+}
 
 static WIN_ENV: spin::Mutex<Vec<(String, String)>> = spin::Mutex::new(Vec::new());
 
@@ -260,20 +443,26 @@ pub fn probe_pe(name: &str, pe: &[u8]) -> Vec<String> {
         None
     };
 
-    let mut supported = 0usize;
+    let mut implemented = 0usize;
+    let mut simulated = 0usize;
     let mut missing = 0usize;
+    let mut external = 0usize;
     let mut dlls = Vec::new();
+    let mut details = Vec::new();
     let Some(mut imp_off) = rva_to_off(imp_rva) else { return out; };
     while imp_off + 20 <= pe.len() {
         let orig_thunk = rd_u32(pe, imp_off) as u64;
         let name_rva = rd_u32(pe, imp_off + 12) as u64;
         let first_thunk = rd_u32(pe, imp_off + 16) as u64;
         if name_rva == 0 { break; }
-        if let Some(no) = rva_to_off(name_rva) {
+        let dname = if let Some(no) = rva_to_off(name_rva) {
             let end = pe[no..].iter().position(|&b| b == 0).unwrap_or(0).min(64);
-            let dname = String::from_utf8_lossy(&pe[no..no + end]).to_string();
-            dlls.push(dname);
-        }
+            String::from_utf8_lossy(&pe[no..no + end]).to_string()
+        } else {
+            String::from("(dll?)")
+        };
+        let is_builtin = is_builtin_win32_dll(&dname);
+        dlls.push(if is_builtin { dname.clone() } else { format!("{}[ext]", dname) });
         let thunk_rva = if orig_thunk != 0 { orig_thunk } else { first_thunk };
         if let Some(mut to) = rva_to_off(thunk_rva) {
             let stride = if magic == 0x020B { 8 } else { 4 };
@@ -281,14 +470,38 @@ pub fn probe_pe(name: &str, pe: &[u8]) -> Vec<String> {
                 let val = if stride == 8 { rd_u64(pe, to) } else { rd_u32(pe, to) as u64 };
                 if val == 0 { break; }
                 let is_ord = if stride == 8 { (val >> 63) != 0 } else { (val >> 31) != 0 };
-                if !is_ord {
-                    if let Some(ho) = rva_to_off((val & 0x7FFF_FFFF) + 2) {
-                        let end = pe[ho..].iter().position(|&b| b == 0).unwrap_or(0).min(64);
-                        let fname = core::str::from_utf8(&pe[ho..ho + end]).unwrap_or("");
-                        if resolve_win32_op(fname) != OP_UNKNOWN_API {
-                            supported += 1;
-                        } else {
+                if !is_builtin {
+                    external += 1;
+                    if details.len() < 24 {
+                        if is_ord {
+                            details.push(format!("  [EXT] {}!#{}", dname, val & 0xFFFF));
+                        } else if let Some(ho) = rva_to_off((val & 0x7FFF_FFFF) + 2) {
+                            let end = pe[ho..].iter().position(|&b| b == 0).unwrap_or(0).min(64);
+                            let fname = core::str::from_utf8(&pe[ho..ho + end]).unwrap_or("?");
+                            details.push(format!("  [EXT] {}!{}", dname, fname));
+                        }
+                    }
+                } else if is_ord {
+                    missing += 1;
+                    if details.len() < 24 {
+                        details.push(format!("  [AUS] {}!#{} (ordinal)", dname, val & 0xFFFF));
+                    }
+                } else if let Some(ho) = rva_to_off((val & 0x7FFF_FFFF) + 2) {
+                    let end = pe[ho..].iter().position(|&b| b == 0).unwrap_or(0).min(64);
+                    let fname = core::str::from_utf8(&pe[ho..ho + end]).unwrap_or("");
+                    match classify_win32_api(fname) {
+                        ImportStatus::Implemented => implemented += 1,
+                        ImportStatus::Simulated => {
+                            simulated += 1;
+                            if details.len() < 24 {
+                                details.push(format!("  [SIM] {}!{}", dname, fname));
+                            }
+                        }
+                        ImportStatus::Missing => {
                             missing += 1;
+                            if details.len() < 24 {
+                                details.push(format!("  [AUS] {}!{}", dname, fname));
+                            }
                         }
                     }
                 }
@@ -298,7 +511,11 @@ pub fn probe_pe(name: &str, pe: &[u8]) -> Vec<String> {
         imp_off += 20;
     }
     out.push(format!("DLLs ({}): {}", dlls.len(), dlls.join(", ")));
-    out.push(format!("APIs Win32: {} suportadas | {} faltantes", supported, missing));
+    out.push(format!(
+        "APIs: {} impl | {} sim/parcial | {} ausentes | {} ext(verificar)",
+        implemented, simulated, missing, external
+    ));
+    out.extend(details);
     out
 }
 
@@ -399,12 +616,21 @@ fn resolve_win32_op(name: &str) -> u32 {
         | "ShowWindow" | "GetDC" | "BeginPaint" | "DeleteObject" | "TranslateMessage" | "DispatchMessageA"
         | "SetBkMode" | "RegisterClassA" | "RegisterClassExA" | "LoadCursorA" | "LoadIconA"
         | "GetModuleHandleA" | "GetModuleHandleW" | "GetProcessHeap" | "HeapFree"
-        | "InitializeCriticalSection" | "EnterCriticalSection" | "LeaveCriticalSection"
-        | "GetCurrentThreadId" | "QueryPerformanceCounter" | "QueryPerformanceFrequency"
+        | "QueryPerformanceCounter" | "QueryPerformanceFrequency"
         | "PlaySoundA" | "SetTimer" | "KillTimer"
-        | "VirtualProtect" | "TlsAlloc" | "TlsSetValue" | "TlsGetValue"
         | "CoInitialize" | "CoInitializeEx" | "CoUninitialize" => OP_RETURN_ONE,
-        "WaitForSingleObject" => OP_SLEEP,
+        "InitializeCriticalSection" => OP_INIT_CRITICAL_SECTION,
+        "EnterCriticalSection" => OP_ENTER_CRITICAL_SECTION,
+        "LeaveCriticalSection" => OP_LEAVE_CRITICAL_SECTION,
+        "DeleteCriticalSection" => OP_DELETE_CRITICAL_SECTION,
+        "GetCurrentThreadId" => OP_GET_CURRENT_THREAD_ID,
+        "VirtualProtect" => OP_VIRTUAL_PROTECT,
+        "TlsAlloc" => OP_TLS_ALLOC,
+        "TlsSetValue" => OP_TLS_SET_VALUE,
+        "TlsGetValue" => OP_TLS_GET_VALUE,
+        "TlsFree" => OP_TLS_FREE,
+        "WaitForSingleObject" => OP_WAIT_FOR_SINGLE_OBJECT,
+        "ExitThread" => OP_EXIT_THREAD,
         "HeapAlloc" => OP_VIRTUAL_ALLOC,
         "PostQuitMessage" => OP_EXIT_PROCESS,
         "BitBlt" => OP_BITBLT,
@@ -421,7 +647,9 @@ fn resolve_win32_op(name: &str) -> u32 {
         "FindClose" | "SystemParametersInfoA" | "SystemParametersInfoW" => OP_RETURN_ONE,
         "RegDeleteValueA" | "RegDeleteValueW" => OP_REG_DELETE_VALUE,
         "RegEnumValueA" | "RegEnumKeyExA" => OP_REG_ENUM_VALUE,
-        "DefWindowProcA" | "GetLastError" | "SetLastError" | "IsDebuggerPresent"
+        "GetLastError" => OP_GET_LAST_ERROR,
+        "SetLastError" => OP_SET_LAST_ERROR,
+        "DefWindowProcA" | "IsDebuggerPresent"
         | "GetKeyState" | "GetAsyncKeyState" => OP_UNKNOWN_API,
         "WSAStartup" => OP_WSA_STARTUP,
         "WSACleanup" => OP_WSA_CLEANUP,
@@ -796,7 +1024,12 @@ pub fn spawn_pe_with_env(
                     let lookup = ((image_base + ilt_rva + idx * 8) as *const u64).read();
                     if lookup == 0 { break; }
                     if (lookup & (1u64 << 63)) == 0 {
-                        let fn_name = read_cstr_raw((image_base + (lookup & 0x7FFF_FFFF) + 2) as *const u8, 64);
+                        let hn_rva = lookup & 0x7FFF_FFFF;
+                        if hn_rva + 2 >= size_of_image as u64 {
+                            serial_println!("[Win32] Import Hint/Name RVA fora da imagem: {:#x}", hn_rva);
+                            break;
+                        }
+                        let fn_name = read_cstr_raw((image_base + hn_rva + 2) as *const u8, 64);
                         let target_addr = if let Some(dll) = ext_dll {
                             find_dll_export(dll, &fn_name).unwrap_or_else(|| {
                                 serial_println!("[Win32] Export ausente: {}!{}", dll_name, fn_name);
@@ -854,6 +1087,20 @@ pub fn spawn_pe_with_env(
             emit(p, &mut k, &[0xFF, 0xE0]);
             final_entry_rip = boot_stub;
         }
+
+        // Trampolim reentrante de entrada para threads criadas via CreateThread (ABI Microsoft x64):
+        // Pilha inicial da thread: [rsp]=lpParameter, [rsp+8]=lpStartAddress.
+        let mut tcode = [0x90u8; 24];
+        tcode[0] = 0x59;                                     // pop rcx (lpParameter)
+        tcode[1] = 0x58;                                     // pop rax (lpStartAddress)
+        tcode[2..6].copy_from_slice(&[0x48, 0x83, 0xEC, 0x20]); // sub rsp, 32 (shadow space, RSP%16==0)
+        tcode[6..8].copy_from_slice(&[0xFF, 0xD0]);          // call rax
+        tcode[8..11].copy_from_slice(&[0x49, 0x89, 0xC2]);   // mov r10, rax (exit code)
+        tcode[11] = 0xB8;                                    // mov eax, OP_EXIT_THREAD
+        tcode[12..16].copy_from_slice(&OP_EXIT_THREAD.to_le_bytes());
+        tcode[16..18].copy_from_slice(&[0x0F, 0x05]);        // syscall
+        tcode[18] = 0xF4;                                    // hlt
+        core::ptr::copy_nonoverlapping(tcode.as_ptr(), WIN_THREAD_TRAMPOLINE_ADDR as *mut u8, tcode.len());
 
         (user_rsp as *mut u64).write(exit_fallback_stub);
         vmm::switch_cr3(prev_cr3);
@@ -1043,7 +1290,25 @@ pub fn handle_win32_call(regs: &SyscallRegs) -> i64 {
 
         // KERNEL32!CloseHandle(hObject)
         OP_CLOSE_HANDLE => {
-            let fd = regs.r10 as usize;
+            let hval = regs.r10;
+            if hval >= WIN_THREAD_HANDLE_BASE {
+                let cr3 = vmm::current_cr3();
+                let mut st = WIN_SYNC.lock();
+                if let Some(hpos) = st.thread_handles.iter().position(|h| h.handle == hval && h.cr3 == cr3) {
+                    let tid = st.thread_handles.swap_remove(hpos).tid;
+                    if let Some(opos) = st.thread_objs.iter().position(|o| o.tid == tid) {
+                        st.thread_objs[opos].handle_refs = st.thread_objs[opos].handle_refs.saturating_sub(1);
+                        if !st.thread_objs[opos].alive && st.thread_objs[opos].handle_refs == 0 {
+                            st.thread_objs.swap_remove(opos);
+                        }
+                    }
+                    return 1;
+                }
+                drop(st);
+                sched::set_last_error(WIN_ERROR_INVALID_HANDLE);
+                return 0;
+            }
+            let fd = hval as usize;
             if fd <= 2 {
                 return 1;
             }
@@ -1052,7 +1317,10 @@ pub fn handle_win32_call(regs: &SyscallRegs) -> i64 {
                     let _ = h.lock().flush();
                     1
                 }
-                None => 0,
+                None => {
+                    sched::set_last_error(WIN_ERROR_INVALID_HANDLE);
+                    0
+                }
             }
         }
 
@@ -1125,8 +1393,334 @@ pub fn handle_win32_call(regs: &SyscallRegs) -> i64 {
             }
         }
 
-        OP_GET_CURRENT_PID => sched::current_pid() as i64,
+        OP_GET_CURRENT_PID => sched::with_current_mut(|p| p.tgid).unwrap_or(sched::current_pid()) as i64,
+        OP_GET_CURRENT_THREAD_ID => sched::current_pid() as i64,
+        OP_GET_LAST_ERROR => sched::get_last_error() as i64,
+        OP_SET_LAST_ERROR => {
+            sched::set_last_error(regs.r10 as u32);
+            0
+        }
+        OP_EXIT_THREAD => sched::exit_current(regs.r10 as i32 as i64),
         OP_GET_TICK_COUNT => (idt::ticks() * 10) as i64,
+
+        // KERNEL32!WaitForSingleObject(hHandle=r10, dwMilliseconds=rdx)
+        OP_WAIT_FOR_SINGLE_OBJECT => {
+            let hval = regs.r10;
+            let ms = regs.rdx as u32;
+            let cr3 = vmm::current_cr3();
+            let cur_tid = sched::current_pid();
+
+            if hval < WIN_THREAD_HANDLE_BASE {
+                if (hval as usize) <= 2 || sched::get_fd(hval as usize).is_some() {
+                    return WAIT_OBJECT_0;
+                }
+                sched::set_last_error(WIN_ERROR_INVALID_HANDLE);
+                return WAIT_FAILED;
+            }
+
+            let Some(target_tid) = ({
+                let st = WIN_SYNC.lock();
+                st.thread_handles.iter().find(|h| h.handle == hval && h.cr3 == cr3).map(|h| h.tid)
+            }) else {
+                sched::set_last_error(WIN_ERROR_INVALID_HANDLE);
+                return WAIT_FAILED;
+            };
+
+            let deadline = match ms {
+                0xFFFF_FFFF => None, // INFINITE
+                0 => Some(0),
+                m => Some(idt::ticks().saturating_add((m as u64).div_ceil(10).max(1))),
+            };
+
+            loop {
+                sched::clear_wake_pending();
+                let signaled = {
+                    let mut st = WIN_SYNC.lock();
+                    let Some(obj) = st.thread_objs.iter_mut().find(|o| o.tid == target_tid) else {
+                        return WAIT_OBJECT_0;
+                    };
+                    if obj.exited {
+                        obj.waiters.retain(|&w| w != cur_tid);
+                        true
+                    } else if ms == 0 {
+                        return WAIT_TIMEOUT;
+                    } else if let Some(dl) = deadline && idt::ticks() >= dl {
+                        obj.waiters.retain(|&w| w != cur_tid);
+                        return WAIT_TIMEOUT;
+                    } else {
+                        if !obj.waiters.contains(&cur_tid) {
+                            obj.waiters.push(cur_tid);
+                        }
+                        false
+                    }
+                };
+                if signaled {
+                    return WAIT_OBJECT_0;
+                }
+                sched::park_for_object(deadline);
+            }
+        }
+
+        // KERNEL32!TlsAlloc()
+        OP_TLS_ALLOC => {
+            let cr3 = vmm::current_cr3();
+            let mut st = WIN_SYNC.lock();
+            let proc = if let Some(p) = st.tls_procs.iter_mut().find(|p| p.cr3 == cr3) {
+                p
+            } else {
+                st.tls_procs.push(TlsProcessState {
+                    cr3,
+                    allocated: [false; TLS_MAX_SLOTS],
+                    generation: [0; TLS_MAX_SLOTS],
+                });
+                st.tls_procs.last_mut().unwrap()
+            };
+            if let Some(idx) = proc.allocated.iter().position(|&a| !a) {
+                proc.allocated[idx] = true;
+                let g = proc.generation[idx].wrapping_add(1);
+                proc.generation[idx] = if g == 0 { 1 } else { g };
+                idx as i64
+            } else {
+                drop(st);
+                sched::set_last_error(WIN_ERROR_NO_MORE_ITEMS);
+                TLS_OUT_OF_INDEXES
+            }
+        }
+
+        // KERNEL32!TlsSetValue(dwTlsIndex=r10, lpTlsValue=rdx)
+        OP_TLS_SET_VALUE => {
+            let idx = regs.r10 as u32 as usize;
+            let val = regs.rdx;
+            if idx >= TLS_MAX_SLOTS {
+                sched::set_last_error(WIN_ERROR_INVALID_PARAMETER);
+                return 0;
+            }
+            let cr3 = vmm::current_cr3();
+            let tid = sched::current_pid();
+            let mut st = WIN_SYNC.lock();
+            let Some(slot_gen) = st.tls_procs.iter().find(|p| p.cr3 == cr3).and_then(|p| {
+                if p.allocated[idx] { Some(p.generation[idx]) } else { None }
+            }) else {
+                drop(st);
+                sched::set_last_error(WIN_ERROR_INVALID_PARAMETER);
+                return 0;
+            };
+            if let Some(ts) = st.tls_threads.iter_mut().find(|t| t.tid == tid) {
+                ts.slots[idx] = (slot_gen, val);
+            } else {
+                let mut slots = [(0u32, 0u64); TLS_MAX_SLOTS];
+                slots[idx] = (slot_gen, val);
+                st.tls_threads.push(TlsThreadState { tid, cr3, slots });
+            }
+            1
+        }
+
+        // KERNEL32!TlsGetValue(dwTlsIndex=r10)
+        OP_TLS_GET_VALUE => {
+            let idx = regs.r10 as u32 as usize;
+            if idx >= TLS_MAX_SLOTS {
+                sched::set_last_error(WIN_ERROR_INVALID_PARAMETER);
+                return 0;
+            }
+            let cr3 = vmm::current_cr3();
+            let tid = sched::current_pid();
+            let st = WIN_SYNC.lock();
+            let Some(slot_gen) = st.tls_procs.iter().find(|p| p.cr3 == cr3).and_then(|p| {
+                if p.allocated[idx] { Some(p.generation[idx]) } else { None }
+            }) else {
+                drop(st);
+                sched::set_last_error(WIN_ERROR_INVALID_PARAMETER);
+                return 0;
+            };
+            let val = st.tls_threads.iter()
+                .find(|t| t.tid == tid)
+                .map(|t| t.slots[idx])
+                .filter(|&(g, _)| g == slot_gen)
+                .map(|(_, v)| v)
+                .unwrap_or(0);
+            drop(st);
+            // Contrato oficial Win32: TlsGetValue zera LastError em caso de sucesso!
+            sched::set_last_error(WIN_ERROR_SUCCESS);
+            val as i64
+        }
+
+        // KERNEL32!TlsFree(dwTlsIndex=r10)
+        OP_TLS_FREE => {
+            let idx = regs.r10 as u32 as usize;
+            if idx >= TLS_MAX_SLOTS {
+                sched::set_last_error(WIN_ERROR_INVALID_PARAMETER);
+                return 0;
+            }
+            let cr3 = vmm::current_cr3();
+            let mut st = WIN_SYNC.lock();
+            let Some(proc) = st.tls_procs.iter_mut().find(|p| p.cr3 == cr3) else {
+                drop(st);
+                sched::set_last_error(WIN_ERROR_INVALID_PARAMETER);
+                return 0;
+            };
+            if !proc.allocated[idx] {
+                drop(st);
+                sched::set_last_error(WIN_ERROR_INVALID_PARAMETER);
+                return 0;
+            }
+            proc.allocated[idx] = false;
+            let g = proc.generation[idx].wrapping_add(1);
+            proc.generation[idx] = if g == 0 { 1 } else { g };
+            1
+        }
+
+        // KERNEL32!InitializeCriticalSection(lpCriticalSection=r10)
+        OP_INIT_CRITICAL_SECTION => {
+            let cs_ptr = regs.r10;
+            if cs_ptr == 0 || !vmm::user_range_ok(cs_ptr, 40, true) {
+                sched::set_last_error(WIN_ERROR_INVALID_PARAMETER);
+                return 0;
+            }
+            let _ = uaccess::write_bytes(cs_ptr, &[0u8; 40]);
+            let cr3 = vmm::current_cr3();
+            let mut st = WIN_SYNC.lock();
+            if let Some(cs) = st.crit_sections.iter_mut().find(|c| c.cr3 == cr3 && c.ptr == cs_ptr) {
+                cs.owner_tid = 0;
+                cs.recursion = 0;
+                cs.waiters.clear();
+            } else {
+                st.crit_sections.push(CriticalSectionObj {
+                    cr3,
+                    ptr: cs_ptr,
+                    owner_tid: 0,
+                    recursion: 0,
+                    waiters: Vec::new(),
+                });
+            }
+            0
+        }
+
+        // KERNEL32!EnterCriticalSection(lpCriticalSection=r10)
+        OP_ENTER_CRITICAL_SECTION => {
+            let cs_ptr = regs.r10;
+            if cs_ptr == 0 {
+                sched::set_last_error(WIN_ERROR_INVALID_PARAMETER);
+                return 0;
+            }
+            let cr3 = vmm::current_cr3();
+            let cur_tid = sched::current_pid();
+            loop {
+                sched::clear_wake_pending();
+                let acquired = {
+                    let mut st = WIN_SYNC.lock();
+                    let Some(cs) = st.crit_sections.iter_mut().find(|c| c.cr3 == cr3 && c.ptr == cs_ptr) else {
+                        drop(st);
+                        serial_println!("[Win32] EnterCriticalSection em ponteiro nao inicializado {:#x}", cs_ptr);
+                        sched::set_last_error(WIN_ERROR_INVALID_PARAMETER);
+                        return 0;
+                    };
+                    if cs.owner_tid == 0 {
+                        cs.owner_tid = cur_tid;
+                        cs.recursion = 1;
+                        cs.waiters.retain(|&w| w != cur_tid);
+                        true
+                    } else if cs.owner_tid == cur_tid {
+                        cs.recursion = cs.recursion.saturating_add(1);
+                        true
+                    } else {
+                        if !cs.waiters.contains(&cur_tid) {
+                            cs.waiters.push(cur_tid);
+                        }
+                        false
+                    }
+                };
+                if acquired {
+                    return 0;
+                }
+                sched::park_for_object(None);
+            }
+        }
+
+        // KERNEL32!LeaveCriticalSection(lpCriticalSection=r10)
+        OP_LEAVE_CRITICAL_SECTION => {
+            let cs_ptr = regs.r10;
+            let cr3 = vmm::current_cr3();
+            let cur_tid = sched::current_pid();
+            let next_waiter = {
+                let mut st = WIN_SYNC.lock();
+                let Some(cs) = st.crit_sections.iter_mut().find(|c| c.cr3 == cr3 && c.ptr == cs_ptr) else {
+                    drop(st);
+                    sched::set_last_error(WIN_ERROR_INVALID_PARAMETER);
+                    return 0;
+                };
+                if cs.owner_tid != cur_tid {
+                    drop(st);
+                    serial_println!("[Win32] LeaveCriticalSection fora da thread proprietaria ({:#x})", cs_ptr);
+                    return 0;
+                }
+                cs.recursion = cs.recursion.saturating_sub(1);
+                if cs.recursion == 0 {
+                    cs.owner_tid = 0;
+                    if !cs.waiters.is_empty() {
+                        Some(cs.waiters.remove(0))
+                    } else {
+                        None
+                    }
+                } else {
+                    None
+                }
+            };
+            if let Some(w) = next_waiter {
+                sched::wake_object_waiter(w);
+            }
+            0
+        }
+
+        // KERNEL32!DeleteCriticalSection(lpCriticalSection=r10)
+        OP_DELETE_CRITICAL_SECTION => {
+            let cs_ptr = regs.r10;
+            let cr3 = vmm::current_cr3();
+            let waiters = {
+                let mut st = WIN_SYNC.lock();
+                if let Some(pos) = st.crit_sections.iter().position(|c| c.cr3 == cr3 && c.ptr == cs_ptr) {
+                    st.crit_sections.swap_remove(pos).waiters
+                } else {
+                    Vec::new()
+                }
+            };
+            for w in waiters {
+                sched::wake_object_waiter(w);
+            }
+            0
+        }
+
+        // KERNEL32!VirtualProtect(lpAddress=r10, dwSize=rdx, flNewProtect=r8, lpflOldProtect=r9)
+        OP_VIRTUAL_PROTECT => {
+            let addr = regs.r10;
+            let size = regs.rdx as usize;
+            let new_prot = regs.r8 as u32;
+            let old_ptr = regs.r9;
+            if old_ptr == 0 || !vmm::user_range_ok(old_ptr, 4, true) {
+                sched::set_last_error(WIN_ERROR_NOACCESS);
+                return 0;
+            }
+            let (writable, no_exec) = match new_prot {
+                0x02 => (false, true),  // PAGE_READONLY
+                0x04 => (true, true),   // PAGE_READWRITE
+                0x10 | 0x20 => (false, false), // PAGE_EXECUTE | PAGE_EXECUTE_READ
+                0x40 => (true, false),  // PAGE_EXECUTE_READWRITE
+                _ => {
+                    sched::set_last_error(WIN_ERROR_INVALID_PARAMETER);
+                    return 0;
+                }
+            };
+            let cr3 = vmm::current_cr3();
+            match vmm::protect_user_range(cr3, addr, size, writable, no_exec) {
+                Ok(old_prot) => {
+                    let _ = uaccess::write_u32(old_ptr, old_prot);
+                    1
+                }
+                Err(code) => {
+                    sched::set_last_error(code);
+                    0
+                }
+            }
+        }
 
         OP_VIRTUAL_ALLOC => {
             let size = (regs.rdx as usize).max(4096).min(1024 * 1024);
@@ -1451,24 +2045,52 @@ pub fn handle_win32_call(regs: &SyscallRegs) -> i64 {
         OP_CREATE_THREAD => {
             // CreateThread(lpAttrs=r10, dwStackSize=rdx, lpStartAddress=r8, lpParameter=r9, dwFlags=[rsp+40], lpThreadId=[rsp+48])
             let start_addr = regs.r8;
+            let param = regs.r9;
             let tid_ptr = uaccess::read_u64(regs.user_rsp + 48).unwrap_or(0);
-            if start_addr < 0x1000 { return 0; }
+            if start_addr < 0x1000 || !vmm::user_range_ok(start_addr, 1, false) {
+                sched::set_last_error(WIN_ERROR_INVALID_PARAMETER);
+                return 0;
+            }
             let cr3 = vmm::current_cr3();
             let tid = NEXT_WIN_PID.fetch_add(1, Ordering::Relaxed) + 1;
             let stack_base = 0x0000_0000_6800_0000u64 + ((tid & 0x3F) * 0x2_0000);
             let stack_size = 64 * 1024usize;
             if vmm::map_user_range_in_cr3(cr3, stack_base, stack_size).is_none() {
+                sched::set_last_error(WIN_ERROR_NOT_ENOUGH_MEMORY);
                 return 0;
             }
             let stack_top = stack_base + stack_size as u64 - 16;
-            match sched::spawn_thread_for_current(tid, start_addr, stack_top, 0, 0, false) {
+            if !uaccess::write_u64(stack_top, param) || !uaccess::write_u64(stack_top + 8, start_addr) {
+                sched::set_last_error(WIN_ERROR_INVALID_ADDRESS);
+                return 0;
+            }
+            match sched::spawn_thread_for_current(tid, WIN_THREAD_TRAMPOLINE_ADDR, stack_top, 0, 0, false) {
                 Ok(real_tid) => {
+                    let handle = {
+                        let mut st = WIN_SYNC.lock();
+                        let h = WIN_THREAD_HANDLE_BASE + st.next_handle;
+                        st.next_handle = st.next_handle.wrapping_add(1);
+                        st.thread_objs.push(WinThreadObj {
+                            tid: real_tid,
+                            cr3,
+                            alive: true,
+                            exited: false,
+                            exit_code: 0,
+                            handle_refs: 1,
+                            waiters: Vec::new(),
+                        });
+                        st.thread_handles.push(WinThreadHandle { handle: h, cr3, tid: real_tid });
+                        h
+                    };
                     if tid_ptr != 0 {
                         let _ = uaccess::write_u32(tid_ptr, real_tid as u32);
                     }
-                    real_tid as i64
+                    handle as i64
                 }
-                Err(_) => 0,
+                Err(_) => {
+                    sched::set_last_error(WIN_ERROR_NOT_ENOUGH_MEMORY);
+                    0
+                }
             }
         }
         OP_GET_ENV_VAR => {
@@ -1642,7 +2264,8 @@ pub fn handle_win32_call(regs: &SyscallRegs) -> i64 {
         }
 
         _ => {
-            serial_println!("[Win32] API nao mapeada (op={:#x})", regs.rax);
+            let label = format!("op={:#x}", regs.rax);
+            log_unknown_api_once(&label);
             0
         }
     }

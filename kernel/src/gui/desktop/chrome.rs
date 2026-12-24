@@ -122,7 +122,7 @@ impl Desktop {
 
         let title_str = self.window_title(id,sh);
         let tabs=matches!(id,WindowId::Explorer|WindowId::Console);
-        self.draw_text_aero_title(r.x + 34, r.y + 7, &title_str, 13, r.w.saturating_sub(if tabs{280}else{148}));
+        self.draw_text_aero_title_state(r.x + 34, r.y + 7, &title_str, 13, r.w.saturating_sub(if tabs{280}else{148}), is_active);
         if tabs {
             let x = Self::caption_rects(r)[0].x.saturating_sub(132);
             for (i, label) in ["+ Aba", "Trocar", "- Aba"].iter().enumerate() {
@@ -173,18 +173,23 @@ impl Desktop {
 
         // 7. Recesso interno branco nitido
         let (bx, bby, bw, bbh) = (r.x + border, r.y + top_h, r.w.saturating_sub(border * 2), r.h.saturating_sub(top_h + border));
-        let (recess_rim, recess_alpha) = if self.dark_theme {
-            ((180, 210, 240), 75)
-        } else {
-            ((255, 255, 255), 145)
+        let (recess_rim, recess_alpha) = match (self.dark_theme, is_active) {
+            (true, true) => ((212, 182, 255), 118),
+            (true, false) => ((162, 178, 202), 54),
+            (false, true) => ((232, 214, 255), 186),
+            (false, false) => ((216, 224, 236), 112),
         };
+        let recess_border = if is_active { (78, 56, 126) } else { (92, 108, 128) };
         self.fill_rect_alpha(bx.saturating_sub(1), bby.saturating_sub(1), bw + 2, bbh + 2, recess_rim, recess_alpha);
-        self.fill_rect(bx, bby, bw, bbh, (86, 118, 144));
+        self.fill_rect(bx, bby, bw, bbh, recess_border);
         let recess_bg = if self.dark_theme { (20, 26, 36) } else { (255, 255, 255) };
         self.fill_rect(bx + 1, bby + 1, bw.saturating_sub(2), bbh.saturating_sub(2), recess_bg);
 
         match id {
-            WindowId::Explorer => self.draw_explorer_content(bx, bby, bw, bbh),
+            WindowId::Explorer => {
+                self.draw_explorer_content(bx, bby, bw, bbh);
+                self.draw_explorer_addr_error(r);
+            }
             WindowId::SysMonitor => self.draw_welcome_center_content(bx, bby, bw, bbh),
             WindowId::Notepad => self.draw_notepad_content(bx, bby, bw, bbh),
             WindowId::Console => self.draw_console_inner(bx, bby, bw, bbh, sh),

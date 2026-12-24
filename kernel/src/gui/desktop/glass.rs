@@ -36,20 +36,52 @@ impl Desktop {
     pub(super) fn glass_frame(&mut self, id: WindowId, r: WindowRect, top: usize, active: bool) {
         let (tint, sky) = self.glass_tint_colors();
         let max = self.maximized[id.index()] && self.flip3d.is_none();
+        let hc = self.visual.contrast;
         let (w, h) = (r.w as i32, r.h as i32);
         let radius = if max { 0 } else { 7 };
-        let strength = if self.visual.contrast{self.aero.transparency.min(42)}else{self.aero.transparency};
+        let strength = if hc {
+            self.aero.transparency.min(36)
+        } else {
+            self.aero.transparency
+        };
+        // Upper titlebar specular reflection fades smoothly before crossing the full bar
+        let gloss_h = (top * 62 / 100).clamp(12, 26);
+        let top_lit_col = if hc {
+            (246, 226, 255)
+        } else {
+            gfx::lerp_rgb(sky, (226, 190, 255), 196)
+        };
+        let side_lit_col = if hc {
+            (226, 198, 255)
+        } else {
+            gfx::lerp_rgb(sky, (214, 184, 248), 162)
+        };
+        let inactive_lit_col = if hc {
+            (142, 150, 168)
+        } else {
+            (194, 200, 218)
+        };
         for j in 0..r.h.min(self.bar_y.saturating_sub(r.y)) {
             let edge_only = j >= top && j + 8 < r.h && r.w >= 16;
             let y = j as i32;
-            let gloss = if j < 16 { (16 - j) as u32 * 7 } else { 0 };
-            let top_gloss = if j == 1 && active { 170 } else { 0 };
-            let base = if max {
-                (11, 18, 27)
-            } else if active {
-                gfx::lerp_rgb(tint, sky, gloss)
+            let gloss = if j >= 2 && j < gloss_h {
+                let rem = (gloss_h - j) as u32;
+                let denom = (gloss_h.saturating_sub(2)).max(1) as u32;
+                (rem * rem * 116) / (denom * denom)
             } else {
-                gfx::lerp_rgb((94, 109, 126), tint, 35)
+                0
+            };
+            let top_band = if j == 2 && active { 140 } else if j == 3 && active { 72 } else { 0 };
+            let base = if max {
+                if active {
+                    gfx::lerp_rgb((18, 16, 30), tint, 62)
+                } else {
+                    gfx::lerp_rgb((24, 26, 36), tint, 24)
+                }
+            } else if active {
+                gfx::lerp_rgb(tint, sky, gloss / 2)
+            } else {
+                gfx::lerp_rgb((82, 92, 108), tint, 28)
             };
             let count = if edge_only { 16 } else { r.w };
             for i in 0..count {
@@ -76,37 +108,48 @@ impl Desktop {
                     (radius - 2).max(0),
                 );
                 let (c, a) = if rim < 160 {
-                    (if active { (28, 22, 48) } else { (32, 34, 48) }, if active { 228 } else { 142 })
+                    // 1. Crisp outer dark border
+                    if active {
+                        ((16, 12, 28), 240u32)
+                    } else {
+                        ((32, 36, 48), 156u32)
+                    }
                 } else if lip < 160 {
-                    (
-                        if active { gfx::lerp_rgb(sky, (238, 228, 255), 186) } else { (198, 200, 218) },
-                        if max {
-                            58
-                        } else if active {
-                            226
+                    // 2. Inner lit hairline (luminous amethyst on active window, neutral on background)
+                    if active {
+                        let col = if j <= 2 { top_lit_col } else { side_lit_col };
+                        let alpha = if hc {
+                            255
+                        } else if max {
+                            if j <= 2 { 210 } else { 78 }
+                        } else if j <= 2 {
+                            248
                         } else {
-                            68
-                        },
-                    )
+                            204
+                        };
+                        (col, alpha)
+                    } else {
+                        (inactive_lit_col, if hc { 128 } else { 88 })
+                    }
                 } else {
-                    // Slanted highlights follow the same plane across the title and side rails.
+                    // 3. Soft diagonal sheen + fading upper titlebar specular reflection
                     let u = (x + 2 * y / 3) * 1000 / w.max(1);
                     let streak = match u {
-                        60..=185 => (186 - u) * 70 / 126,
-                        202..=222 => 26,
-                        525..=765 => (u - 525) * 43 / 240,
-                        775..=820 => 20,
+                        60..=185 => (186 - u) * 62 / 126,
+                        202..=222 => 22,
+                        525..=765 => (u - 525) * 38 / 240,
+                        775..=820 => 16,
                         _ => 0,
                     };
                     let shine = if max {
-                        gloss / 4
+                        if active { gloss / 2 } else { gloss / 5 }
                     } else if !active {
-                        gloss / 6
+                        gloss / 4
                     } else {
-                        gloss + streak as u32 + if j + 4 >= r.h { 38 } else { 0 }
+                        gloss + streak as u32 + if j + 4 >= r.h { 32 } else { 0 }
                     };
-                    let c = gfx::lerp_rgb(base, (253, 255, 255), shine + top_gloss);
-                    // Micro-textura determinística no vidro fosco para evitar banding em degradês.
+                    let c = gfx::lerp_rgb(base, (253, 255, 255), (shine + top_band).min(210));
+                    // Subtle deterministic frost micro-grain to eliminate gradient banding
                     let grain = (((dx.wrapping_mul(17) ^ j.wrapping_mul(31)) & 3) as i32) - 1;
                     let c = (
                         (c.0 as i32 + grain).clamp(0, 255) as u8,
@@ -114,11 +157,11 @@ impl Desktop {
                         (c.2 as i32 + grain).clamp(0, 255) as u8,
                     );
                     let opacity = if max {
-                        229
+                        if active { 232 } else { 216 }
                     } else if active {
-                        63 + shine / 3
+                        72 + (shine / 3).min(78)
                     } else {
-                        46 + shine / 4
+                        48 + (shine / 4).min(36)
                     };
                     (c, 255 - (255 - opacity) * strength / 100)
                 };

@@ -28,7 +28,24 @@ macro_rules! photo {
         }
     };
 }
-const PHOTOS: [Photo; 7] = [
+macro_rules! yasmin_photo {
+    ($n:literal, $title:literal) => {
+        Photo {
+            title: $title,
+            compressed: include_bytes!(concat!(
+                "../../../assets/wallpapers/vista-beta/yasmin_wp_",
+                $n,
+                ".qoz"
+            )),
+            thumb: include_bytes!(concat!(
+                "../../../assets/wallpapers/vista-beta/yasmin_wp_",
+                $n,
+                ".qoi"
+            )),
+        }
+    };
+}
+const PHOTOS: [Photo; 19] = [
     photo!("35", "Floresta Gelada"),
     photo!("32", "Cânion ao Pôr do Sol"),
     photo!("20", "Bosque à Janela"),
@@ -36,7 +53,47 @@ const PHOTOS: [Photo; 7] = [
     photo!("13", "Flor Dourada"),
     photo!("15", "Estrada nas Colinas"),
     photo!("3", "Vidros Coloridos"),
+    yasmin_photo!("01", "Peixe Dourado"),
+    yasmin_photo!("02", "Monte Fuji"),
+    yasmin_photo!("03", "Bosque de Lavanda"),
+    yasmin_photo!("04", "Cidade Noturna"),
+    yasmin_photo!("05", "Tartaruga Marinha"),
+    yasmin_photo!("06", "Flores Laranjas"),
+    yasmin_photo!("07", "Farol na Costa"),
+    yasmin_photo!("08", "Lago ao Amanhecer"),
+    yasmin_photo!("09", "Montanhas Espelhadas"),
+    yasmin_photo!("10", "Aqueduto Romano"),
+    yasmin_photo!("11", "Ponte na Neve"),
+    yasmin_photo!("12", "Muralha da China"),
 ];
+
+pub(super) fn parse_hex_rgb(raw: &str) -> Option<(u8, u8, u8)> {
+    let s = raw.trim().trim_start_matches('#');
+    if s.len() != 6 || !s.is_ascii() {
+        return None;
+    }
+    let r = u8::from_str_radix(&s[0..2], 16).ok()?;
+    let g = u8::from_str_radix(&s[2..4], 16).ok()?;
+    let b = u8::from_str_radix(&s[4..6], 16).ok()?;
+    Some((r, g, b))
+}
+
+fn hue_to_rgb(x: usize, w: usize) -> (u8, u8, u8) {
+    let w = w.max(1);
+    let pos = (x.min(w) * 1530) / w;
+    let sector = pos / 255;
+    let off = (pos % 255) as u8;
+    let (r, g, b) = match sector {
+        0 => (255, off, 0),
+        1 => (255 - off, 255, 0),
+        2 => (0, 255, off),
+        3 => (0, 255 - off, 255),
+        4 => (off, 0, 255),
+        _ => (255, 0, 255 - off),
+    };
+    // Slightly soften to match Aero glass richness
+    crate::gui::gfx::lerp_rgb((r, g, b), (18, 18, 30), 22)
+}
 const BUILTIN: [(&str, Color, Color); FIRST_VISTA] = [
     ("Vista Aurora", (8, 64, 86), (92, 188, 128)),
     ("Yasmin Aurora", (46, 22, 74), (218, 96, 172)),
@@ -73,6 +130,8 @@ pub(super) struct Collection {
     pub(super) placement: Placement,
     pub(super) selected: Option<usize>,
     pub(super) pending: Placement,
+    photo_page: usize,
+    draft_backup: Option<(usize, Placement, bool, usize, Option<(u8, u8, u8)>, bool, u32, usize)>,
     thumbs: [Option<qoi::RgbaImage>; PHOTOS.len()],
     home: Option<qoi::RgbaImage>,
 }
@@ -113,9 +172,9 @@ struct Panel {
 impl Panel {
     fn new(x: usize, y: usize, w: usize, h: usize) -> Self {
         let grid_w = (w * 45 / 100).max(156);
-        let footer = y + h - 124;
+        let footer = y + h - 156;
         let column_y = y + 76;
-        let column_h = footer - column_y - 10;
+        let column_h = footer - column_y - 24;
         Self {
             body: WindowRect { x, y, w, h },
             grid: WindowRect {
@@ -156,9 +215,18 @@ impl Panel {
     fn apply(&self) -> WindowRect {
         let r = self.preview;
         WindowRect {
-            x: r.x + r.w - 92,
+            x: r.x + r.w - 86,
             y: r.y + r.h - 23,
-            w: 92,
+            w: 86,
+            h: 23,
+        }
+    }
+    fn cancel(&self) -> WindowRect {
+        let r = self.preview;
+        WindowRect {
+            x: r.x + r.w - 178,
+            y: r.y + r.h - 23,
+            w: 86,
             h: 23,
         }
     }
@@ -185,6 +253,49 @@ impl Panel {
             y: self.footer,
             w: 78,
             h: 23,
+        }
+    }
+    fn hue_bar(&self) -> WindowRect {
+        let w = self.body.w.saturating_sub(200).max(96);
+        WindowRect {
+            x: self.body.x + 16,
+            y: self.footer + 30,
+            w,
+            h: 18,
+        }
+    }
+    fn hex_box(&self) -> WindowRect {
+        let hb = self.hue_bar();
+        WindowRect {
+            x: hb.x + hb.w + 10,
+            y: self.footer + 28,
+            w: 98,
+            h: 22,
+        }
+    }
+    fn hex_apply(&self) -> WindowRect {
+        let hx = self.hex_box();
+        WindowRect {
+            x: hx.x + hx.w + 6,
+            y: self.footer + 28,
+            w: 44,
+            h: 22,
+        }
+    }
+    fn photo_prev(&self) -> WindowRect {
+        WindowRect {
+            x: self.grid.x,
+            y: self.grid.y + self.grid.h + 3,
+            w: 28,
+            h: 18,
+        }
+    }
+    fn photo_next(&self) -> WindowRect {
+        WindowRect {
+            x: self.grid.x + 76,
+            y: self.grid.y + self.grid.h + 3,
+            w: 28,
+            h: 18,
         }
     }
 }
@@ -283,6 +394,70 @@ impl Desktop {
         }
     }
 
+    fn capture_draft(&mut self) {
+        if self.wallpaper_collection.draft_backup.is_none() {
+            self.wallpaper_collection.draft_backup = Some((
+                self.active_wallpaper,
+                self.wallpaper_collection.placement,
+                self.auto_glass,
+                self.glass_tint,
+                self.custom_glass_rgb,
+                self.dark_theme,
+                self.aero.transparency,
+                self.aero.blur,
+            ));
+        }
+    }
+
+    fn has_pending_draft(&self) -> bool {
+        self.wallpaper_collection.selected.is_some()
+            || self.wallpaper_collection.draft_backup.is_some()
+    }
+
+    fn draw_mini_desktop_preview(&mut self, r: WindowRect, id: usize, mode: Placement) {
+        self.wallpaper_swatch(id, r, mode);
+        if r.w < 80 || r.h < 60 {
+            return;
+        }
+        // Mini Aero window inside the preview reflecting live tint, transparency, blur & dark theme
+        let mw = (r.w * 64 / 100).clamp(64, r.w.saturating_sub(20));
+        let mh = (r.h * 58 / 100).clamp(42, r.h.saturating_sub(24));
+        let mx = r.x + (r.w - mw) / 2;
+        let my = r.y + (r.h.saturating_sub(14 + mh)) / 2;
+        let blur_px = self.aero.blur.min(4);
+        if blur_px > 0 {
+            self.blur_rect(mx, my, mw, mh, blur_px);
+        }
+        let (tint, light) = self.glass_tint_colors();
+        let frame_a = (220u32.saturating_sub(self.aero.transparency * 120 / 100)).clamp(64, 232) as u8;
+        self.fill_rect_alpha(mx, my, mw, mh, tint, frame_a);
+        self.fill_rect_alpha(mx, my, mw, 1, light, 220);
+        self.fill_rect_alpha(mx, my, 1, mh, light, 150);
+        self.fill_rect_alpha(mx + mw - 1, my, 1, mh, (18, 12, 32), 180);
+        self.fill_rect_alpha(mx, my + mh - 1, mw, 1, (18, 12, 32), 180);
+        // Tiny titlebar buttons
+        if mw > 50 {
+            self.fill_rect_alpha(mx + mw - 18, my + 3, 14, 7, (192, 62, 74), 220);
+        }
+        self.draw_text_aa(mx + 6, my + 2, "Yasmin", 9, (250, 246, 255), mw.saturating_sub(28));
+        // Inner reading surface
+        let body_bg = if self.dark_theme { (28, 24, 42) } else { (248, 246, 254) };
+        let body_fg = if self.dark_theme { (232, 220, 255) } else { (42, 30, 68) };
+        if mh > 20 {
+            self.fill_rect_alpha(mx + 4, my + 14, mw - 8, mh - 18, body_bg, 238);
+            if mh > 34 {
+                self.fill_rect_alpha(mx + 10, my + 22, mw.saturating_sub(24).min(56), 4, (132, 86, 232), 230);
+                self.fill_rect_alpha(mx + 10, my + 30, mw.saturating_sub(28).min(82), 3, body_fg, 130);
+            }
+        }
+        // Mini taskbar with purple Start orb
+        let tb_h = 13usize.min(r.h / 5).max(8);
+        let tb_y = r.y + r.h - tb_h;
+        self.fill_rect_alpha(r.x, tb_y, r.w, tb_h, (18, 14, 30), frame_a.max(150));
+        self.fill_rect_alpha(r.x, tb_y, r.w, 1, (196, 162, 255), 185);
+        self.fill_rect_alpha(r.x + 4, tb_y + 2, tb_h.saturating_sub(4).max(4), tb_h.saturating_sub(4).max(4), (156, 98, 255), 245);
+    }
+
     pub(super) fn personalize_gallery_bounds(&self) -> Option<(WindowRect, bool)> {
         let window = self.rects[super::WindowId::Personalize.index()];
         let top = Self::window_top_chrome_h(super::WindowId::Personalize);
@@ -337,8 +512,16 @@ impl Desktop {
             }
             AppearancePage::Glass => {
                 let ink = if self.dark_theme { (230, 212, 255) } else { (83, 42, 150) };
-                self.draw_text_bold(x + 16, y + 81, "Cor e transparência do vidro Aero", 14, ink, w - 32);
-                p.footer = y + 114;
+                self.draw_text_bold(x + 16, y + 36, "Cor e transparência do vidro Aero", 14, ink, w - 32);
+                let prev = WindowRect {
+                    x: x + 16,
+                    y: y + 60,
+                    w: w.saturating_sub(32),
+                    h: 96,
+                };
+                self.fill_rect(prev.x.saturating_sub(1), prev.y.saturating_sub(1), prev.w + 2, prev.h + 2, (124, 78, 224));
+                self.draw_mini_desktop_preview(prev, self.active_wallpaper, self.wallpaper_collection.placement);
+                p.footer = y + 170;
                 self.draw_personalize_glass(&p);
                 return;
             }
@@ -350,11 +533,13 @@ impl Desktop {
             .selected
             .unwrap_or(self.active_wallpaper);
         let mode = self.wallpaper_collection.pending;
-        let count = if vista { PHOTOS.len() } else { BUILTIN.len() };
+        let page_start = if vista { self.wallpaper_collection.photo_page.min(PHOTOS.len().saturating_sub(1) / 9) * 9 } else { 0 };
+        let count = if vista { PHOTOS.len().saturating_sub(page_start).min(9) } else { BUILTIN.len() };
         for i in 0..count {
             let r = p.card(i);
-            let id = i + if vista { FIRST_VISTA } else { 0 };
-            let title = if vista { PHOTOS[i].title } else { BUILTIN[i].0 };
+            let idx = page_start + i;
+            let id = idx + if vista { FIRST_VISTA } else { 0 };
+            let title = if vista { PHOTOS[idx].title } else { BUILTIN[idx].0 };
             let is_active = self.active_wallpaper == id;
             let is_sel = selected == id;
             let (border, bg) = if is_sel {
@@ -382,6 +567,15 @@ impl Desktop {
             }
             self.draw_text_aa(r.x + 4, r.y + r.h - 14, title, 10, TITLE, r.w - 8);
         }
+        if vista {
+            let pages = PHOTOS.len().div_ceil(9);
+            let cur = self.wallpaper_collection.photo_page.min(pages - 1);
+            self.gallery_button(p.photo_prev(), "<", false);
+            let lbl = alloc::format!("{}/{}", cur + 1, pages);
+            let fg = if self.dark_theme { (232, 218, 255) } else { TITLE };
+            self.draw_text_bold(p.grid.x + 40, p.grid.y + p.grid.h + 6, &lbl, 11, fg, 36);
+            self.gallery_button(p.photo_next(), ">", false);
+        }
         let r = p.preview;
         let title = vista_photo(selected)
             .map(|p| p.title)
@@ -389,15 +583,15 @@ impl Desktop {
             .unwrap_or("Imagem personalizada");
         let preview_ink = if self.dark_theme { (235, 220, 255) } else { TITLE };
         self.draw_text_bold(r.x, r.y, title, 14, preview_ink, r.w);
-        self.fill_rect(r.x, r.y + 23, r.w, r.h - 77, (44, 118, 174));
-        self.wallpaper_swatch(
-            selected,
+        self.fill_rect(r.x, r.y + 23, r.w, r.h - 77, (124, 78, 224));
+        self.draw_mini_desktop_preview(
             WindowRect {
                 x: r.x + 2,
                 y: r.y + 25,
                 w: r.w - 4,
                 h: r.h - 81,
             },
+            selected,
             mode,
         );
         if selected == 1 || vista_photo(selected).is_some() {
@@ -405,7 +599,10 @@ impl Desktop {
                 self.gallery_button(p.mode(i), label, *m == mode);
             }
         }
-        let changed = self.wallpaper_collection.selected.is_some();
+        let changed = self.has_pending_draft();
+        if changed {
+            self.gallery_button(p.cancel(), "Cancelar", false);
+        }
         self.gallery_button(
             p.apply(),
             if changed { "Aplicar" } else { "Em uso" },
@@ -420,14 +617,14 @@ impl Desktop {
         self.gallery_button(p.auto(), "Cor Aero automática", self.auto_glass);
         for (i, (_, color, _)) in GLASS_PALETTES.iter().enumerate() {
             let r = p.swatch(i);
-            let active = !self.auto_glass && self.glass_tint == i;
+            let active = !self.auto_glass && self.custom_glass_rgb.is_none() && self.glass_tint == i;
             self.fill_rect(
                 r.x,
                 r.y,
                 r.w,
                 r.h,
                 if active {
-                    (28, 106, 168)
+                    (124, 78, 224)
                 } else {
                     (171, 191, 208)
                 },
@@ -437,12 +634,79 @@ impl Desktop {
                 r.y + 2,
                 r.w - 4,
                 r.h - 4,
-                crate::gui::gfx::lerp_rgb(*color, (252, 254, 255), 112),
+                crate::gui::gfx::lerp_rgb(*color, (252, 254, 255), 100),
                 *color,
             );
         }
         self.gallery_button(p.dark(), "Modo escuro", self.dark_theme);
-        self.draw_glass_controls(x, p.footer + 36, w);
+
+        // Micro rainbow hue picker bar
+        let hb = p.hue_bar();
+        self.fill_rect(hb.x.saturating_sub(1), hb.y.saturating_sub(1), hb.w + 2, hb.h + 2, (124, 78, 224));
+        for col in 0..hb.w {
+            let c = hue_to_rgb(col, hb.w);
+            self.fill_rect(hb.x + col, hb.y, 1, hb.h, c);
+        }
+        // Highlight current custom color swatch + hex input box
+        let hx = p.hex_box();
+        let border = if self.hex_error {
+            (196, 52, 68)
+        } else if self.hex_editing {
+            (124, 78, 224)
+        } else {
+            (156, 146, 182)
+        };
+        let bg = if self.dark_theme { (32, 26, 46) } else { (252, 250, 255) };
+        let fg = if self.dark_theme { (246, 240, 255) } else { (32, 22, 54) };
+        self.fill_rect(hx.x, hx.y, hx.w, hx.h, border);
+        self.fill_rect(hx.x + 1, hx.y + 1, hx.w - 2, hx.h - 2, bg);
+        let (cr, cg, cb) = self.glass_tint_colors().0;
+        self.fill_rect(hx.x + 4, hx.y + 4, 14, 14, (cr, cg, cb));
+        let shown = if self.hex_editing {
+            alloc::format!("{}|", self.hex_input)
+        } else {
+            self.hex_input.clone()
+        };
+        self.draw_text_bold(hx.x + 22, hx.y + 5, &shown, 11, fg, hx.w - 26);
+        self.gallery_button(p.hex_apply(), "OK", self.hex_editing);
+
+        self.draw_glass_controls(x, p.footer + 64, w);
+    }
+
+    pub(super) fn personalize_hex_key(&mut self, key: crate::drivers::keyboard::KeyEvent, sh: &Shell) -> bool {
+        if !self.hex_editing {
+            return false;
+        }
+        use crate::drivers::keyboard::KeyEvent;
+        match key {
+            KeyEvent::Char(c) if c.is_ascii_hexdigit() || c == '#' => {
+                if self.hex_input.len() < 7 {
+                    self.hex_input.push(c.to_ascii_uppercase());
+                    self.hex_error = false;
+                }
+            }
+            KeyEvent::Backspace => {
+                self.hex_input.pop();
+                self.hex_error = false;
+            }
+            KeyEvent::Escape => {
+                self.hex_editing = false;
+                self.hex_error = false;
+            }
+            KeyEvent::Enter => {
+                let raw = self.hex_input.clone();
+                if let Some(rgb) = parse_hex_rgb(&raw) {
+                    self.capture_draft();
+                    self.set_custom_glass_rgb(rgb);
+                    self.hex_editing = false;
+                } else {
+                    self.hex_error = true;
+                }
+            }
+            _ => return true,
+        }
+        self.redraw_all(sh);
+        true
     }
 
     pub(super) fn click_wallpaper_panel(
@@ -482,16 +746,32 @@ impl Desktop {
                 return;
             }
             AppearancePage::Glass => {
-                p.footer = y + 114;
+                p.footer = y + 170;
                 self.click_personalize_glass(&p, mx, my, sh);
                 return;
             }
             _ => {}
         }
         let vista = self.visual.page == AppearancePage::Photos;
-        for i in 0..if vista { PHOTOS.len() } else { BUILTIN.len() } {
+        if vista {
+            let pages = PHOTOS.len().div_ceil(9);
+            if p.photo_prev().contains(mx, my) {
+                self.wallpaper_collection.photo_page = self.wallpaper_collection.photo_page.saturating_sub(1);
+                self.redraw_all(sh);
+                return;
+            }
+            if p.photo_next().contains(mx, my) {
+                self.wallpaper_collection.photo_page = (self.wallpaper_collection.photo_page + 1).min(pages - 1);
+                self.redraw_all(sh);
+                return;
+            }
+        }
+        let page_start = if vista { self.wallpaper_collection.photo_page.min(PHOTOS.len().saturating_sub(1) / 9) * 9 } else { 0 };
+        let count = if vista { PHOTOS.len().saturating_sub(page_start).min(9) } else { BUILTIN.len() };
+        for i in 0..count {
             if p.card(i).contains(mx, my) {
-                self.wallpaper_collection.selected = Some(i + if vista { FIRST_VISTA } else { 0 });
+                self.capture_draft();
+                self.wallpaper_collection.selected = Some(page_start + i + if vista { FIRST_VISTA } else { 0 });
                 self.redraw_all(sh);
                 return;
             }
@@ -504,6 +784,7 @@ impl Desktop {
                     .or(Some(self.active_wallpaper))
                     .filter(|&id| id == 1 || vista_photo(id).is_some())
                 {
+                    self.capture_draft();
                     self.wallpaper_collection.pending = *mode;
                     self.wallpaper_collection.selected = Some(id);
                 }
@@ -511,9 +792,36 @@ impl Desktop {
                 return;
             }
         }
+        if self.has_pending_draft() && p.cancel().contains(mx, my) {
+            if let Some((wp, mode, auto, tint, custom, dark, trans, blur)) =
+                self.wallpaper_collection.draft_backup.take()
+            {
+                self.active_wallpaper = wp;
+                self.wallpaper_collection.placement = mode;
+                self.wallpaper_collection.pending = mode;
+                self.auto_glass = auto;
+                self.glass_tint = tint;
+                self.custom_glass_rgb = custom;
+                self.dark_theme = dark;
+                self.notepad.dark_mode = dark;
+                self.aero.transparency = trans;
+                self.aero.blur = blur;
+            }
+            self.hex_editing = false;
+            self.hex_error = false;
+            self.wallpaper_collection.selected = None;
+            self.redraw_all(sh);
+            return;
+        }
         if p.apply().contains(mx, my) {
-            if let Some(id) = self.wallpaper_collection.selected {
+            if let Some(id) = self.wallpaper_collection.selected.take() {
+                self.wallpaper_collection.draft_backup = None;
                 self.apply_wallpaper_preset(id, sh);
+                return;
+            }
+            if self.wallpaper_collection.draft_backup.take().is_some() {
+                self.save_theme_to_disk();
+                self.redraw_all(sh);
             }
             return;
         }
@@ -522,17 +830,48 @@ impl Desktop {
 
     fn click_personalize_glass(&mut self, p: &Panel, mx: usize, my: usize, sh: &Shell) {
         let WindowRect { x, w, .. } = p.body;
-        if self.glass_click(mx, my, x, p.footer + 36, w, sh) {
+        if self.glass_click(mx, my, x, p.footer + 64, w, sh) {
             return;
         }
+        let hb = p.hue_bar();
+        if hb.contains(mx, my) {
+            self.capture_draft();
+            let rgb = hue_to_rgb(mx.saturating_sub(hb.x), hb.w);
+            self.set_custom_glass_rgb(rgb);
+            self.hex_editing = false;
+            self.redraw_all(sh);
+            return;
+        }
+        if p.hex_box().contains(mx, my) {
+            self.hex_editing = true;
+            self.hex_error = false;
+            self.redraw_all(sh);
+            return;
+        }
+        if p.hex_apply().contains(mx, my) {
+            let raw = self.hex_input.clone();
+            if let Some(rgb) = parse_hex_rgb(&raw) {
+                self.capture_draft();
+                self.set_custom_glass_rgb(rgb);
+                self.hex_editing = false;
+            } else {
+                self.hex_error = true;
+            }
+            self.redraw_all(sh);
+            return;
+        }
+        self.hex_editing = false;
         if p.auto().contains(mx, my) {
+            self.capture_draft();
             self.auto_glass = !self.auto_glass;
             self.save_theme_to_disk();
         } else if p.dark().contains(mx, my) {
+            self.capture_draft();
             self.dark_theme = !self.dark_theme;
             self.notepad.dark_mode = self.dark_theme;
             self.save_theme_to_disk();
         } else if let Some(i) = (0..GLASS_PALETTES.len()).find(|&i| p.swatch(i).contains(mx, my)) {
+            self.capture_draft();
             self.set_glass_tint(i);
         }
         self.redraw_all(sh);

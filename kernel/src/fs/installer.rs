@@ -64,25 +64,113 @@ pub fn can_install() -> bool {
     mods.bootx64_efi.is_some() && mods.kernel_elf.is_some()
 }
 
+pub struct InstallError {
+    pub stage: &'static str,
+    pub target: String,
+    pub message: &'static str,
+    pub partial_write: bool,
+    pub retryable: bool,
+}
+
+impl InstallError {
+    fn new(
+        stage: &'static str,
+        target: String,
+        message: &'static str,
+        partial_write: bool,
+        retryable: bool,
+    ) -> Self {
+        Self { stage, target, message, partial_write, retryable }
+    }
+}
+
+pub struct InstallReport {
+    pub system_index: usize,
+    pub efi_index: usize,
+    pub rootfs_written: bool,
+}
+
 /// Install to existing FAT32 partitions. The partition table and other volumes are kept.
 pub fn install_selected(system_lba: u64, efi_lba: u64, user: &str, config: &[u8]) -> Result<(), &'static str> {
+    install_selected_with_progress(system_lba, efi_lba, user, config, |_, _| {})
+        .map(|_| ())
+        .map_err(|e| e.message)
+}
+
+pub fn install_selected_with_progress<F>(
+    system_lba: u64,
+    efi_lba: u64,
+    user: &str,
+    config: &[u8],
+    mut on_progress: F,
+) -> Result<InstallReport, InstallError>
+where
+    F: FnMut(&'static str, u8),
+{
+    on_progress("Verificando destinos", 5);
     let parts = partition::scan_disk();
     let valid = |p: &&partition::Partition| p.scheme == partition::Scheme::Gpt && p.is_fat32;
-    let system = parts.iter().filter(valid).find(|p| p.first_lba == system_lba && !is_esp(p))
-        .ok_or("A partição FAT32 do sistema não está disponível.")?;
-    let efi = parts.iter().filter(valid).find(|p| p.first_lba == efi_lba && is_esp(p))
-        .ok_or("A partição EFI FAT32 não está disponível.")?;
+    let system = parts
+        .iter()
+        .filter(valid)
+        .find(|p| p.first_lba == system_lba && !is_esp(p))
+        .ok_or_else(|| InstallError::new(
+            "Verificando destinos",
+            format!("LBA {}", system_lba),
+            "A partição FAT32 do sistema não está disponível. Selecione outra partição.",
+            false,
+            false,
+        ))?;
+    let efi = parts
+        .iter()
+        .filter(valid)
+        .find(|p| p.first_lba == efi_lba && is_esp(p))
+        .ok_or_else(|| InstallError::new(
+            "Verificando destinos",
+            format!("LBA {}", efi_lba),
+            "A partição EFI FAT32 não está disponível. Verifique o disco de destino.",
+            false,
+            false,
+        ))?;
     if system.first_lba <= efi.last_lba && efi.first_lba <= system.last_lba {
-        return Err("As partições selecionadas se sobrepõem.");
+        return Err(InstallError::new(
+            "Verificando destinos",
+            format!("#{} / #{}", system.index, efi.index),
+            "As partições selecionadas se sobrepõem. Escolha volumes distintos.",
+            false,
+            false,
+        ));
     }
-    let system_vol = fat32::mount_partition(system).ok_or("Volume do sistema inválido.")?;
-    let efi_vol = fat32::mount_partition(efi).ok_or("Volume EFI inválido.")?;
+    let sys_label = format!("GPT #{} ({})", system.index, if system.name.is_empty() { "Sistema" } else { &system.name });
+    let efi_label = format!("GPT #{} ({})", efi.index, if efi.name.is_empty() { "EFI" } else { &efi.name });
+
+    let system_vol = fat32::mount_partition(system).ok_or_else(|| InstallError::new(
+        "Verificando destinos",
+        sys_label.clone(),
+        "Volume FAT32 do sistema inválido ou corrompido.",
+        false,
+        false,
+    ))?;
+    let efi_vol = fat32::mount_partition(efi).ok_or_else(|| InstallError::new(
+        "Verificando destinos",
+        efi_label.clone(),
+        "Volume EFI FAT32 inválido ou corrompido.",
+        false,
+        false,
+    ))?;
     let (boot, kernel, rootfs_ext2) = {
         let mods = BOOT_MODS.lock();
         (mods.bootx64_efi, mods.kernel_elf, mods.rootfs_ext2)
     };
-    let (Some(boot), Some(kernel)) = (boot, kernel)
-        else { return Err("A imagem de inicialização não inclui os arquivos UEFI."); };
+    let (Some(boot), Some(kernel)) = (boot, kernel) else {
+        return Err(InstallError::new(
+            "Verificando destinos",
+            String::from("Mídia de boot"),
+            "A ISO atual não inclui os arquivos UEFI necessários. Use uma ISO completa.",
+            false,
+            false,
+        ));
+    };
     // Preserve another OS's fallback bootloader and avoid touching its directories.
     if let Some(entry) = efi_vol.find_entry(efi_vol.root_cluster, "EFI")
         .filter(|e| e.is_dir)
@@ -90,26 +178,71 @@ pub fn install_selected(system_lba: u64, efi_lba: u64, user: &str, config: &[u8]
         .filter(|e| e.is_dir)
         .and_then(|e| efi_vol.find_entry(e.first_cluster, "BOOTX64.EFI"))
     {
-        if entry.size as usize != boot.len() || efi_vol.read_file(&entry, boot.len())? != boot {
-            return Err("A EFI já possui outro carregador. Selecione uma EFI dedicada ao Yasmin OS.");
+        let existing = efi_vol.read_file(&entry, boot.len()).map_err(|msg| InstallError::new(
+            "Verificando destinos",
+            efi_label.clone(),
+            msg,
+            false,
+            true,
+        ))?;
+        if entry.size as usize != boot.len() || existing != boot {
+            return Err(InstallError::new(
+                "Verificando destinos",
+                efi_label.clone(),
+                "A partição EFI já possui outro carregador. Use uma EFI dedicada ao Yasmin OS.",
+                false,
+                false,
+            ));
         }
         if efi_vol.find_entry(efi_vol.root_cluster, "YASROOT.CFG").is_none()
             && efi_vol.find_entry(efi_vol.root_cluster, "boot")
                 .filter(|dir| dir.is_dir)
                 .and_then(|dir| efi_vol.find_entry(dir.first_cluster, "YASMIN.ELF")).is_none()
         {
-            return Err("A EFI está em uso. Selecione uma EFI dedicada ao Yasmin OS.");
+            return Err(InstallError::new(
+                "Verificando destinos",
+                efi_label.clone(),
+                "A partição EFI está em uso por outro sistema. Use uma EFI dedicada.",
+                false,
+                false,
+            ));
         }
     }
 
+    let needed_efi_mb = (boot.len() + kernel.len() + 64 * 1024).div_ceil(1024 * 1024) as u64;
+    if efi.size_mb() < needed_efi_mb {
+        return Err(InstallError::new(
+            "Verificando destinos",
+            efi_label.clone(),
+            "Espaço insuficiente na partição EFI para o bootloader e o kernel.",
+            false,
+            false,
+        ));
+    }
+
+    on_progress("Criando estrutura do sistema", 20);
     for path in [&["WINDOWS", "SYSTEM32"][..], &["LINUX"][..], &["USERS", user][..]] {
-        system_vol.ensure_dir_path(path)?;
+        system_vol.ensure_dir_path(path).map_err(|msg| InstallError::new(
+            "Criando estrutura do sistema",
+            sys_label.clone(),
+            msg,
+            true,
+            true,
+        ))?;
     }
     let fstab = format!("/dev/sda{} /boot/efi vfat defaults 0 1\n/dev/sda{} / vfat defaults 0 1\n", efi.index, system.index);
     fat32::write_volume_files(&system_vol, &[
         (&["ETC"], "FSTAB", fstab.as_bytes()),
         (&["ETC"], "OS-REL.CFG", b"NAME=\"Yasmin OS\"\nARCH=x86_64\n"),
-    ])?;
+    ]).map_err(|msg| InstallError::new(
+        "Criando estrutura do sistema",
+        sys_label.clone(),
+        msg,
+        true,
+        true,
+    ))?;
+
+    on_progress("Preparando a inicialização", 52);
     let target = format!("{}", system_lba);
     let cfg = concat!(include_str!("../../../boot/installed.conf"), "    module_path: boot():/YASROOT.CFG\n");
     fat32::write_volume_files(&efi_vol, &[
@@ -118,8 +251,25 @@ pub fn install_selected(system_lba: u64, efi_lba: u64, user: &str, config: &[u8]
         (&["boot", "limine"], "limine.conf", cfg.as_bytes()),
         (&[], "limine.conf", cfg.as_bytes()),
         (&["EFI", "BOOT"], "BOOTX64.EFI", boot),
-    ])?;
-    fat32::write_volume_files(&system_vol, &[(&["YASMIN"], "OOBE.CFG", config)])?;
+    ]).map_err(|msg| InstallError::new(
+        "Preparando a inicialização",
+        efi_label.clone(),
+        msg,
+        true,
+        true,
+    ))?;
+
+    on_progress("Salvando configuração da conta", 82);
+    fat32::write_volume_files(&system_vol, &[(&["YASMIN"], "OOBE.CFG", config)])
+        .map_err(|msg| InstallError::new(
+            "Salvando configuração da conta",
+            sys_label.clone(),
+            msg,
+            true,
+            true,
+        ))?;
+
+    let mut rootfs_written = false;
     if let Some(rootfs) = rootfs_ext2 {
         let needed_sectors = (rootfs.len() as u64).div_ceil(512);
         if let Some(linux_part) = parts.iter().find(|p| {
@@ -129,6 +279,7 @@ pub fn install_selected(system_lba: u64, efi_lba: u64, user: &str, config: &[u8]
                 && !is_esp(p)
                 && sectors >= needed_sectors
         }) {
+            on_progress("Copiando ambiente Linux", 86);
             let mut written_sec = 0u64;
             const CHUNK_SECS: u64 = 128; // 64 KiB DMA chunks
             let mut pad = alloc::vec![0u8; (CHUNK_SECS * 512) as usize];
@@ -144,9 +295,18 @@ pub fn install_selected(system_lba: u64, efi_lba: u64, user: &str, config: &[u8]
                     &pad[..(count * 512) as usize]
                 };
                 crate::drivers::write_sectors(linux_part.first_lba + written_sec, count as u16, slice)
-                    .map_err(|_| "Falha ao gravar RootFS Linux EXT2 na partição de destino.")?;
+                    .map_err(|_| InstallError::new(
+                        "Copiando ambiente Linux",
+                        format!("GPT #{}", linux_part.index),
+                        "Falha ao gravar RootFS Linux EXT2 na partição de destino.",
+                        true,
+                        true,
+                    ))?;
                 written_sec += count;
+                let pct = 86 + ((written_sec * 12) / needed_sectors.max(1)) as u8;
+                on_progress("Copiando ambiente Linux", pct.min(98));
             }
+            rootfs_written = true;
             serial_println!(
                 "[INSTALL] RootFS Linux ({} MB) gravado na particao GPT #{} (LBA={})!",
                 rootfs.len() / (1024 * 1024),
@@ -160,8 +320,13 @@ pub fn install_selected(system_lba: u64, efi_lba: u64, user: &str, config: &[u8]
             );
         }
     }
+    on_progress("Concluído", 100);
     serial_println!("[INSTALL] Yasmin OS: FAT32 #{} / EFI #{}", system.index, efi.index);
-    Ok(())
+    Ok(InstallReport {
+        system_index: system.index,
+        efi_index: efi.index,
+        rootfs_written,
+    })
 }
 
 pub fn install_system_layout() -> Result<Vec<String>, &'static str> {

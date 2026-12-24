@@ -35,6 +35,7 @@ pub enum ProcState {
     Running,
     Ready,
     WaitingEvent,
+    WaitingObject(Option<u64>),
     Sleeping(u64),
     Zombie,
 }
@@ -46,6 +47,7 @@ impl ProcState {
             Self::Running => "EXEC",
             Self::Ready => "PRONTO",
             Self::WaitingEvent => "GUI/WAIT",
+            Self::WaitingObject(_) => "OBJ/WAIT",
             Self::Sleeping(_) => "SLEEP",
             Self::Zombie => "ZOMBIE",
         }
@@ -105,9 +107,11 @@ pub struct TaskSlot {
     pub shared_cr3: bool,
     helper_process: bool,
     pub clear_tid: u64,
-    fs_base: u64,
+    pub fs_base: u64,
     gs_base: u64,
     pub tgid: u64,
+    pub last_error: u32,
+    pub wake_pending: bool,
     fds: Option<DescriptorTable>,
 }
 
@@ -140,6 +144,8 @@ impl TaskSlot {
             cwd: String::new(),
             cmdline: String::new(),
             shared_cr3: false, helper_process: false, clear_tid:0, fs_base:0, gs_base:0, tgid:0,
+            last_error: 0,
+            wake_pending: false,
             fds: None,
         }
     }
@@ -385,6 +391,8 @@ pub fn register_spawned_task(
             cwd: norm_cwd,
             cmdline: cmdline.to_string(),
             shared_cr3: false, helper_process: false, clear_tid:0, fs_base:0, gs_base:0, tgid:pid,
+            last_error: 0,
+            wake_pending: false,
             fds: Some(Arc::new(Mutex::new(fds))),
         };
 
@@ -397,6 +405,9 @@ fn wake_ready_tasks_locked(sched: &mut Scheduler, now_ticks: u64) {
     for i in 1..MAX_TASKS {
         match sched.tasks[i].state {
             ProcState::Sleeping(until) if now_ticks >= until => {
+                sched.tasks[i].state = ProcState::Ready;
+            }
+            ProcState::WaitingObject(Some(until)) if now_ticks >= until => {
                 sched.tasks[i].state = ProcState::Ready;
             }
             ProcState::WaitingEvent => {
@@ -645,9 +656,78 @@ pub fn wake_pid(pid: u64) {
     interrupts::without_interrupts(|| {
         let mut sched = SCHED.lock();
         for i in 1..MAX_TASKS {
-            if sched.tasks[i].pid == pid && matches!(sched.tasks[i].state, ProcState::WaitingEvent | ProcState::Sleeping(_)) {
+            if sched.tasks[i].pid == pid && matches!(sched.tasks[i].state, ProcState::WaitingEvent | ProcState::Sleeping(_) | ProcState::WaitingObject(_)) {
                 sched.tasks[i].state = ProcState::Ready;
             }
+        }
+    });
+}
+
+/// Marca despertar pendente para `pid` (evita lost-wakeup em `WaitForSingleObject` e `EnterCriticalSection`)
+/// e acorda a thread imediatamente se ela estiver em `WaitingObject`.
+pub fn wake_object_waiter(pid: u64) {
+    interrupts::without_interrupts(|| {
+        let mut sched = SCHED.lock();
+        for i in 1..MAX_TASKS {
+            if sched.tasks[i].pid == pid && !matches!(sched.tasks[i].state, ProcState::Unused | ProcState::Zombie) {
+                sched.tasks[i].wake_pending = true;
+                if matches!(sched.tasks[i].state, ProcState::WaitingObject(_)) {
+                    sched.tasks[i].state = ProcState::Ready;
+                }
+                break;
+            }
+        }
+    });
+}
+
+/// Limpa `wake_pending` da thread atual antes de verificar o estado do objeto.
+pub fn clear_wake_pending() {
+    interrupts::without_interrupts(|| {
+        let mut sched = SCHED.lock();
+        let cur = sched.current;
+        if cur != 0 {
+            sched.tasks[cur].wake_pending = false;
+        }
+    });
+}
+
+/// Bloqueia a thread atual ate `wake_object_waiter` ou `deadline` (em ticks),
+/// retornando imediatamente sem dormir se `wake_pending` ja foi sinalizado (race-free!).
+pub fn park_for_object(deadline: Option<u64>) {
+    interrupts::disable();
+    let plan = {
+        let mut sched = SCHED.lock();
+        let cur = sched.current;
+        if cur == 0 {
+            return;
+        }
+        if sched.tasks[cur].wake_pending {
+            sched.tasks[cur].wake_pending = false;
+            None
+        } else {
+            sched.tasks[cur].state = ProcState::WaitingObject(deadline);
+            wake_ready_tasks_locked(&mut sched, idt::ticks());
+            pick_next_locked(&mut sched, true).and_then(|next| prepare_switch_locked(&mut sched, next))
+        }
+    };
+    if let Some(p) = plan {
+        unsafe { execute_switch(p); }
+    }
+}
+
+pub fn get_last_error() -> u32 {
+    interrupts::without_interrupts(|| {
+        let sched = SCHED.lock();
+        sched.tasks[sched.current].last_error
+    })
+}
+
+pub fn set_last_error(code: u32) {
+    interrupts::without_interrupts(|| {
+        let mut sched = SCHED.lock();
+        let cur = sched.current;
+        if cur != 0 {
+            sched.tasks[cur].last_error = code;
         }
     });
 }
@@ -670,6 +750,7 @@ pub fn exit_current(exit_code: i64) -> ! {
 
     // Fecha FDs fora do lock do escalonador: da flush em arquivos FAT32 e sinaliza EOF nos pipes!
     drop(closed_fds);
+    crate::subsystems::windows::notify_thread_exit(pid, exit_code);
 
     if win_slot.is_some() {
         app_host::close_windows_for_pid(pid);
@@ -1026,9 +1107,10 @@ pub fn spawn_thread_for_current(tid: u64, entry_rip: u64, child_rsp: u64, fs_bas
         let cmdline=sched.tasks[cur].cmdline.clone();
         let tgid=sched.tasks[cur].tgid;
 
+        let parent_kind = sched.tasks[cur].kind;
         let t = &mut sched.tasks[slot_idx];
         t.state = ProcState::Ready;
-        t.kind = ProcKind::LinuxElf;
+        t.kind = parent_kind;
         t.pid = tid;
         t.name = parent_name;
         t.cr3_phys = parent_cr3;
@@ -1039,6 +1121,8 @@ pub fn spawn_thread_for_current(tid: u64, entry_rip: u64, child_rsp: u64, fs_bas
         t.fs_base=fs_base;
         t.gs_base=x86_64::registers::model_specific::GsBase::read().as_u64();
         t.clear_tid=clear_tid;
+        t.last_error = 0;
+        t.wake_pending = false;
         t.kstack_phys = kstack_phys;
         t.kstack_top = kstack_top;
         t.saved_krsp = init_krsp;

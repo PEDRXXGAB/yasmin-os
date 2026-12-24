@@ -481,7 +481,21 @@ pub unsafe extern "C" fn kmain() -> ! {
                 desktop.move_cursor(ms.x, ms.y, &sh);
             } else if desktop.volume_drag(&ms,&sh) {
                 desktop.move_cursor(ms.x, ms.y, &sh);
-            } else if desktop.tablet_scroll_drag(&ms, &sh) {
+            } else if desktop.drag_theme_scrollbar(&ms, &sh) {
+                desktop.move_cursor(ms.x, ms.y, &sh);
+            } else if let Some(act) = desktop.tablet_scroll_drag(&ms, &sh) {
+                match act {
+                    ClickAction::RunApp { name, bytes, is_windows } => {
+                        let _ = if is_windows {
+                            subsystems::windows::spawn_pe(&name, &bytes, false)
+                        } else {
+                            subsystems::linux::spawn_elf(&name, &bytes, false)
+                        };
+                    }
+                    ClickAction::Reboot => { desktop.play_exit_sound(); arch::acpi::reboot(); }
+                    ClickAction::Shutdown => { desktop.play_exit_sound(); arch::pic::poweroff(); }
+                    _ => {}
+                }
                 desktop.move_cursor(ms.x, ms.y, &sh);
             } else if desktop.gallery_mouse(&ms,&sh) {
                 desktop.move_cursor(ms.x, ms.y, &sh);

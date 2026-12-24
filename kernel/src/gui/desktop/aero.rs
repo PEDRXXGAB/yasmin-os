@@ -134,14 +134,14 @@ impl Desktop {
             self.draw_text_bold(x + 18, top, label, 12, (31, 82, 133), 112);
             self.fill_rect(x + 140, top + 6, width, 5, (187, 202, 220));
             let filled = width * value / 100;
-            self.fill_rect(x + 140, top + 6, filled, 5, (42, 125, 194));
+            self.fill_rect(x + 140, top + 6, filled, 5, (124, 78, 224));
             self.fill_vgrad(
                 x + 135 + filled,
                 top,
                 11,
                 17,
-                (112, 196, 245),
-                (23, 98, 176),
+                (176, 134, 255),
+                (98, 52, 186),
             );
             let text = if i == 0 {
                 format!("{}%", value)

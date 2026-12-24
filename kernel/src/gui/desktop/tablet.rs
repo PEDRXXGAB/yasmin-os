@@ -85,6 +85,9 @@ pub(super) struct TabletState {
     pub(super) hover: Option<TabletHit>,
     pub(super) power_menu: bool,
     drag_thumb: Option<(usize, usize)>,
+    press_tile: Option<(usize, usize, usize, usize)>,
+    drag_grid_start: Option<(usize, usize)>,
+    dragging_grid: bool,
 }
 
 impl Default for TabletState {
@@ -95,6 +98,9 @@ impl Default for TabletState {
             hover: None,
             power_menu: false,
             drag_thumb: None,
+            press_tile: None,
+            drag_grid_start: None,
+            dragging_grid: false,
         }
     }
 }
@@ -532,15 +538,31 @@ impl Desktop {
             return;
         }
         let hovered = self.tablet.hover == Some(TabletHit::Tile(idx));
-        let top = gfx::lerp_rgb(t.color, (255, 255, 255), if hovered { 54 } else { 22 });
-        let bot = gfx::lerp_rgb(t.color, (10, 12, 24), if hovered { 10 } else { 26 });
+        let pressed = !self.tablet.dragging_grid
+            && self.tablet.press_tile.is_some_and(|(pidx, ..)| pidx == idx);
+        let top = if pressed {
+            gfx::lerp_rgb(t.color, (124, 78, 224), 120)
+        } else {
+            gfx::lerp_rgb(t.color, (255, 255, 255), if hovered { 54 } else { 22 })
+        };
+        let bot = if pressed {
+            gfx::lerp_rgb(t.color, (48, 24, 108), 110)
+        } else {
+            gfx::lerp_rgb(t.color, (10, 12, 24), if hovered { 10 } else { 26 })
+        };
         let Some((cx0, cy0, cw, ch)) = self.fill_vgrad_clipped(sx, sy, tw, th, top, bot) else {
             return;
         };
 
-        // Top gloss band & crisp border (hover highlights in bright Yasmin purple/white)
-        let border_col = if hovered { (222, 198, 255) } else { (255, 255, 255) };
-        let border_a = if hovered { 230u8 } else { 58u8 };
+        // Top gloss band & crisp border (pressed/hover highlights in bright Yasmin purple/white)
+        let border_col = if pressed {
+            (196, 152, 255)
+        } else if hovered {
+            (222, 198, 255)
+        } else {
+            (255, 255, 255)
+        };
+        let border_a = if pressed { 255u8 } else if hovered { 230u8 } else { 58u8 };
         self.fill_rect_alpha(cx0, cy0, cw, 1, border_col, border_a);
         self.fill_rect_alpha(cx0, cy0 + ch.saturating_sub(1), cw, 1, border_col, border_a);
         if sx >= 0 {
@@ -549,9 +571,10 @@ impl Desktop {
         if sx + tw as i32 <= self.width as i32 {
             self.fill_rect_alpha(cx0 + cw.saturating_sub(1), cy0, 1, ch, border_col, border_a);
         }
-        if hovered {
-            self.fill_rect_alpha(cx0 + 1, cy0 + 1, cw.saturating_sub(2), 1, (168, 126, 255), 220);
-            self.fill_rect_alpha(cx0 + 1, cy0 + ch.saturating_sub(2), cw.saturating_sub(2), 1, (168, 126, 255), 220);
+        if hovered || pressed {
+            let inner = if pressed { (216, 184, 255) } else { (168, 126, 255) };
+            self.fill_rect_alpha(cx0 + 1, cy0 + 1, cw.saturating_sub(2), 1, inner, 220);
+            self.fill_rect_alpha(cx0 + 1, cy0 + ch.saturating_sub(2), cw.saturating_sub(2), 1, inner, 220);
         }
         // Subtle diagonal sheen on upper half
         self.fill_rect_alpha(cx0, cy0, cw, ch / 3, (255, 255, 255), if hovered { 26 } else { 14 });
@@ -927,31 +950,92 @@ impl Desktop {
         None
     }
 
-    pub fn tablet_scroll_drag(&mut self, ms: &MouseSnapshot, sh: &Shell) -> bool {
-        let Some((grab_x, start_scroll)) = self.tablet.drag_thumb else {
-            return false;
-        };
-        if !self.is_tablet_start_visible() || !ms.left_down || ms.left_released {
-            self.tablet.drag_thumb = None;
-            return ms.left_released;
+    pub(super) fn cancel_tablet_gesture(&mut self) {
+        self.tablet.drag_thumb = None;
+        self.tablet.press_tile = None;
+        self.tablet.drag_grid_start = None;
+        self.tablet.dragging_grid = false;
+    }
+
+    pub fn tablet_scroll_drag(&mut self, ms: &MouseSnapshot, sh: &Shell) -> Option<ClickAction> {
+        if let Some((grab_x, start_scroll)) = self.tablet.drag_thumb {
+            if !self.is_tablet_start_visible() || !ms.left_down || ms.left_released {
+                self.tablet.drag_thumb = None;
+                return if ms.left_released { Some(ClickAction::None) } else { None };
+            }
+            if ms.moved {
+                let m = Metrics::for_screen(self.width, self.bar_y);
+                let (_, group_cols) = self.build_tablet_tiles();
+                let (_, _, track, thumb) = self.scrollbar_rects(&group_cols, &m);
+                let travel = track.w.saturating_sub(thumb.w);
+                let max_scroll = self.tablet_max_scroll(&group_cols, &m);
+                if travel > 0 && max_scroll > 0 {
+                    let dx = ms.x as isize - grab_x as isize;
+                    let delta = (dx * max_scroll as isize) / travel as isize;
+                    let new_scroll = (start_scroll as isize + delta).clamp(0, max_scroll as isize) as usize;
+                    if new_scroll != self.tablet.scroll_x {
+                        self.tablet.scroll_x = new_scroll;
+                        self.redraw_all(sh);
+                    }
+                }
+            }
+            return Some(ClickAction::None);
         }
+
+        let (start_x, start_scroll, tile_idx) = if let Some((idx, sx, _sy, ssc)) = self.tablet.press_tile {
+            (sx, ssc, Some(idx))
+        } else if let Some((sx, ssc)) = self.tablet.drag_grid_start {
+            (sx, ssc, None)
+        } else {
+            return None;
+        };
+
+        if !self.is_tablet_start_visible() || self.tray_popup.is_some() || self.tablet.power_menu {
+            self.cancel_tablet_gesture();
+            return None;
+        }
+
+        if ms.left_released || !ms.left_down {
+            let was_dragging = self.tablet.dragging_grid;
+            self.cancel_tablet_gesture();
+            if ms.left_released && !was_dragging {
+                if let Some(idx) = tile_idx {
+                    let m = Metrics::for_screen(self.width, self.bar_y);
+                    if ms.y >= m.grid_y && ms.y < m.bar_y_scroll {
+                        if let Some(TabletHit::Tile(hit_idx)) = self.hit_test_tablet(ms.x, ms.y) {
+                            if hit_idx == idx {
+                                let (tiles, _) = self.build_tablet_tiles();
+                                if let Some(tile) = tiles.get(idx) {
+                                    let target = tile.target.clone();
+                                    return Some(self.launch_tablet_tile(&target, sh));
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            self.redraw_all(sh);
+            return Some(ClickAction::None);
+        }
+
         if ms.moved {
-            let m = Metrics::for_screen(self.width, self.bar_y);
-            let (_, group_cols) = self.build_tablet_tiles();
-            let (_, _, track, thumb) = self.scrollbar_rects(&group_cols, &m);
-            let travel = track.w.saturating_sub(thumb.w);
-            let max_scroll = self.tablet_max_scroll(&group_cols, &m);
-            if travel > 0 && max_scroll > 0 {
-                let dx = ms.x as isize - grab_x as isize;
-                let delta = (dx * max_scroll as isize) / travel as isize;
-                let new_scroll = (start_scroll as isize + delta).clamp(0, max_scroll as isize) as usize;
+            let dx = ms.x as isize - start_x as isize;
+            if !self.tablet.dragging_grid && dx.abs() >= 8 {
+                self.tablet.dragging_grid = true;
+                self.redraw_all(sh);
+            }
+            if self.tablet.dragging_grid {
+                let m = Metrics::for_screen(self.width, self.bar_y);
+                let (_, group_cols) = self.build_tablet_tiles();
+                let max_scroll = self.tablet_max_scroll(&group_cols, &m);
+                let new_scroll = (start_scroll as isize - dx).clamp(0, max_scroll as isize) as usize;
                 if new_scroll != self.tablet.scroll_x {
                     self.tablet.scroll_x = new_scroll;
                     self.redraw_all(sh);
                 }
             }
         }
-        true
+        Some(ClickAction::None)
     }
 
     pub(super) fn handle_tablet_hover(&mut self, mx: usize, my: usize, sh: &Shell) {
@@ -989,29 +1073,37 @@ impl Desktop {
         if !matches!(hit, Some(TabletHit::PowerBtn | TabletHit::PowerOption(_))) && self.tablet.power_menu {
             self.tablet.power_menu = false;
         }
+        let m = Metrics::for_screen(self.width, self.bar_y);
         let Some(hit) = hit else {
+            if my >= m.grid_y && my < m.bar_y_scroll {
+                self.tablet.drag_grid_start = Some((mx, self.tablet.scroll_x));
+                self.tablet.dragging_grid = false;
+            }
             self.redraw_all(sh);
             return Some(ClickAction::None);
         };
-        let m = Metrics::for_screen(self.width, self.bar_y);
-        let (tiles, group_cols) = self.build_tablet_tiles();
+        let (_tiles, group_cols) = self.build_tablet_tiles();
         let max_scroll = self.tablet_max_scroll(&group_cols, &m);
 
         match hit {
             TabletHit::PowerBtn => {
+                self.cancel_tablet_gesture();
                 self.tablet.power_menu = !self.tablet.power_menu;
                 self.redraw_all(sh);
             }
             TabletHit::PowerOption(0) => {
+                self.cancel_tablet_gesture();
                 self.tablet.power_menu = false;
                 self.lock_session(sh);
             }
             TabletHit::PowerOption(1) => return Some(ClickAction::Reboot),
             TabletHit::PowerOption(_) => return Some(ClickAction::Shutdown),
             TabletHit::AeroSwitch => {
+                self.cancel_tablet_gesture();
                 self.set_tablet_mode(false, sh);
             }
             TabletHit::QuickTray(kind) => {
+                self.cancel_tablet_gesture();
                 self.controls.expanded = false;
                 self.tray_popup = if self.tray_popup == Some(kind) { None } else { Some(kind) };
                 if self.tray_popup == Some(TrayPopup::Notifications) {
@@ -1043,16 +1135,16 @@ impl Desktop {
                 }
             }
             TabletHit::Tile(idx) => {
-                if let Some(tile) = tiles.get(idx) {
-                    let target = tile.target.clone();
-                    return Some(self.launch_tablet_tile(&target, sh));
-                }
+                self.tablet.press_tile = Some((idx, mx, my, self.tablet.scroll_x));
+                self.tablet.dragging_grid = false;
+                self.redraw_all(sh);
             }
         }
         Some(ClickAction::None)
     }
 
     fn launch_tablet_tile(&mut self, target: &str, sh: &Shell) -> ClickAction {
+        self.cancel_tablet_gesture();
         if target == "@AERO_MODE" {
             self.set_tablet_mode(false, sh);
             return ClickAction::None;

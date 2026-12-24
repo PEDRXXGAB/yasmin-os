@@ -11,6 +11,10 @@ pub(super) struct View {
     current: usize,
     query: String,
     searching: bool,
+    editing_addr: bool,
+    addr_input: String,
+    addr_select_all: bool,
+    addr_error: Option<String>,
     mode: u8,
     selected: Option<usize>,
     click_tick: u64,
@@ -19,6 +23,39 @@ pub(super) struct View {
     visible: Vec<usize>,
     hover: Option<usize>,
     hot_command: Option<usize>,
+}
+
+struct Crumb {
+    x: usize,
+    w: usize,
+    name: String,
+    path: String,
+    ellipsis: bool,
+}
+
+fn normalize_explorer_path(raw: &str) -> Option<String> {
+    let trimmed = raw.trim().replace('/', "\\");
+    if trimmed.is_empty() {
+        return None;
+    }
+    let bytes = trimmed.as_bytes();
+    if bytes.len() >= 2 && bytes[1] == b':' {
+        let drive = (bytes[0] as char).to_ascii_uppercase();
+        if drive != 'C' && drive != 'D' {
+            return None;
+        }
+        let rest = trimmed[2..].trim_matches('\\');
+        if rest.is_empty() {
+            return Some(format!("{}:\\", drive));
+        }
+        let mut out = format!("{}:", drive);
+        for seg in rest.split('\\').filter(|s| !s.is_empty() && *s != ".") {
+            out.push('\\');
+            out.push_str(seg);
+        }
+        return Some(out);
+    }
+    None
 }
 pub(super) struct FilePreview {
     directory: u32,
@@ -73,6 +110,9 @@ impl ExplorerState {
             v.current = v.history.len() - 1;
             v.query.clear();
             v.searching = false;
+            v.editing_addr = false;
+            v.addr_select_all = false;
+            v.addr_error = None;
         }
         self.view.selected=None;
         self.filter_entries();
@@ -290,7 +330,72 @@ impl Desktop {
         self.explorer.view.hover = None;
         self.redraw_all(sh);
     }
+    fn open_address_edit(&mut self) {
+        let current = self.explorer.cwd_path.clone();
+        let v = &mut self.explorer.view;
+        v.searching = false;
+        v.editing_addr = true;
+        v.addr_input = current;
+        v.addr_select_all = true;
+        v.addr_error = None;
+    }
     pub(super) fn explorer_search_key(&mut self, key: KeyEvent, sh: &Shell) -> bool {
+        if matches!(key, KeyEvent::FocusAddress) {
+            self.open_address_edit();
+            self.redraw_all(sh);
+            return true;
+        }
+        if self.explorer.view.editing_addr {
+            match key {
+                KeyEvent::Char(c) if !c.is_control() => {
+                    let v = &mut self.explorer.view;
+                    if v.addr_select_all {
+                        v.addr_input.clear();
+                        v.addr_select_all = false;
+                    }
+                    if v.addr_input.len() < 128 {
+                        v.addr_input.push(c);
+                    }
+                    v.addr_error = None;
+                }
+                KeyEvent::Backspace => {
+                    let v = &mut self.explorer.view;
+                    if v.addr_select_all {
+                        v.addr_input.clear();
+                        v.addr_select_all = false;
+                    } else {
+                        v.addr_input.pop();
+                    }
+                    v.addr_error = None;
+                }
+                KeyEvent::Escape => {
+                    let v = &mut self.explorer.view;
+                    v.editing_addr = false;
+                    v.addr_select_all = false;
+                    v.addr_error = None;
+                }
+                KeyEvent::Enter => {
+                    let raw = self.explorer.view.addr_input.clone();
+                    if let Some(norm) = normalize_explorer_path(&raw) {
+                        if self.explorer.navigate(&norm) {
+                            let v = &mut self.explorer.view;
+                            v.editing_addr = false;
+                            v.addr_select_all = false;
+                            v.addr_error = None;
+                        } else {
+                            self.explorer.view.addr_error = Some("Pasta não encontrada".into());
+                            self.explorer.view.addr_select_all = false;
+                        }
+                    } else {
+                        self.explorer.view.addr_error = Some("Caminho inválido (use C:\\...)".into());
+                        self.explorer.view.addr_select_all = false;
+                    }
+                }
+                _ => return true,
+            }
+            self.redraw_all(sh);
+            return true;
+        }
         let v = &mut self.explorer.view;
         if !v.searching {
             return false;
@@ -334,7 +439,7 @@ impl Desktop {
             )
         }
     }
-    fn crumbs(&mut self, r: WindowRect) -> Vec<(usize, usize, String, String)> {
+    fn crumbs(&mut self, r: WindowRect) -> Vec<Crumb> {
         let path = &self.explorer.cwd_path;
         let mut parts = vec![(String::from("Computador"), String::from("C:\\"))];
         let mut full = String::from(&path[..2]);
@@ -351,21 +456,45 @@ impl Desktop {
             full.push_str(part);
             parts.push((String::from(part), full.clone()));
         }
-        let mut space = r.w.saturating_sub(138 + 196.min(r.w / 4));
+        let sx = r.x + r.w - 10 - 196.min(r.w / 4);
+        let ax = r.x + 69;
+        let avail = (sx.saturating_sub(35)).saturating_sub(ax + 26);
+        let ell_w = self.font.measure_width("...", 12) + 18;
+        let total = parts.len();
+        let mut space = avail;
         let mut rows = Vec::new();
         for (name, path) in parts.into_iter().rev() {
             let width = self.font.measure_width(&name, 12) + 20;
             if width > space && !rows.is_empty() {
                 break;
             }
-            rows.push((0, width.min(space), name, path));
+            rows.push(Crumb {
+                x: 0,
+                w: width.min(space.max(24)),
+                name,
+                path,
+                ellipsis: false,
+            });
             space = space.saturating_sub(width);
         }
+        let hidden = rows.len() < total;
+        if hidden {
+            while rows.len() > 1 && rows.iter().map(|c| c.w).sum::<usize>() + ell_w > avail {
+                rows.pop();
+            }
+            rows.push(Crumb {
+                x: 0,
+                w: ell_w.min(avail.max(24)),
+                name: String::from("..."),
+                path: self.explorer.cwd_path.clone(),
+                ellipsis: true,
+            });
+        }
         rows.reverse();
-        let mut x = r.x + 94;
+        let mut x = ax + 25;
         for row in &mut rows {
-            row.0 = x;
-            x += row.1;
+            row.x = x;
+            x += row.w;
         }
         rows
     }
@@ -374,6 +503,9 @@ impl Desktop {
         let sx = r.x + r.w - 10 - 196.min(r.w / 4);
         let ax = r.x + 69;
         let active = self.explorer.view.searching;
+        let editing_addr = self.explorer.view.editing_addr;
+        let addr_sel = self.explorer.view.addr_select_all;
+        let addr_input = self.explorer.view.addr_input.clone();
         let q = self.explorer.view.query.clone();
         for i in 0..2 {
             let bx = r.x + 9 + 28 * i;
@@ -397,17 +529,24 @@ impl Desktop {
                 26,
             );
         }
-        for (x, w, focus) in [(ax, sx - ax - 6, false), (sx, r.x + r.w - sx - 10, active)] {
-            self.fill_rect_alpha(
-                x,
-                y,
-                w,
-                24,
-                if focus { (45, 157, 226) } else { (27, 60, 87) },
-                187,
-            );
-            self.fill_rect_alpha(x + 1, y + 1, w - 2, 22, (248, 253, 255), 222);
-            self.fill_rect_alpha(x + 2, y + 2, w - 4, 1, (124, 152, 165), 100);
+        for (x, w, focus) in [(ax, sx - ax - 6, editing_addr), (sx, r.x + r.w - sx - 10, active)] {
+            let border_col = if focus {
+                (124, 78, 224)
+            } else {
+                (27, 60, 87)
+            };
+            let bg_col = if self.dark_theme && focus {
+                (28, 24, 42)
+            } else {
+                (248, 253, 255)
+            };
+            self.fill_rect_alpha(x, y, w, 24, border_col, 210);
+            self.fill_rect_alpha(x + 1, y + 1, w - 2, 22, bg_col, 240);
+            if focus {
+                self.fill_rect_alpha(x + 1, y + 21, w - 2, 2, (152, 108, 242), 180);
+            } else {
+                self.fill_rect_alpha(x + 2, y + 2, w - 4, 1, (124, 152, 165), 100);
+            }
         }
         qoi::blit_fit(
             self.back_buf,
@@ -419,16 +558,44 @@ impl Desktop {
             18,
             18,
         );
-        for (x, w, name, _) in self.crumbs(r) {
-            if w < 18 {
-                continue;
-            }
-            if (x..x + w.saturating_sub(14)).contains(&self.cursor_x) && (y + 2..y + 22).contains(&self.cursor_y) {
-                self.fill_rect_alpha(x.saturating_sub(2), y + 2, w.saturating_sub(10), 20, (124, 78, 224), 64);
-            }
-            self.draw_text_aa(x, y + 5, &name, 12, (17, 36, 52), w - 16);
-            for d in 0..4 {
-                self.fill_rect(x + w - 12 + d, y + 9 + d, 1, 7 - 2 * d, (41, 57, 73));
+        if editing_addr {
+            let max_w = sx.saturating_sub(ax + 64);
+            let tx = ax + 26;
+            let text_col = if self.dark_theme { (245, 242, 255) } else { (20, 18, 36) };
+            let shown = if addr_sel {
+                let tw = self.font.measure_width(&addr_input, 12).min(max_w);
+                self.fill_rect_alpha(tx - 2, y + 3, tw + 4, 18, (124, 78, 224), 170);
+                addr_input.clone()
+            } else {
+                format!("{}|", addr_input)
+            };
+            let draw_col = if addr_sel { (255, 255, 255) } else { text_col };
+            self.draw_text_aa(tx, y + 5, &shown, 12, draw_col, max_w);
+        } else {
+            let crumbs = self.crumbs(r);
+            let last_idx = crumbs.len().saturating_sub(1);
+            for (ci, c) in crumbs.iter().enumerate() {
+                if c.w < 18 {
+                    continue;
+                }
+                let hot = (c.x..c.x + c.w.saturating_sub(4)).contains(&self.cursor_x)
+                    && (y + 2..y + 22).contains(&self.cursor_y);
+                if hot || c.ellipsis {
+                    self.fill_rect_alpha(
+                        c.x.saturating_sub(2),
+                        y + 2,
+                        c.w.saturating_sub(6),
+                        20,
+                        (124, 78, 224),
+                        if hot { 82 } else { 36 },
+                    );
+                }
+                self.draw_text_aa(c.x, y + 5, &c.name, 12, (17, 36, 52), c.w.saturating_sub(14));
+                if ci < last_idx {
+                    for d in 0..4 {
+                        self.fill_rect(c.x + c.w - 11 + d, y + 9 + d, 1, 7 - 2 * d, (76, 62, 112));
+                    }
+                }
             }
         }
         let end = r.x + r.w - 25;
@@ -469,10 +636,32 @@ impl Desktop {
             end - sx - 15,
         );
     }
+    pub(super) fn draw_explorer_addr_error(&mut self, r: WindowRect) {
+        if !self.explorer.view.editing_addr {
+            return;
+        }
+        let Some(err) = self.explorer.view.addr_error.clone() else {
+            return;
+        };
+        let sx = r.x + r.w - 10 - 196.min(r.w / 4);
+        let ax = r.x + 69;
+        let max_w = sx.saturating_sub(ax + 6);
+        let ew = (self.font.measure_width(&err, 11) + 26).min(max_w);
+        let ex = ax;
+        let ey = r.y + 57;
+        self.fill_rect_alpha(ex, ey, ew, 22, (192, 56, 70), 242);
+        self.fill_rect_alpha(ex + 1, ey + 1, ew - 2, 20, (56, 16, 24), 246);
+        self.draw_text_bold(ex + 7, ey + 4, "!", 12, (255, 192, 198), 10);
+        self.draw_text_aa(ex + 18, ey + 5, &err, 11, (255, 234, 238), ew - 22);
+    }
+
     pub(super) fn explorer_navigation_click(&mut self, x: usize, r: WindowRect, sh: &Shell) {
         let sx = r.x + r.w - 10 - 196.min(r.w / 4);
+        let ax = r.x + 69;
         self.explorer.view.searching = false;
         if x >= sx {
+            self.explorer.view.editing_addr = false;
+            self.explorer.view.addr_error = None;
             if x >= r.x + r.w - 36 && !self.explorer.view.query.is_empty() {
                 self.explorer.view.query.clear();
                 self.explorer.filter_entries();
@@ -480,16 +669,36 @@ impl Desktop {
                 self.explorer.view.searching = true;
             }
         } else if x < r.x + 36 {
+            self.explorer.view.editing_addr = false;
+            self.explorer.view.addr_error = None;
             self.explorer.step(-1);
         } else if x < r.x + 66 {
+            self.explorer.view.editing_addr = false;
+            self.explorer.view.addr_error = None;
             self.explorer.step(1);
         } else if x >= sx - 31 {
+            self.explorer.view.editing_addr = false;
+            self.explorer.view.addr_error = None;
             self.explorer.refresh();
-        } else {
-            for (cx, w, _, path) in self.crumbs(r) {
-                if (cx..cx + w).contains(&x) {
-                    self.explorer.navigate(&path);
-                    break;
+        } else if x >= ax {
+            if self.explorer.view.editing_addr {
+                self.explorer.view.addr_select_all = false;
+            } else {
+                let mut hit = None;
+                for c in self.crumbs(r) {
+                    if (c.x..c.x + c.w).contains(&x) {
+                        hit = Some(c);
+                        break;
+                    }
+                }
+                if let Some(c) = hit {
+                    if c.ellipsis {
+                        self.open_address_edit();
+                    } else {
+                        self.explorer.navigate(&c.path);
+                    }
+                } else {
+                    self.open_address_edit();
                 }
             }
         }
@@ -958,6 +1167,8 @@ impl Desktop {
     pub(super) fn explorer_click(&mut self, r: WindowRect, x: usize, y: usize, sh: &Shell) {
         let l = self.explorer_layout(r);
         self.explorer.view.searching = false;
+        self.explorer.view.editing_addr = false;
+        self.explorer.view.addr_error = None;
         self.explorer.view.hover = None;
         for i in 0..COMMANDS.len() {
             let b = l.command(i);

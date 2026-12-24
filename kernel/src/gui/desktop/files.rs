@@ -274,6 +274,7 @@ impl Desktop {
         }
         if matches!(key, KeyEvent::Escape) && self.copy_job.is_some() {
             self.copy_job = None;
+            self.copy_minimized = false;
             crate::serial_println!("[Explorer] Copia cancelada");
             self.show_toast("Copia", "Copia cancelada");
             self.redraw_all(sh);
@@ -285,6 +286,9 @@ impl Desktop {
         let Some(app) = self.top_visible_window() else {
             return false;
         };
+        if app == WindowId::Personalize && self.personalize_hex_key(key, sh) {
+            return true;
+        }
         if app==WindowId::Explorer && self.context_menu.is_none() && self.explorer_search_key(key,sh) {return true;}
         if matches!(
             app,
@@ -342,11 +346,28 @@ impl Desktop {
             self.show_toast("Copia", "Ha uma copia em andamento");
         } else if let Some((dir, e)) = self.file_clipboard.clone() {
             match fat32::CopyJob::start(dir, &self.explorer.cwd_path, e) {
-                Ok(job) => self.copy_job = Some(job),
+                Ok(job) => {
+                    self.copy_minimized = false;
+                    self.copy_job = Some(job);
+                }
                 Err(e) => self.show_toast("Copia", e),
             }
         }
         self.redraw_all(sh);
+    }
+    fn copy_window_rect(&self) -> (usize, usize, usize, usize) {
+        let w = 388usize.min(self.width.saturating_sub(24));
+        let h = 138usize;
+        let x = self.width.saturating_sub(w + 18);
+        let y = self.bar_y.saturating_sub(h + 12);
+        (x, y, w, h)
+    }
+    fn copy_pill_rect(&self) -> (usize, usize, usize, usize) {
+        let w = 136usize;
+        let h = 28usize;
+        let x = self.width.saturating_sub(340).max(8);
+        let y = self.bar_y + self.bar_h.saturating_sub(h) / 2;
+        (x, y, w, h)
     }
     pub fn copy_step(&mut self, sh: &Shell) {
         let Some(job) = self.copy_job.as_mut() else {
@@ -354,19 +375,26 @@ impl Desktop {
         };
         match job.step() {
             Ok(false) => {
-                let y = self.bar_y.saturating_sub(36);
-                self.draw_files_overlay();
-                self.present_rect(0, y, self.width, 36);
+                if self.copy_minimized {
+                    let (px, py, pw, ph) = self.copy_pill_rect();
+                    self.draw_files_overlay();
+                    self.present_rect(px, py, pw, ph);
+                } else {
+                    let (cx, cy, cw, ch) = self.copy_window_rect();
+                    self.draw_files_overlay();
+                    self.present_rect(cx, cy, cw, ch);
+                }
                 return;
             }
             Ok(true) => {
                 crate::serial_println!("[Explorer] Copia concluida: {} bytes", job.written);
                 self.explorer.refresh();
-                self.show_toast("Copia", "Arquivo copiado");
+                self.show_toast("Copia", "Arquivo copiado com sucesso");
             }
             Err(e) => self.show_toast("Copia", e),
         }
         self.copy_job = None;
+        self.copy_minimized = false;
         self.redraw_all(sh);
     }
     pub(super) fn picker_scroll(&mut self, delta: i8, sh: &Shell) -> bool {
@@ -387,22 +415,116 @@ impl Desktop {
         )
     }
     pub(super) fn draw_files_overlay(&mut self) {
-        if let Some(job) = &self.copy_job {
-            let total = job.total().max(1);
-            let written = job.written;
-            let fill_w = ((406u64 * written.min(total) as u64) / total as u64) as usize;
-            let label = format!(
-                "Copiando: {} / {} bytes   Esc: cancelar",
-                written,
-                total
-            );
-            let y = self.bar_y.saturating_sub(36);
-            self.fill_rect(0, y, 410, 36, (32, 61, 94));
-            self.fill_rect(2, y + 29, 406, 4, (18, 36, 58));
-            if fill_w > 0 {
-                self.fill_rect(2, y + 29, fill_w, 4, (54, 206, 108));
+        if let Some((name, dest, written, total)) = self
+            .copy_job
+            .as_ref()
+            .map(|j| (String::from(j.name()), String::from(j.dest_path()), j.written, j.total()))
+        {
+            let pct = if total > 0 {
+                (written.min(total) as u64 * 100 / total as u64) as usize
+            } else {
+                0
+            };
+            if self.copy_minimized {
+                let (px, py, pw, ph) = self.copy_pill_rect();
+                self.fill_rect_alpha(px, py, pw, ph, (132, 86, 232), 230);
+                self.fill_rect_alpha(px + 1, py + 1, pw - 2, ph - 2, (34, 24, 58), 236);
+                let fill_w = (pw.saturating_sub(8) * pct) / 100;
+                self.fill_rect(px + 4, py + ph - 5, pw.saturating_sub(8), 3, (56, 44, 82));
+                if fill_w > 0 {
+                    self.fill_rect(px + 4, py + ph - 5, fill_w, 3, (176, 134, 255));
+                }
+                let txt = if total > 0 {
+                    format!("Copiando {}%", pct)
+                } else {
+                    String::from("Copiando...")
+                };
+                self.draw_text_bold(px + 10, py + 6, &txt, 11, (248, 242, 255), pw - 16);
+            } else {
+                let (x, y, w, h) = self.copy_window_rect();
+                crate::gui::gfx::draw_soft_shadow(
+                    self.back_buf,
+                    self.width,
+                    self.height,
+                    x as i32,
+                    y as i32,
+                    w as i32,
+                    h as i32,
+                    self.bar_y,
+                    true,
+                );
+                let (border, body, title_bg, ink, muted) = if self.dark_theme {
+                    ((152, 112, 242), (24, 20, 36), (48, 32, 86), (246, 242, 255), (192, 182, 214))
+                } else {
+                    ((124, 78, 224), (246, 244, 252), (92, 56, 174), (26, 20, 44), (84, 74, 108))
+                };
+                self.fill_rect_alpha(x, y, w, h, border, 238);
+                self.fill_rect_alpha(x + 1, y + 1, w - 2, h - 2, body, 246);
+                self.fill_rect(x + 1, y + 1, w - 2, 28, title_bg);
+                self.fill_rect_alpha(x + 1, y + 1, w - 2, 1, (226, 210, 255), 180);
+                self.draw_text_shadow_bold(x + 12, y + 7, "Copiando arquivo...", 12, (255, 255, 255), w - 90);
+
+                // Minimize & Close/Cancel buttons in titlebar
+                let min_x = x + w - 54;
+                let cls_x = x + w - 28;
+                self.fill_rect_alpha(min_x, y + 5, 22, 18, (255, 255, 255), 40);
+                self.draw_text_bold(min_x + 7, y + 4, "_", 12, (255, 255, 255), 12);
+                self.fill_rect_alpha(cls_x, y + 5, 22, 18, (186, 54, 68), 205);
+                self.draw_text_bold(cls_x + 7, y + 6, "x", 11, (255, 255, 255), 12);
+
+                let status = if total > 0 {
+                    format!("{} ({}%)", name, pct)
+                } else {
+                    name
+                };
+                self.draw_text_bold(x + 14, y + 38, &status, 12, ink, w - 28);
+                self.draw_text_aa(
+                    x + 14,
+                    y + 56,
+                    &format!("Destino: {}  •  0/1 itens", dest),
+                    11,
+                    muted,
+                    w - 28,
+                );
+
+                // Purple progress bar (determinate or indeterminate pulse)
+                let bx = x + 14;
+                let by = y + 76;
+                let bw = w - 28;
+                self.fill_rect(bx, by, bw, 12, if self.dark_theme { (48, 38, 68) } else { (222, 214, 240) });
+                if total > 0 {
+                    let fill_w = ((bw as u64 * written.min(total) as u64) / total as u64) as usize;
+                    if fill_w > 0 {
+                        self.fill_vgrad(bx, by, fill_w, 12, (168, 124, 255), (108, 62, 206));
+                    }
+                } else {
+                    let seg_w = bw / 3;
+                    let phase = (crate::arch::idt::ticks() as usize * 3) % (bw + seg_w);
+                    let sx = bx + phase.saturating_sub(seg_w);
+                    let ex = (bx + phase).min(bx + bw);
+                    if ex > sx {
+                        self.fill_vgrad(sx, by, ex - sx, 12, (186, 146, 255), (118, 68, 214));
+                    }
+                }
+
+                let kb_w = written.div_ceil(1024);
+                let kb_t = total.div_ceil(1024);
+                let bytes_lbl = if total > 0 {
+                    format!("{} KB / {} KB", kb_w, kb_t)
+                } else {
+                    format!("{} KB copiados", kb_w)
+                };
+                self.draw_text_aa(bx, y + 98, &bytes_lbl, 11, muted, 160);
+
+                // Action buttons: Minimizar / Cancelar
+                let mbtn_x = x + w - 178;
+                let cbtn_x = x + w - 92;
+                let btn_y = y + 96;
+                crate::gui::gfx::draw_yasmin_pill(self.back_buf, self.width, self.height, mbtn_x, btn_y, 78, 26, false, false, false);
+                self.draw_text_bold(mbtn_x + 11, btn_y + 6, "Minimizar", 11, ink, 64);
+                crate::gui::gfx::draw_yasmin_pill(self.back_buf, self.width, self.height, cbtn_x, btn_y, 78, 26, true, false, true);
+                self.draw_text_shadow_bold(cbtn_x + 15, btn_y + 6, "Cancelar", 11, (255, 255, 255), 60);
             }
-            self.draw_text_bold(12, y + 8, &label, 12, (255, 255, 255), 390);
         }
         let Some(p) = self.picker.take() else {
             return;
@@ -464,6 +586,43 @@ impl Desktop {
         self.picker = Some(p);
     }
     pub(super) fn files_click(&mut self, mx: usize, my: usize, sh: &mut Shell) -> bool {
+        if self.copy_job.is_some() {
+            if self.copy_minimized {
+                let (px, py, pw, ph) = self.copy_pill_rect();
+                if mx >= px && mx < px + pw && my >= py && my < py + ph {
+                    self.copy_minimized = false;
+                    self.redraw_all(sh);
+                    return true;
+                }
+            } else {
+                let (x, y, w, h) = self.copy_window_rect();
+                if mx >= x && mx < x + w && my >= y && my < y + h {
+                    let min_x = x + w - 54;
+                    let cls_x = x + w - 28;
+                    let mbtn_x = x + w - 178;
+                    let cbtn_x = x + w - 92;
+                    let btn_y = y + 96;
+                    if (mx >= min_x && mx < min_x + 22 && my >= y + 5 && my < y + 23)
+                        || (mx >= mbtn_x && mx < mbtn_x + 78 && my >= btn_y && my < btn_y + 26)
+                    {
+                        self.copy_minimized = true;
+                        self.redraw_all(sh);
+                        return true;
+                    }
+                    if (mx >= cls_x && mx < cls_x + 22 && my >= y + 5 && my < y + 23)
+                        || (mx >= cbtn_x && mx < cbtn_x + 78 && my >= btn_y && my < btn_y + 26)
+                    {
+                        self.copy_job = None;
+                        self.copy_minimized = false;
+                        crate::serial_println!("[Explorer] Copia cancelada");
+                        self.show_toast("Copia", "Copia cancelada");
+                        self.redraw_all(sh);
+                        return true;
+                    }
+                    return true;
+                }
+            }
+        }
         let Some(mut p) = self.picker.take() else {
             return false;
         };

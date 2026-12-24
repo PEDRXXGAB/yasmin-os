@@ -519,6 +519,7 @@ pub struct Desktop {
     terminal_tab:usize,
     picker:Option<files::Picker>,
     copy_job:Option<fat32::CopyJob>,
+    copy_minimized: bool,
     custom_wallpaper:Option<String>,
     wordpad_path:String,
     pub file_clipboard: Option<(u32,DirEntry)>,
@@ -535,11 +536,17 @@ pub struct Desktop {
     aero: aero::Aero,
     pub(super) ui_scale_pct: usize,
     pub glass_tint: usize,
+    pub custom_glass_rgb: Option<(u8, u8, u8)>,
+    pub hex_input: String,
+    pub hex_editing: bool,
+    pub hex_error: bool,
     auto_glass: bool,
     wallpaper_tint: (u8,u8,u8),
     lock_backdrop: Vec<u32>,
     lock_minute: u8,
     lock_stage: session::LockStage,
+    lock_focus: u8,
+    lock_guest_confirm: bool,
     lock_online: bool,
     pub taskbar_hover: Option<usize>,
     peek: peek::Peek,
@@ -807,7 +814,7 @@ impl Desktop {
             session_config: setup::Preferences::default(),
             startup_pending: true,
             explorer_tabs:Vec::new(),terminal_tabs:Vec::new(), explorer_tab:0,terminal_tab:0,
-            copy_job:None,picker:None,custom_wallpaper:None,wordpad_path:"C:/YASMIN/DOCUMENTO.MD".into(),
+            copy_job:None,copy_minimized:false,picker:None,custom_wallpaper:None,wordpad_path:"C:/YASMIN/DOCUMENTO.MD".into(),
             file_clipboard: None,
             draft_dirty: false,
             draft_checked: false,
@@ -822,12 +829,18 @@ impl Desktop {
             aero: aero::Aero::default(),
             ui_scale_pct: 100,
             file_previews: Vec::new(),
-            glass_tint: 0,
+            glass_tint: 7,
+            custom_glass_rgb: None,
+            hex_input: String::from("#A45CF0"),
+            hex_editing: false,
+            hex_error: false,
             auto_glass: false,
             wallpaper_tint: (156,212,244),
             lock_backdrop: Vec::new(),
             lock_minute: u8::MAX,
             lock_stage: session::LockStage::Cover,
+            lock_focus: 0,
+            lock_guest_confirm: false,
             lock_online: false,
             taskbar_hover: None,
             peek: peek::Peek::default(),
@@ -1155,12 +1168,23 @@ impl Desktop {
 
     /// Halo radial branco luminoso oficial das barras de titulo do Windows Vista Aero!
     pub(super) fn draw_text_aero_title(&mut self, x: usize, y: usize, text: &str, px: u16, max_w: usize) {
-        for &(dx, dy, op) in &[(-2i32, 0i32, 65u8), (2, 0, 65), (0, -2, 65), (0, 2, 65), (-1, -1, 105), (1, -1, 105), (-1, 1, 105), (1, 1, 105), (-1, 0, 140), (1, 0, 140)] {
+        self.draw_text_aero_title_state(x, y, text, px, max_w, true);
+    }
+
+    pub(super) fn draw_text_aero_title_state(&mut self, x: usize, y: usize, text: &str, px: u16, max_w: usize, active: bool) {
+        let scale: u16 = if active { 255 } else { 150 };
+        for &(dx, dy, op) in &[(-2i32, 0i32, 70u8), (2, 0, 70), (0, -2, 70), (0, 2, 70), (-1, -1, 112), (1, -1, 112), (-1, 1, 112), (1, 1, 112), (-1, 0, 154), (1, 0, 154)] {
             let tx = (x as i32 + dx).max(0) as usize;
             let ty = (y as i32 + dy).max(0) as usize;
-            self.draw_text_core(tx, ty, text, px, false, (255, 255, 255), op, max_w);
+            let a = (u16::from(op) * scale / 255) as u8;
+            self.draw_text_core(tx, ty, text, px, false, (255, 255, 255), a, max_w);
         }
-        self.draw_text_core(x, y, text, px, false, (12, 20, 30), 255, max_w);
+        let (ink, ink_a) = if active {
+            ((12, 10, 26), 255)
+        } else {
+            ((52, 58, 72), 215)
+        };
+        self.draw_text_core(x, y, text, px, active, ink, ink_a, max_w);
     }
 
     // ---- PRESENT RAPIDO RAM -> VRAM + CURSOR ----
@@ -1827,6 +1851,9 @@ impl Desktop {
         let _=writeln!(cfg,"WELCOME={}", self.welcome.startup as u8);
         let _=writeln!(cfg,"TABLET={}", self.tablet_mode as u8);
         let _=writeln!(cfg,"TRANSPARENCY={}\nBLUR={}",self.aero.transparency,self.aero.blur);
+        if let Some((r, g, b)) = self.custom_glass_rgb {
+            let _ = writeln!(cfg, "GLASS_HEX=#{:02X}{:02X}{:02X}", r, g, b);
+        }
         let _=writeln!(cfg,"ICON_COUNT={}",self.icon_positions.len());
         for (i,(x,y)) in self.icon_positions.iter().enumerate(){let _=writeln!(cfg,"ICON{}={},{}",i,x,y);}
         let _ = fat32::save_file_exact(dir, "CONFIG.INI", cfg.as_bytes());
@@ -1971,6 +1998,11 @@ impl Desktop {
             } else if let Some(val) = l.strip_prefix("GLASS=") {
                 if let Ok(n) = val.trim().parse::<usize>() {
                     self.glass_tint = n % extras::GLASS_PALETTES.len();
+                }
+            } else if let Some(val) = l.strip_prefix("GLASS_HEX=") {
+                if let Some(rgb) = wallpapers::parse_hex_rgb(val.trim()) {
+                    self.custom_glass_rgb = Some(rgb);
+                    self.hex_input = format!("#{:02X}{:02X}{:02X}", rgb.0, rgb.1, rgb.2);
                 }
             } else if let Some(val) = l.strip_prefix("CUSTOM_WP=") {
                 let v = val.trim();

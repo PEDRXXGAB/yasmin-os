@@ -879,6 +879,8 @@ impl CopyJob {
         Ok(Self{source,dest,dest_path:dest_path.into(),next:entry.first_cluster,entry,first:0,last:0,written:0})
     }
     pub fn total(&self)->usize{self.entry.size as usize}
+    pub fn name(&self)->&str{&self.entry.name}
+    pub fn dest_path(&self)->&str{&self.dest_path}
     pub fn step(&mut self)->Result<bool,&'static str>{
         if directory(&self.dest_path)?!=self.dest{return Err("Pasta de destino alterada");}
         let guard=VOLUME_C.lock();

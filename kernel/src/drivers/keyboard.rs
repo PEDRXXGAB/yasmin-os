@@ -7,6 +7,7 @@ pub enum KeyEvent {
     Backspace,
     Enter,
     Tab,
+    ShiftTab,
     Escape,
     /// Alt+Tab pressionado (cada Tab extra com Alt segurado gera outro AltTab)
     AltTab,
@@ -26,6 +27,8 @@ pub enum KeyEvent {
     WinReleased,
     /// Tecla Windows (abre/fecha o Menu Iniciar)
     WinKey,
+    /// Ctrl+L (foca barra de endereco do Explorador)
+    FocusAddress,
     /// Ctrl+C / Ctrl+V (Area de Transferencia Global)
     CtrlC,
     CtrlV,
@@ -194,9 +197,11 @@ pub fn handle_scancode(sc: u8) {
         0x3f => Some(KeyEvent::RunCode),
         0x31 if kb.ctrl => Some(KeyEvent::NewCode),
         0x2c if kb.ctrl => Some(KeyEvent::UndoDelete),
+        0x26 if kb.ctrl => Some(KeyEvent::FocusAddress),
         0x2E if kb.ctrl => Some(KeyEvent::CtrlC),
         0x2F if kb.ctrl => Some(KeyEvent::CtrlV),
         0x0F if kb.alt => Some(KeyEvent::AltTab),
+        0x0F if kb.shift => Some(KeyEvent::ShiftTab),
         0x0F => Some(KeyEvent::Tab),
         0x01 if kb.ctrl && kb.shift => { kb.dead = None; Some(KeyEvent::CtrlShiftEsc) }
         0x57 => Some(KeyEvent::PerfDump),

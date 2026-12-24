@@ -14,13 +14,15 @@ use crate::gui::{gfx, qoi};
 use crate::serial::StackStr;
 use crate::shell::Shell;
 
-pub const GLASS_PALETTES: [(&str, (u8, u8, u8), (u8, u8, u8)); 6] = [
-    ("Azul Gelo", (156, 212, 244), (178, 222, 248)),
-    ("Roxo Yasmin", (176, 118, 242), (218, 168, 255)),
-    ("Ametista", (134, 82, 224), (206, 174, 255)),
-    ("Esmeralda", (84, 210, 152), (146, 238, 194)),
-    ("Grafite", (96, 112, 128), (156, 174, 192)),
-    ("Rubi", (228, 92, 118), (248, 156, 174)),
+pub const GLASS_PALETTES: [(&str, (u8, u8, u8), (u8, u8, u8)); 8] = [
+    ("Vermelho", (228, 72, 86), (252, 152, 162)),
+    ("Laranja", (240, 134, 54), (255, 194, 136)),
+    ("Amarelo", (236, 198, 56), (255, 232, 140)),
+    ("Verde", (64, 196, 118), (144, 238, 182)),
+    ("Ciano", (52, 188, 224), (148, 228, 250)),
+    ("Azul", (58, 116, 232), (148, 186, 255)),
+    ("Anil", (94, 72, 224), (168, 154, 255)),
+    ("Roxo Yasmin", (164, 92, 240), (218, 174, 255)),
 ];
 
 const OSK_ROWS: [&str; 4] = [
@@ -37,6 +39,9 @@ impl Desktop {
         if self.auto_glass {
             let tint=self.wallpaper_tint;
             return (tint,gfx::lerp_rgb(tint,(250,254,255),132));
+        }
+        if let Some(rgb) = self.custom_glass_rgb {
+            return (rgb, gfx::lerp_rgb(rgb, (252, 254, 255), 118));
         }
         let idx = self.glass_tint.min(GLASS_PALETTES.len() - 1);
         (GLASS_PALETTES[idx].1, GLASS_PALETTES[idx].2)
@@ -76,10 +81,22 @@ impl Desktop {
 
     pub fn set_glass_tint(&mut self, idx: usize) {
         self.auto_glass=false;
+        self.custom_glass_rgb = None;
         self.glass_tint = idx % GLASS_PALETTES.len();
+        let (r, g, b) = GLASS_PALETTES[self.glass_tint].1;
+        self.hex_input = format!("#{:02X}{:02X}{:02X}", r, g, b);
+        self.hex_error = false;
         self.save_theme_to_disk();
         let name = GLASS_PALETTES[self.glass_tint].0;
         self.show_toast("Vidro Aero Atualizado", &format!("Cor aplicada: {}", name));
+    }
+
+    pub fn set_custom_glass_rgb(&mut self, rgb: (u8, u8, u8)) {
+        self.auto_glass = false;
+        self.custom_glass_rgb = Some(rgb);
+        self.hex_input = format!("#{:02X}{:02X}{:02X}", rgb.0, rgb.1, rgb.2);
+        self.hex_error = false;
+        self.save_theme_to_disk();
     }
 
     // ---- #11 NOTIFICACOES TOAST ESTILO VISTA ----
