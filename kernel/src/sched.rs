@@ -770,14 +770,41 @@ pub fn exit_current(exit_code: i64) -> ! {
 }
 
 /// Chamado pelos handlers de excecao da IDT (#PF, #GP, #UD, #DE) quando um processo Ring 3 falha!
+/// Record of the most recent Ring 3 fault captured for the graphical CrashReporter.
+#[derive(Clone)]
+pub struct CrashRecord {
+    pub name: String,
+    pub pid: u64,
+    pub fault: String,
+    pub rip: u64,
+    pub sig: i64,
+}
+
+static LAST_CRASH: Mutex<Option<CrashRecord>> = Mutex::new(None);
+
+pub fn last_crash() -> Option<CrashRecord> {
+    LAST_CRASH.lock().clone()
+}
+
 pub fn fault_exit_current(fault_name: &str, rip: u64, sig: i64) -> ! {
     interrupts::disable();
     {
         let mut sched = SCHED.lock();
         let cur = sched.current;
         if cur != 0 {
-            let msg = format!("\n[FALHA ISOLADA PELO KERNEL] {} em RIP={:#x} (PID={} encerrado sem afetar o sistema)\n", fault_name, rip, sched.tasks[cur].pid);
+            let pid = sched.tasks[cur].pid;
+            let name = sched.tasks[cur].name.clone();
+            let msg = format!("\n[FALHA ISOLADA PELO KERNEL] {} em RIP={:#x} (PID={} encerrado sem afetar o sistema)\n", fault_name, rip, pid);
             sched.tasks[cur].stdout.extend_from_slice(msg.as_bytes());
+            if let Some(mut slot) = LAST_CRASH.try_lock() {
+                *slot = Some(CrashRecord {
+                    name,
+                    pid,
+                    fault: String::from(fault_name),
+                    rip,
+                    sig,
+                });
+            }
         }
     }
     exit_group(sig)

@@ -20,6 +20,7 @@ mod overlay;
 mod panels;
 mod tray_messages;
 mod session;
+mod serenity_pack;
 mod setup;
 mod shell_ui;
 mod start;
@@ -612,6 +613,9 @@ pub struct Desktop {
     pub desktop_shell: DesktopShell,
     pub aurora_floating_panel: bool,
     pub aurora_accent: usize,
+    serenity_tab: Option<serenity_pack::SerenityTab>,
+    serenity_space: Vec<(String, u64, bool)>,
+    serenity_status: String,
     pub tablet_mode: bool,
     tablet: tablet::TabletState,
     calc_path: String,
@@ -911,6 +915,9 @@ impl Desktop {
             desktop_shell: DesktopShell::Aero,
             aurora_floating_panel: true,
             aurora_accent: 0,
+            serenity_tab: None,
+            serenity_space: Vec::new(),
+            serenity_status: String::new(),
             tablet_mode: false,
             tablet: tablet::TabletState::default(),
             calc_path: "C:/YASMIN/PLANILHA.CSV".into(),
@@ -1795,6 +1802,7 @@ impl Desktop {
         self.draw_tray_popup();
         self.draw_context_menu();
         self.draw_alt_tab_overlay();
+        self.draw_serenity_overlay();
         self.draw_dialog_box();
         self.draw_files_overlay();
         self.draw_gallery();
@@ -2588,6 +2596,9 @@ impl Desktop {
         if self.click_workspace_overview(mx,my,sh){return ClickAction::None;}
         if self.dialog.is_some() {
             if self.handle_dialog_click(mx, my) { self.redraw_all(sh); }
+            return ClickAction::None;
+        }
+        if self.handle_serenity_click(mx, my, sh) {
             return ClickAction::None;
         }
 

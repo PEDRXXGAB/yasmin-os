@@ -57,6 +57,11 @@ impl Desktop {
         self.z_order.retain(|&w| w != WindowId::RunDialog);
         match q.as_str() {
             "setup" | "oobe" => { self.reopen_setup(sh); ClickAction::None }
+            "space" | "spaceanalyzer" | "analisador" | "serenity" => { self.open_serenity_tool(super::serenity_pack::SerenityTab::SpaceAnalyzer, sh); ClickAction::None }
+            "crash" | "crashreporter" => { self.open_serenity_tool(super::serenity_pack::SerenityTab::CrashReporter, sh); ClickAction::None }
+            "theme" | "tema" | "themeeditor" => { self.open_serenity_tool(super::serenity_pack::SerenityTab::ThemeEditor, sh); ClickAction::None }
+            "about" | "sobre" | "help" | "ajuda" => { self.open_serenity_tool(super::serenity_pack::SerenityTab::AboutHelp, sh); ClickAction::None }
+            "launch" | "launchserver" | "associacoes" => { self.open_serenity_tool(super::serenity_pack::SerenityTab::LaunchServer, sh); ClickAction::None }
             "taskmgr" | "taskmgr.exe" => { self.open_or_focus(WindowId::TaskManager, sh); ClickAction::None }
             "resmon" | "resmon.exe" => { self.open_or_focus(WindowId::ResMon, sh); ClickAction::None }
             "cmd" | "prompt" => { self.open_or_focus(WindowId::Console, sh); ClickAction::None }
