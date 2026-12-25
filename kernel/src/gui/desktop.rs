@@ -1,4 +1,5 @@
 mod aero;
+mod aurora;
 mod welcome;
 mod app_window;
 mod chrome;
@@ -41,6 +42,7 @@ use core::fmt::Write;
 use limine::framebuffer::Framebuffer;
 
 use self::overlay::{AltTabState, ContextMenuState};
+pub use self::aurora::{DesktopShell, UiPalette};
 pub use self::panels::TrayPopup;
 pub use self::session::{InstalledApp, ScreenMode, SnapZone};
 use crate::drivers::{keyboard::KeyEvent, rtc};
@@ -607,6 +609,7 @@ pub struct Desktop {
     controls: energy_audio::Controls,
     notifications: tray_messages::Messages,
     pub dark_theme: bool,
+    pub desktop_shell: DesktopShell,
     pub tablet_mode: bool,
     tablet: tablet::TabletState,
     calc_path: String,
@@ -903,6 +906,7 @@ impl Desktop {
             controls:energy_audio::Controls::default(),
             notifications: tray_messages::Messages::default(),
             dark_theme: false,
+            desktop_shell: DesktopShell::Aero,
             tablet_mode: false,
             tablet: tablet::TabletState::default(),
             calc_path: "C:/YASMIN/PLANILHA.CSV".into(),
@@ -1849,6 +1853,7 @@ impl Desktop {
         }
         for line in self.sidebar.note.split('\n'){let _=writeln!(cfg,"NOTE={}",line);}
         let _=writeln!(cfg,"WELCOME={}", self.welcome.startup as u8);
+        let _=writeln!(cfg,"SHELL={}", self.desktop_shell.key());
         let _=writeln!(cfg,"TABLET={}", self.tablet_mode as u8);
         let _=writeln!(cfg,"TRANSPARENCY={}\nBLUR={}",self.aero.transparency,self.aero.blur);
         if let Some((r, g, b)) = self.custom_glass_rgb {
@@ -1925,8 +1930,9 @@ impl Desktop {
         self.reset_aero();
         self.welcome = welcome::Welcome::default();
         self.custom_wallpaper=None;self.dark_theme=false;self.glass_tint=0;crate::drivers::audio::set_volume(80);
+        self.desktop_shell = self.session_config.desktop_shell;
         self.tablet_mode = self.session_config.tablet_mode;
-        self.sidebar_w = if self.tablet_mode { 0 } else if self.width >= 900 { 152 } else { 0 };
+        self.sync_sidebar_width();
         self.tablet.start_open = self.tablet_mode;
         let cfg=self.profile_dir().ok().and_then(|d|fat32::find_entry(d,"CONFIG.INI")).or_else(||if self.user_name.eq_ignore_ascii_case("Convidado"){None}else{fat32::find_entry(ydir.first_cluster,"CONFIG.INI")});
         let Some(cfg_entry)=cfg else{
@@ -1983,9 +1989,13 @@ impl Desktop {
             }
             if let Some(v)=l.strip_prefix("QUIET="){self.dnd_mode=v=="1";}
             if let Some(v)=l.strip_prefix("WELCOME="){self.welcome.startup=v!="0";}
+            if let Some(v)=l.strip_prefix("SHELL="){
+                self.desktop_shell = DesktopShell::parse(v);
+                self.sync_sidebar_width();
+            }
             if let Some(v)=l.strip_prefix("TABLET="){
                 self.tablet_mode = v == "1";
-                self.sidebar_w = if self.tablet_mode { 0 } else if self.width >= 900 { 152 } else { 0 };
+                self.sync_sidebar_width();
                 self.tablet.start_open = self.tablet_mode;
             }
             if let Some(v)=l.strip_prefix("DARK="){self.dark_theme=v=="1";}

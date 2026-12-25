@@ -210,7 +210,7 @@ impl Desktop {
             self.tablet.scroll_x = 0;
             self.tablet.hover = None;
         } else {
-            self.sidebar_w = if self.width >= 900 { 152 } else { 0 };
+            self.sync_sidebar_width();
             self.tablet.start_open = false;
         }
         self.save_theme_to_disk();

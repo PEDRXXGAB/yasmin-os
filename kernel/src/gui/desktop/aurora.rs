@@ -1,0 +1,195 @@
+//! Aurora (KDE Plasma / Breeze-inspired) shell state and shared UI palette.
+
+use super::Desktop;
+use crate::shell::Shell;
+
+/// Active desktop shell experience chosen in OOBE or Settings.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum DesktopShell {
+    /// Classic Windows Vista-inspired Aero shell with glass frames and sidebar gadgets.
+    #[default]
+    Aero,
+    /// Modern KDE Plasma-inspired Aurora shell (no sidebar, Plasma panel, Kickoff & Breeze).
+    Aurora,
+}
+
+impl DesktopShell {
+    pub const fn key(self) -> &'static str {
+        match self {
+            Self::Aero => "aero",
+            Self::Aurora => "aurora",
+        }
+    }
+
+    pub fn parse(raw: &str) -> Self {
+        if raw.trim().eq_ignore_ascii_case("aurora") {
+            Self::Aurora
+        } else {
+            Self::Aero
+        }
+    }
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Aero => "Aero",
+            Self::Aurora => "Aurora",
+        }
+    }
+
+    pub const fn is_aurora(self) -> bool {
+        matches!(self, Self::Aurora)
+    }
+}
+
+/// Shared surface and accent colors used by Aurora (Breeze) and Aero components.
+/// Fields marked `dead_code` are staged for Phases 2–4 (panel, Kickoff, Dolphin & native apps).
+#[allow(dead_code)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct UiPalette {
+    pub window_bg: (u8, u8, u8),
+    pub surface: (u8, u8, u8),
+    pub surface_alt: (u8, u8, u8),
+    pub header: (u8, u8, u8),
+    pub sidebar: (u8, u8, u8),
+    pub border: (u8, u8, u8),
+    pub border_focus: (u8, u8, u8),
+    pub accent: (u8, u8, u8),
+    pub accent_hover: (u8, u8, u8),
+    pub accent_soft: (u8, u8, u8),
+    pub text: (u8, u8, u8),
+    pub text_muted: (u8, u8, u8),
+    pub danger: (u8, u8, u8),
+    pub success: (u8, u8, u8),
+    pub panel_bg: (u8, u8, u8),
+    pub panel_alpha: u8,
+}
+
+#[allow(dead_code)]
+impl UiPalette {
+    /// KDE Plasma Breeze Light / Breeze Dark palette.
+    pub const fn aurora(dark: bool) -> Self {
+        if dark {
+            Self {
+                window_bg: (35, 38, 41),     // #232629
+                surface: (42, 46, 50),       // #2A2E32
+                surface_alt: (49, 54, 59),   // #31363B
+                header: (49, 54, 59),        // #31363B
+                sidebar: (30, 34, 38),       // #1E2226
+                border: (66, 72, 78),        // #42484E
+                border_focus: (61, 174, 233),// #3DAEE9
+                accent: (61, 174, 233),      // #3DAEE9 Breeze Blue
+                accent_hover: (82, 190, 244),
+                accent_soft: (41, 80, 107),
+                text: (239, 240, 241),       // #EFF0F1
+                text_muted: (161, 169, 177), // #A1A9B1
+                danger: (218, 68, 83),       // #DA4453
+                success: (39, 174, 96),      // #27AE60
+                panel_bg: (27, 30, 34),      // #1B1E22
+                panel_alpha: 218,
+            }
+        } else {
+            Self {
+                window_bg: (239, 240, 241),  // #EFF0F1
+                surface: (252, 252, 252),    // #FCFCFC
+                surface_alt: (245, 246, 247),
+                header: (222, 224, 226),     // #DEE0E2
+                sidebar: (243, 244, 245),    // #F3F4F5
+                border: (189, 195, 199),     // #BDC3C7
+                border_focus: (61, 174, 233),// #3DAEE9
+                accent: (61, 174, 233),      // #3DAEE9 Breeze Blue
+                accent_hover: (41, 152, 212),
+                accent_soft: (211, 236, 249),
+                text: (35, 38, 41),          // #232629
+                text_muted: (112, 125, 138), // #707D8A
+                danger: (218, 68, 83),       // #DA4453
+                success: (39, 174, 96),      // #27AE60
+                panel_bg: (239, 240, 241),
+                panel_alpha: 224,
+            }
+        }
+    }
+
+    /// Classic Aero palette baseline for shared widgets.
+    pub const fn aero(dark: bool) -> Self {
+        if dark {
+            Self {
+                window_bg: (28, 32, 42),
+                surface: (36, 42, 54),
+                surface_alt: (44, 52, 66),
+                header: (24, 34, 50),
+                sidebar: (26, 32, 44),
+                border: (76, 92, 118),
+                border_focus: (120, 178, 255),
+                accent: (74, 138, 226),
+                accent_hover: (104, 162, 242),
+                accent_soft: (46, 74, 118),
+                text: (238, 242, 248),
+                text_muted: (166, 178, 196),
+                danger: (212, 64, 56),
+                success: (56, 168, 92),
+                panel_bg: (14, 22, 36),
+                panel_alpha: 196,
+            }
+        } else {
+            Self {
+                window_bg: (240, 244, 249),
+                surface: (255, 255, 255),
+                surface_alt: (234, 242, 250),
+                header: (212, 228, 244),
+                sidebar: (238, 244, 252),
+                border: (168, 188, 212),
+                border_focus: (72, 142, 224),
+                accent: (48, 122, 208),
+                accent_hover: (72, 146, 232),
+                accent_soft: (204, 226, 250),
+                text: (22, 34, 48),
+                text_muted: (92, 108, 126),
+                danger: (206, 56, 48),
+                success: (42, 148, 76),
+                panel_bg: (18, 28, 44),
+                panel_alpha: 190,
+            }
+        }
+    }
+}
+
+impl Desktop {
+    #[allow(dead_code)]
+    pub fn is_aurora(&self) -> bool {
+        self.desktop_shell.is_aurora()
+    }
+
+    #[allow(dead_code)]
+    pub(super) fn ui_palette(&self) -> UiPalette {
+        if self.desktop_shell.is_aurora() {
+            UiPalette::aurora(self.dark_theme)
+        } else {
+            UiPalette::aero(self.dark_theme)
+        }
+    }
+
+    /// Keep sidebar hidden in Aurora shell and in Tablet Mode; show it in Aero desktop mode.
+    pub(super) fn sync_sidebar_width(&mut self) {
+        self.sidebar_w = if self.tablet_mode || self.desktop_shell.is_aurora() {
+            0
+        } else if self.width >= 900 {
+            152
+        } else {
+            0
+        };
+    }
+
+    #[allow(dead_code)]
+    pub fn set_desktop_shell(&mut self, shell: DesktopShell, sh: &Shell) {
+        self.desktop_shell = shell;
+        self.session_config.desktop_shell = shell;
+        self.menu_open = false;
+        self.power_options = false;
+        self.context_menu = None;
+        self.tray_popup = None;
+        self.sync_sidebar_width();
+        self.save_theme_to_disk();
+        self.save_oobe_shell_pref();
+        self.redraw_all(sh);
+    }
+}
