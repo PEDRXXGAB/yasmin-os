@@ -507,14 +507,6 @@ impl Desktop {
                 let next = (tab.index() + 1) % ExtraTab::ALL.len();
                 self.open_extra_tool(ExtraTab::ALL[next], sh);
             }
-            KeyEvent::Left if tab == ExtraTab::Viewer3D => {
-                self.serenity_extra.yaw_step -= 2;
-                self.redraw_all(sh);
-            }
-            KeyEvent::Right if tab == ExtraTab::Viewer3D => {
-                self.serenity_extra.yaw_step += 2;
-                self.redraw_all(sh);
-            }
             KeyEvent::Up if tab == ExtraTab::Viewer3D => {
                 self.serenity_extra.pitch_step += 2;
                 self.redraw_all(sh);
