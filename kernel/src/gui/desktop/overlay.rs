@@ -171,25 +171,42 @@ impl Desktop {
 
     fn paint_context(&mut self,cm:&ContextMenuState){
         let (x,y,w,h)=(cm.x,cm.y,cm.w,cm.h);
+        let aurora = self.is_aurora();
+        let pal = self.ui_palette();
         let elapsed=crate::arch::idt::ticks().saturating_sub(cm.opened);
         let fade=if self.visual.reduce_motion{255}else{(105+elapsed*16).min(255) as u8};
         gfx::draw_soft_shadow(self.back_buf,self.width,self.height,x as i32,y as i32,w as i32,h as i32,self.bar_y,true);
-        self.blur_rect(x+2,y+2,w-4,h-4,self.aero.blur);
-        let (tint,light)=self.glass_tint_colors();
-        self.fill_rect_alpha(x,y,w,h,(36,62,89),fade);
-        self.fill_rect_alpha(x+1,y+1,w-2,h-2,light,fade);
-        let bg = if self.dark_theme { (26, 34, 46) } else { (250, 253, 255) };
-        let fg = if self.dark_theme { (228, 238, 250) } else { (18, 36, 54) };
-        self.fill_rect_alpha(x+5,y+5,w-10,h-10,bg,if self.visual.contrast{255}else{fade.max(210)});
-        self.fill_rect_alpha(x+5,y+5,24,h-10,tint,72);
-        self.fill_rect_alpha(x+30,y+6,1,h-12,(112,151,180),130);
+        let (fg, bg) = if aurora {
+            self.fill_rect(x, y, w, h, pal.border);
+            self.fill_rect(x + 1, y + 1, w.saturating_sub(2), h.saturating_sub(2), pal.surface);
+            self.fill_rect(x + 1, y + 1, w.saturating_sub(2), 2, pal.accent);
+            (pal.text, pal.surface)
+        } else {
+            self.blur_rect(x+2,y+2,w-4,h-4,self.aero.blur);
+            let (tint,light)=self.glass_tint_colors();
+            self.fill_rect_alpha(x,y,w,h,(36,62,89),fade);
+            self.fill_rect_alpha(x+1,y+1,w-2,h-2,light,fade);
+            let bg = if self.dark_theme { (26, 34, 46) } else { (250, 253, 255) };
+            let fg = if self.dark_theme { (228, 238, 250) } else { (18, 36, 54) };
+            self.fill_rect_alpha(x+5,y+5,w-10,h-10,bg,if self.visual.contrast{255}else{fade.max(210)});
+            self.fill_rect_alpha(x+5,y+5,24,h-10,tint,72);
+            self.fill_rect_alpha(x+30,y+6,1,h-12,(112,151,180),130);
+            (fg, bg)
+        };
+        let _ = bg;
         for (i,item) in cm.items.iter().enumerate(){
             let row=y+5+i*26;
             if i > 0 {
-                self.fill_rect_alpha(x + 34, row, w.saturating_sub(42), 1, (140, 168, 194), 45);
+                let sep = if aurora { pal.border } else { (140, 168, 194) };
+                self.fill_rect_alpha(x + 34, row, w.saturating_sub(42), 1, sep, if aurora { 120 } else { 45 });
             }
             if cm.hover==Some(i){
-                gfx::draw_yasmin_pill(self.back_buf,self.width,self.height,x+6,row,w-12,25,true,true,self.dark_theme);
+                if aurora {
+                    self.fill_rect(x + 4, row, w.saturating_sub(8), 25, pal.accent_soft);
+                    self.fill_rect(x + 4, row, 2, 25, pal.accent);
+                } else {
+                    gfx::draw_yasmin_pill(self.back_buf,self.width,self.height,x+6,row,w-12,25,true,true,self.dark_theme);
+                }
             }
             let icon=match item.action{
                 ContextAction::OpenExplorer|ContextAction::NewFolderDesktop|ContextAction::ExplorerNewFolder=>&self.theme.folder,
@@ -705,23 +722,31 @@ impl Desktop {
         let py = (self.bar_y.saturating_sub(ph)) / 2;
 
         gfx::draw_soft_shadow(self.back_buf, self.width, self.height, px as i32, py as i32, pw as i32, ph as i32, self.bar_y, true);
-        self.blur_rect(px, py, pw, ph, 7);
+        let aurora = self.is_aurora();
+        let pal = self.ui_palette();
+        if aurora {
+            self.fill_rect(px, py, pw, ph, pal.border);
+            self.fill_rect(px + 1, py + 1, pw.saturating_sub(2), ph.saturating_sub(2), pal.window_bg);
+            self.fill_rect(px + 1, py + 1, pw.saturating_sub(2), 2, pal.accent);
+        } else {
+            self.blur_rect(px, py, pw, ph, 7);
 
-        let (wi, hi) = (pw as i32, ph as i32);
-        for ly in 0..hi {
-            for lx in 0..wi {
-                let cov = gfx::rrect_coverage(lx, ly, wi, hi, 8, 2);
-                if cov == 0 { continue; }
-                let outer = lx == 0 || lx == wi - 1 || ly == 0 || ly == hi - 1 || cov < 200;
-                let inner = lx == 1 || lx == wi - 2 || ly == 1 || ly == hi - 2;
-                let (c, ba) = if outer {
-                    ((16, 38, 56), 235u32)
-                } else if inner {
-                    ((240, 250, 255), 210u32)
-                } else {
-                    ((216, 236, 250), 178u32)
-                };
-                self.blend_px(px + lx as usize, py + ly as usize, c.0, c.1, c.2, ((cov as u32 * ba) / 255) as u8);
+            let (wi, hi) = (pw as i32, ph as i32);
+            for ly in 0..hi {
+                for lx in 0..wi {
+                    let cov = gfx::rrect_coverage(lx, ly, wi, hi, 8, 2);
+                    if cov == 0 { continue; }
+                    let outer = lx == 0 || lx == wi - 1 || ly == 0 || ly == hi - 1 || cov < 200;
+                    let inner = lx == 1 || lx == wi - 2 || ly == 1 || ly == hi - 2;
+                    let (c, ba) = if outer {
+                        ((16, 38, 56), 235u32)
+                    } else if inner {
+                        ((240, 250, 255), 210u32)
+                    } else {
+                        ((216, 236, 250), 178u32)
+                    };
+                    self.blend_px(px + lx as usize, py + ly as usize, c.0, c.1, c.2, ((cov as u32 * ba) / 255) as u8);
+                }
             }
         }
 
@@ -731,7 +756,10 @@ impl Desktop {
             let tx = start_x + i * tile_w + 4;
             let tw = tile_w - 8;
             let is_sel = i == at.selected;
-            if is_sel {
+            if aurora {
+                self.fill_rect(tx, ty, tw, tile_h, if is_sel { pal.accent } else { pal.border });
+                self.fill_rect(tx + 1, ty + 1, tw.saturating_sub(2), tile_h.saturating_sub(2), if is_sel { pal.accent_soft } else { pal.surface });
+            } else if is_sel {
                 gfx::draw_yasmin_pill(self.back_buf, self.width, self.height, tx, ty, tw, tile_h, true, true, self.dark_theme);
                 self.fill_rect_alpha(tx + 1, ty + 1, tw.saturating_sub(2), 1, (226, 212, 255), 220);
             } else {

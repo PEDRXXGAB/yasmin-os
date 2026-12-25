@@ -207,24 +207,44 @@ impl Desktop {
     }
 
     pub(super) fn draw_control_panel_content(&mut self, bx: usize, by: usize, bw: usize, bh: usize) {
+        let aurora = self.is_aurora();
+        let pal = self.ui_palette();
         let dark = self.dark_theme;
-        let bg = if dark { (20, 28, 38) } else { (255, 255, 255) };
-        let heading_col = if dark { (116, 214, 240) } else { (0, 102, 102) };
-        let sub_hdr_col = if dark { (158, 184, 206) } else { (68, 94, 114) };
-        let title_col = if dark { (186, 226, 252) } else { (20, 76, 134) };
-        let sub_col = if dark { (154, 178, 198) } else { (78, 102, 122) };
-        let sep_col = if dark { (48, 72, 92) } else { (196, 216, 232) };
+        let bg = if aurora { pal.window_bg } else if dark { (20, 28, 38) } else { (255, 255, 255) };
+        let heading_col = if aurora { pal.text } else if dark { (116, 214, 240) } else { (0, 102, 102) };
+        let sub_hdr_col = if aurora { pal.text_muted } else if dark { (158, 184, 206) } else { (68, 94, 114) };
+        let title_col = if aurora { pal.text } else if dark { (186, 226, 252) } else { (20, 76, 134) };
+        let sub_col = if aurora { pal.text_muted } else if dark { (154, 178, 198) } else { (78, 102, 122) };
+        let sep_col = if aurora { pal.border } else if dark { (48, 72, 92) } else { (196, 216, 232) };
 
         self.fill_rect(bx + 1, by + 27, bw.saturating_sub(2), bh.saturating_sub(28), bg);
-        self.draw_vista_command_bar(bx, by, bw, "Painel de Controle   •   Configurações do Yasmin OS");
-        self.draw_text_bold(bx + 18, by + 36, "Ajustar as configurações do computador", 15, heading_col, bw.saturating_sub(36));
-        self.draw_text_aa(bx + 18, by + 56, "Escolha uma categoria abaixo para personalizar o sistema", 11, sub_hdr_col, bw.saturating_sub(36));
+        self.draw_vista_command_bar(
+            bx,
+            by,
+            bw,
+            if aurora {
+                "Configurações do Sistema   •   Aurora (KDE Plasma)"
+            } else {
+                "Painel de Controle   •   Configurações do Yasmin OS"
+            },
+        );
+        self.draw_text_bold(bx + 18, by + 36, "Ajustar as configurações do computador", 15, heading_col, bw.saturating_sub(186));
+        self.draw_text_aa(bx + 18, by + 56, "Escolha uma categoria abaixo para personalizar o sistema", 11, sub_hdr_col, bw.saturating_sub(186));
+        // Botao rapido Aero <-> Aurora no canto superior direito
+        let sw_x = bx + bw.saturating_sub(152);
+        let sw_y = by + 38;
+        let sw_hov = self.cursor_x >= sw_x && self.cursor_x < sw_x + 134 && self.cursor_y >= sw_y && self.cursor_y < sw_y + 24;
+        let sw_accent = if aurora { pal.accent } else { (116, 68, 212) };
+        self.fill_rect(sw_x, sw_y, 134, 24, if sw_hov { sw_accent } else { sep_col });
+        self.fill_rect(sw_x + 1, sw_y + 1, 132, 22, if sw_hov { sw_accent } else if aurora { pal.surface } else { bg });
+        let sw_label = if aurora { "Trocar p/ Aero" } else { "Trocar p/ Aurora" };
+        self.draw_text_bold(sw_x + 12, sw_y + 5, sw_label, 11, if sw_hov { (255, 255, 255) } else { heading_col }, 114);
         self.fill_rect(bx + 18, by + 70, bw.saturating_sub(36), 1, sep_col);
 
         let mode_sub = if self.tablet_mode {
-            "Ativo: Modo Tablet (trocar p/ Aero)"
+            if aurora { "Ativo: Tablet (trocar p/ Desktop)" } else { "Ativo: Modo Tablet (trocar p/ Aero)" }
         } else {
-            "Ativo: Modo Aero (trocar p/ Tablet)"
+            if aurora { "Ativo: Desktop Aurora (p/ Tablet)" } else { "Ativo: Modo Aero (trocar p/ Tablet)" }
         };
         let items = [
             ("Modo de Interface", mode_sub),
@@ -244,7 +264,15 @@ impl Desktop {
             }
             let hov = mx >= px && mx < px + cw && my >= py && my < py + ch;
             let selected = i == 0 && self.tablet_mode;
-            if selected || hov {
+            if aurora {
+                let border = if selected || hov { pal.accent } else { pal.border };
+                let fill = if selected || hov { pal.accent_soft } else { pal.surface };
+                self.fill_rect(px, py, cw, ch, border);
+                self.fill_rect(px + 1, py + 1, cw.saturating_sub(2), ch.saturating_sub(2), fill);
+                if selected {
+                    self.fill_rect(px, py, 3, ch, pal.accent);
+                }
+            } else if selected || hov {
                 gfx::draw_vista_selection_pill(self.back_buf, self.width, self.height, px, py, cw, ch, selected);
             } else {
                 let (bd, top, bot) = if dark {
@@ -276,6 +304,17 @@ impl Desktop {
     }
 
     pub(super) fn handle_control_panel_click(&mut self, mx: usize, my: usize, bx: usize, by: usize, bw: usize, sh: &Shell) {
+        let sw_x = bx + bw.saturating_sub(152);
+        let sw_y = by + 38;
+        if mx >= sw_x && mx < sw_x + 134 && my >= sw_y && my < sw_y + 24 {
+            let next = if self.is_aurora() {
+                super::DesktopShell::Aero
+            } else {
+                super::DesktopShell::Aurora
+            };
+            self.set_desktop_shell(next, sh);
+            return;
+        }
         for i in 0..8 {
             let (px, py, cw, ch) = Self::control_panel_card_rect(bx, by, bw, i);
             if mx >= px && mx < px + cw && my >= py && my < py + ch {

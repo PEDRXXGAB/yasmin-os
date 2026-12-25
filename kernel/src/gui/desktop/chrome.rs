@@ -267,6 +267,16 @@ impl Desktop {
 
     pub(super) fn draw_vista_command_bar(&mut self, bx: usize, by: usize, bw: usize, text: &str) {
         let h = 26usize;
+        if self.is_aurora() {
+            let pal = self.ui_palette();
+            self.fill_rect(bx + 1, by + 1, bw.saturating_sub(2), h, pal.header);
+            self.fill_rect(bx + 1, by + h, bw.saturating_sub(2), 1, pal.border);
+            self.draw_text_aa(bx + 14, by + 6, text, 12, pal.text, bw.saturating_sub(48));
+            let (qx, qy) = (bx + bw.saturating_sub(24), by + 6);
+            self.fill_rect(qx, qy, 16, 16, pal.accent);
+            self.draw_text_bold(qx + 5, qy + 1, "?", 11, (255, 255, 255), 10);
+            return;
+        }
         self.fill_vgrad(bx + 1, by + 1, bw.saturating_sub(2), h / 2, (64, 142, 168), (28, 98, 124));
         self.fill_vgrad(bx + 1, by + 1 + h / 2, bw.saturating_sub(2), h - h / 2, (12, 74, 98), (32, 118, 144));
         self.fill_rect_alpha(bx + 1, by + 1, bw.saturating_sub(2), 1, (196, 240, 252), 145);

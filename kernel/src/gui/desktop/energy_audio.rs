@@ -102,6 +102,13 @@ impl Desktop {
     }
 
     pub(super) fn tray_glass(&mut self, x: usize, y: usize, w: usize, h: usize) {
+        if self.is_aurora() {
+            let pal = self.ui_palette();
+            self.fill_rect(x, y, w, h, pal.border);
+            self.fill_rect(x, y, w, 2, pal.accent);
+            self.fill_rect(x + 1, y + 2, w.saturating_sub(2), h.saturating_sub(3), pal.window_bg);
+            return;
+        }
         let dark = self.dark_theme;
         let (surface, _, _, _, _) = av_palette(dark);
         self.blur_frame_strips(x, y, w, h, 7, self.aero.blur);

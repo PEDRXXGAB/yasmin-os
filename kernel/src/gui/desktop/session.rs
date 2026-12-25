@@ -209,7 +209,7 @@ impl Desktop {
     }
 
     fn draw_lock_focus_ring(&mut self, x: usize, y: usize, w: usize, h: usize) {
-        let c = (196, 158, 255);
+        let c = if self.is_aurora() { (61, 174, 233) } else { (196, 158, 255) };
         self.fill_rect_alpha(x.saturating_sub(2), y.saturating_sub(2), w + 4, 2, c, 235);
         self.fill_rect_alpha(x.saturating_sub(2), y + h, w + 4, 2, c, 235);
         self.fill_rect_alpha(x.saturating_sub(2), y, 2, h, c, 235);
@@ -375,17 +375,30 @@ impl Desktop {
         let (cw_box, ch_box) = (CARD_WIDTH, CARD_HEIGHT);
         let (cx, cy) = self.lock_card_origin();
         gfx::draw_soft_shadow(self.back_buf, self.width, self.height, cx as i32, cy as i32, cw_box as i32, ch_box as i32, self.height, true);
+        let aurora = self.is_aurora();
         let (tint, light) = self.glass_tint_colors();
         for y in 0..ch_box {
-            let shade = gfx::lerp_rgb((52, 36, 86), (20, 18, 34), (y * 255 / ch_box) as u32);
+            let shade = if aurora {
+                gfx::lerp_rgb((28, 42, 62), (18, 24, 34), (y * 255 / ch_box) as u32)
+            } else {
+                gfx::lerp_rgb((52, 36, 86), (20, 18, 34), (y * 255 / ch_box) as u32)
+            };
             for x in 0..cw_box {
-                let coverage = gfx::rrect_coverage(x as i32, y as i32, cw_box as i32, ch_box as i32, 19, 19);
+                let coverage = gfx::rrect_coverage(x as i32, y as i32, cw_box as i32, ch_box as i32, if aurora { 10 } else { 19 }, if aurora { 10 } else { 19 });
                 if coverage == 0 { continue; }
                 let edge = x.min(cw_box - 1 - x).min(y.min(ch_box - 1 - y));
-                let (rgb, a) = match edge {
-                    0 => ((24, 18, 42), 232u16),
-                    1 => (gfx::lerp_rgb(light, (226, 212, 255), 160), 205),
-                    _ => (gfx::lerp_rgb(shade, tint, 28), if y < 84 { 172 } else { 208 }),
+                let (rgb, a) = if aurora {
+                    match edge {
+                        0 => ((61, 174, 233), 230u16),
+                        _ if y <= 2 => ((61, 174, 233), 220u16),
+                        _ => (shade, 226u16),
+                    }
+                } else {
+                    match edge {
+                        0 => ((24, 18, 42), 232u16),
+                        1 => (gfx::lerp_rgb(light, (226, 212, 255), 160), 205),
+                        _ => (gfx::lerp_rgb(shade, tint, 28), if y < 84 { 172 } else { 208 }),
+                    }
                 };
                 self.blend_px(cx + x, cy + y, rgb.0, rgb.1, rgb.2, (a * u16::from(coverage) / 255) as u8);
             }
