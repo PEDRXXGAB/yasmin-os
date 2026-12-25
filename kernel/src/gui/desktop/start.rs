@@ -421,6 +421,7 @@ impl Desktop {
         if aurora {
             self.fill_rect(l.x, l.y, l.w, l.h, pal.border);
             self.fill_rect(l.x + 1, l.y + 1, l.w - 2, l.h - 2, pal.surface);
+            self.fill_rect(l.x + 1, l.y + 1, l.w - 2, 2, pal.accent);
         } else {
             self.fill_rect(l.x, l.y + 2, l.w, l.h - 4, (97, 104, 109));
             self.fill_rect(l.x + 2, l.y, l.w - 4, l.h, (97, 104, 109));

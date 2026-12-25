@@ -162,7 +162,57 @@ pub const AURORA_ACCENTS: [(&str, (u8, u8, u8), (u8, u8, u8), (u8, u8, u8)); 4] 
     ("Laranja Sunset", (243, 156, 18), (250, 182, 68), (94, 68, 28)),
 ];
 
+/// Procedural KDE Plasma / Breeze-inspired geometric Aurora wallpaper.
+pub fn aurora_wallpaper_pixel(x: usize, y: usize, w: usize, h: usize) -> (u8, u8, u8) {
+    let w = w.max(1);
+    let h = h.max(1);
+    let tx = (x * 255 / w) as u32;
+    let ty = (y * 255 / h) as u32;
+    // Deep slate-blue base -> cyan-blue lower-right glow
+    let base = crate::gui::gfx::lerp_rgb((18, 28, 52), (32, 86, 138), (tx * 2 + ty * 3) / 5);
+    // Diagonal Breeze ribbon band 1
+    let diag1 = (x as i32 * 3 - y as i32 * 4).abs();
+    let rib1 = if diag1 < 220 {
+        ((220 - diag1) as u32 * 62) / 220
+    } else {
+        0
+    };
+    let c1 = crate::gui::gfx::lerp_rgb(base, (61, 174, 233), rib1);
+    // Subtle violet geometric prism glow from upper-right
+    let diag2 = ((w as i32 - x as i32) * 2 + y as i32 * 3) - (w as i32);
+    let rib2 = if diag2.abs() < 260 {
+        ((260 - diag2.abs()) as u32 * 44) / 260
+    } else {
+        0
+    };
+    crate::gui::gfx::lerp_rgb(c1, (128, 86, 204), rib2)
+}
+
 impl Desktop {
+    /// Apply the default wallpaper matching the active shell (Vista Aurora vs KDE Plasma Aurora).
+    pub(super) fn apply_shell_default_wallpaper(&mut self) {
+        let (w, h) = (self.width, self.height);
+        if self.is_aurora() {
+            for y in 0..h {
+                let row = y * w;
+                for x in 0..w {
+                    let (r, g, b) = aurora_wallpaper_pixel(x, y, w, h);
+                    self.bg_buf[row + x] = super::pack_rgb24(r, g, b);
+                }
+            }
+            self.wallpaper_tint = (61, 174, 233);
+        } else {
+            for y in 0..h {
+                let row = y * w;
+                for x in 0..w {
+                    let (r, g, b) = crate::gui::gfx::vista_aurora_pixel(x, y, w, h);
+                    self.bg_buf[row + x] = super::pack_rgb24(r, g, b);
+                }
+            }
+            self.sample_wallpaper_color();
+        }
+    }
+
     pub fn is_aurora(&self) -> bool {
         self.desktop_shell.is_aurora()
     }
@@ -196,7 +246,6 @@ impl Desktop {
         };
     }
 
-    #[allow(dead_code)]
     pub fn set_desktop_shell(&mut self, shell: DesktopShell, sh: &Shell) {
         self.desktop_shell = shell;
         self.session_config.desktop_shell = shell;
@@ -205,6 +254,9 @@ impl Desktop {
         self.context_menu = None;
         self.tray_popup = None;
         self.sync_sidebar_width();
+        if self.custom_wallpaper.is_none() && self.active_wallpaper == 0 {
+            self.apply_shell_default_wallpaper();
+        }
         self.save_theme_to_disk();
         self.save_oobe_shell_pref();
         self.redraw_all(sh);

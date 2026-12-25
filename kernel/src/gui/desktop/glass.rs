@@ -74,7 +74,9 @@ impl Desktop {
                 }
             }
             if active && top >= 2 {
-                self.fill_rect_alpha(r.x + 1, r.y + 1, r.w.saturating_sub(2), 1, (255, 255, 255), if self.dark_theme { 24 } else { 110 });
+                // Subtle accent top highlight bar + inner crystalline rim for Aurora active windows
+                self.fill_rect(r.x + 2, r.y, r.w.saturating_sub(4), 2, pal.accent);
+                self.fill_rect_alpha(r.x + 1, r.y + 2, r.w.saturating_sub(2), 1, (255, 255, 255), if self.dark_theme { 26 } else { 118 });
             }
             return;
         }
@@ -88,22 +90,22 @@ impl Desktop {
         } else {
             self.aero.transparency
         };
-        // Upper titlebar specular reflection fades smoothly before crossing the full bar
-        let gloss_h = (top * 62 / 100).clamp(12, 26);
+        // Upper titlebar specular reflection fades smoothly before crossing the full bar (Aero #8)
+        let gloss_h = (top * 58 / 100).clamp(11, 24);
         let top_lit_col = if hc {
             (246, 226, 255)
         } else {
-            gfx::lerp_rgb(sky, (226, 190, 255), 196)
+            gfx::lerp_rgb(sky, (236, 214, 255), 184)
         };
         let side_lit_col = if hc {
             (226, 198, 255)
         } else {
-            gfx::lerp_rgb(sky, (214, 184, 248), 162)
+            gfx::lerp_rgb(sky, (220, 200, 248), 148)
         };
         let inactive_lit_col = if hc {
             (142, 150, 168)
         } else {
-            (194, 200, 218)
+            (182, 190, 206)
         };
         for j in 0..r.h.min(self.bar_y.saturating_sub(r.y)) {
             let edge_only = j >= top && j + 8 < r.h && r.w >= 16;
@@ -111,11 +113,11 @@ impl Desktop {
             let gloss = if j >= 2 && j < gloss_h {
                 let rem = (gloss_h - j) as u32;
                 let denom = (gloss_h.saturating_sub(2)).max(1) as u32;
-                (rem * rem * 116) / (denom * denom)
+                (rem * rem * if active { 104 } else { 42 }) / (denom * denom)
             } else {
                 0
             };
-            let top_band = if j == 2 && active { 140 } else if j == 3 && active { 72 } else { 0 };
+            let top_band = if j == 2 && active { 128 } else if j == 3 && active { 56 } else { 0 };
             let base = if max {
                 if active {
                     gfx::lerp_rgb((18, 16, 30), tint, 62)

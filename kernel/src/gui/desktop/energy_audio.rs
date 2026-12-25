@@ -134,6 +134,10 @@ impl Desktop {
             }
         }
         self.fill_rect(x + 7, y + 7, w - 14, h - 14, surface);
+        // DWM specular inner rim for crisp Vista depth (Aero #10)
+        self.fill_rect_alpha(x + 7, y + 7, w - 14, 1, WHITE, if dark { 42 } else { 190 });
+        self.fill_rect_alpha(x + 7, y + 7, 1, h - 14, WHITE, if dark { 28 } else { 150 });
+        self.fill_rect_alpha(x + w - 8, y + 7, 1, h - 14, rim, if dark { 75 } else { 60 });
     }
 
     fn tray_footer(&mut self, x: usize, y: usize, w: usize, h: usize, text: &str) {

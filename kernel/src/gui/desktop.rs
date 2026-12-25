@@ -936,6 +936,9 @@ impl Desktop {
         desktop.load_oobe_and_apps_from_disk();
         crate::serial_println!("[BOOT] OOBE/Apps carregados");
         desktop.load_saved_theme_from_disk();
+        if desktop.is_aurora() && desktop.custom_wallpaper.is_none() && desktop.active_wallpaper == 0 {
+            desktop.apply_shell_default_wallpaper();
+        }
         crate::serial_println!("[BOOT] Tema carregado");
         if !desktop.welcome.startup {
             desktop.z_order.retain(|&w| w != WindowId::SysMonitor);
@@ -1430,8 +1433,12 @@ impl Desktop {
     // ---- CONTEUDO INTERNO DAS JANELAS (WELCOME CENTER, EXPLORER COM PAINEL ESQUERDO, NOTEPAD, CONSOLE) ----
 
     pub(super) fn draw_notepad_content(&mut self, bx: usize, by: usize, bw: usize, bh: usize) {
+        let aurora = self.is_aurora();
+        let pal = self.ui_palette();
         let dark = self.notepad.dark_mode || self.dark_theme;
-        let (bar_t, bar_b, bar_fg, sep_col) = if dark {
+        let (bar_t, bar_b, bar_fg, sep_col) = if aurora {
+            (pal.header, pal.header, pal.text, pal.border)
+        } else if dark {
             ((34, 36, 52), (26, 28, 42), (232, 234, 248), (62, 64, 88))
         } else {
             ((248, 248, 253), (228, 228, 242), (24, 26, 38), (196, 198, 218))

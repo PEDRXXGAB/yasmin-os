@@ -529,6 +529,9 @@ impl Desktop {
         self.tablet_mode = prefs.tablet_mode;
         self.sync_sidebar_width();
         self.tablet.start_open = self.tablet_mode;
+        if self.custom_wallpaper.is_none() && self.active_wallpaper == 0 {
+            self.apply_shell_default_wallpaper();
+        }
     }
 
     pub fn open_startup_apps(&mut self, sh: &Shell) {
