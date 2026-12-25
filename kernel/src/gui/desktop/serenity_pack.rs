@@ -263,7 +263,8 @@ impl Desktop {
                     (127, 140, 141),
                 ];
                 let bar_w = bw.saturating_sub(240).max(80);
-                for (i, (name, sz, is_dir)) in self.serenity_space.iter().enumerate() {
+                let space_items = self.serenity_space.clone();
+                for (i, (name, sz, is_dir)) in space_items.iter().enumerate() {
                     let row_y = by + 44 + i * 30;
                     if row_y + 24 > by + bh - 24 {
                         break;

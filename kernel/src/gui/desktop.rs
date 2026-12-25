@@ -44,7 +44,7 @@ use core::fmt::Write;
 use limine::framebuffer::Framebuffer;
 
 use self::overlay::{AltTabState, ContextMenuState};
-pub use self::aurora::{DesktopShell, UiPalette};
+pub use self::aurora::DesktopShell;
 pub use self::panels::TrayPopup;
 pub use self::session::{InstalledApp, ScreenMode, SnapZone};
 use crate::drivers::{keyboard::KeyEvent, rtc};
