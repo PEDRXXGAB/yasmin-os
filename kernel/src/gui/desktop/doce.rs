@@ -62,6 +62,11 @@ impl Desktop {
             "theme" | "tema" | "themeeditor" => { self.open_serenity_tool(super::serenity_pack::SerenityTab::ThemeEditor, sh); ClickAction::None }
             "about" | "sobre" | "help" | "ajuda" => { self.open_serenity_tool(super::serenity_pack::SerenityTab::AboutHelp, sh); ClickAction::None }
             "launch" | "launchserver" | "associacoes" => { self.open_serenity_tool(super::serenity_pack::SerenityTab::LaunchServer, sh); ClickAction::None }
+            "pledge" | "unveil" | "sandbox" | "extra" => { self.open_extra_tool(super::serenity_extra::ExtraTab::PledgeUnveil, sh); ClickAction::None }
+            "spice" | "spiceagent" | "ssh" | "sshd" => { self.open_extra_tool(super::serenity_extra::ExtraTab::SpiceSsh, sh); ClickAction::None }
+            "charmap" | "charactermap" | "mapa" => { self.open_extra_tool(super::serenity_extra::ExtraTab::CharacterMap, sh); ClickAction::None }
+            "3d" | "3dviewer" | "viewer3d" | "obj" => { self.open_extra_tool(super::serenity_extra::ExtraTab::Viewer3D, sh); ClickAction::None }
+            "font" | "fonteditor" | "fonte" => { self.open_extra_tool(super::serenity_extra::ExtraTab::FontEditor, sh); ClickAction::None }
             "taskmgr" | "taskmgr.exe" => { self.open_or_focus(WindowId::TaskManager, sh); ClickAction::None }
             "resmon" | "resmon.exe" => { self.open_or_focus(WindowId::ResMon, sh); ClickAction::None }
             "cmd" | "prompt" => { self.open_or_focus(WindowId::Console, sh); ClickAction::None }

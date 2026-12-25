@@ -20,6 +20,7 @@ mod overlay;
 mod panels;
 mod tray_messages;
 mod session;
+mod serenity_extra;
 mod serenity_pack;
 mod setup;
 mod shell_ui;
@@ -616,6 +617,7 @@ pub struct Desktop {
     serenity_tab: Option<serenity_pack::SerenityTab>,
     serenity_space: Vec<(String, u64, bool)>,
     serenity_status: String,
+    serenity_extra: serenity_extra::ExtraState,
     pub tablet_mode: bool,
     tablet: tablet::TabletState,
     calc_path: String,
@@ -918,6 +920,7 @@ impl Desktop {
             serenity_tab: None,
             serenity_space: Vec::new(),
             serenity_status: String::new(),
+            serenity_extra: serenity_extra::ExtraState::default(),
             tablet_mode: false,
             tablet: tablet::TabletState::default(),
             calc_path: "C:/YASMIN/PLANILHA.CSV".into(),
@@ -1803,6 +1806,7 @@ impl Desktop {
         self.draw_context_menu();
         self.draw_alt_tab_overlay();
         self.draw_serenity_overlay();
+        self.draw_extra_overlay();
         self.draw_dialog_box();
         self.draw_files_overlay();
         self.draw_gallery();
@@ -2598,7 +2602,7 @@ impl Desktop {
             if self.handle_dialog_click(mx, my) { self.redraw_all(sh); }
             return ClickAction::None;
         }
-        if self.handle_serenity_click(mx, my, sh) {
+        if self.handle_serenity_click(mx, my, sh) || self.handle_extra_click(mx, my, sh) {
             return ClickAction::None;
         }
 
