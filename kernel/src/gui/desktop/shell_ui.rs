@@ -419,6 +419,10 @@ impl Desktop {
             }
         }
         self.tray_notif_icon(x0 + 80, ny + 4);
+        if self.is_aurora() && self.notifications.unread_count() > 0 {
+            let pal = self.ui_palette();
+            self.fill_rect(x0 + 86, self.bar_y + 6, 4, 4, pal.accent);
+        }
 
         let mut date=StackStr::<12>::new();
         let _=write!(date,"{:02}/{:02}",dt.day,dt.month);

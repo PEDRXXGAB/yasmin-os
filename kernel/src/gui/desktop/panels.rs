@@ -288,6 +288,8 @@ impl Desktop {
                 }
             } else if selected || hov {
                 gfx::draw_vista_selection_pill(self.back_buf, self.width, self.height, px, py, cw, ch, selected);
+                // Subtle Vista specular top line on hover (Aero #10)
+                self.fill_rect_alpha(px + 2, py + 1, cw.saturating_sub(4), 1, (255, 255, 255), 148);
             } else {
                 let (bd, top, bot) = if dark {
                     ((46, 68, 88), (28, 38, 50), (22, 32, 42))

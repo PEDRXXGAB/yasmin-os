@@ -728,6 +728,8 @@ impl Desktop {
             self.fill_rect(px, py, pw, ph, pal.border);
             self.fill_rect(px + 1, py + 1, pw.saturating_sub(2), ph.saturating_sub(2), pal.window_bg);
             self.fill_rect(px + 1, py + 1, pw.saturating_sub(2), 2, pal.accent);
+            self.fill_rect(px + 1, py + ph.saturating_sub(28), pw.saturating_sub(2), 27, pal.header);
+            self.fill_rect(px + 1, py + ph.saturating_sub(28), pw.saturating_sub(2), 1, pal.border);
         } else {
             self.blur_rect(px, py, pw, ph, 7);
 
@@ -748,6 +750,8 @@ impl Desktop {
                     self.blend_px(px + lx as usize, py + ly as usize, c.0, c.1, c.2, ((cov as u32 * ba) / 255) as u8);
                 }
             }
+            // Crystalline top highlight line (Aero #12)
+            self.fill_rect_alpha(px + 8, py + 1, pw.saturating_sub(16), 1, (255, 255, 255), 185);
         }
 
         let start_x = px + (pw.saturating_sub(cols * tile_w)) / 2;

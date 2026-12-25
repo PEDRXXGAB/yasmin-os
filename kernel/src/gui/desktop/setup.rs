@@ -939,7 +939,12 @@ impl Desktop {
         // Wallpaper backdrop dimmed softly, purple Aero gradient fallback
         if self.bg_buf.len() == self.width * self.height {
             self.back_buf.copy_from_slice(self.bg_buf);
-            self.fill_rect_alpha(0, 0, self.width, self.height, (24, 14, 42), 148);
+            let tint = if self.setup.prefs.desktop_shell.is_aurora() {
+                (16, 32, 54)
+            } else {
+                (24, 14, 42)
+            };
+            self.fill_rect_alpha(0, 0, self.width, self.height, tint, 148);
         } else {
             self.fill_vgrad(0, 0, self.width, self.height, (34, 20, 52), (69, 42, 91));
         }
