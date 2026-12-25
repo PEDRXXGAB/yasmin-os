@@ -848,12 +848,18 @@ impl Desktop {
     }
     fn setup_button(&mut self, r: WindowRect, text: &str, primary: bool, enabled: bool) {
         let hovered = enabled && r.contains(self.cursor_x, self.cursor_y);
+        let aurora = self.setup.prefs.desktop_shell.is_aurora();
+        let (acc, acc_hi, hov_bg) = if aurora {
+            ((61, 174, 233), (92, 194, 246), (222, 242, 252))
+        } else {
+            (ACCENT, ACCENT_BRIGHT, (238, 230, 252))
+        };
         let (fill, border, fg) = if !enabled {
             ((234, 230, 240), (206, 198, 218), (146, 136, 160))
         } else if primary {
-            (if hovered { (134, 78, 216) } else { ACCENT }, ACCENT_BRIGHT, WHITE)
+            (if hovered { acc_hi } else { acc }, acc_hi, WHITE)
         } else {
-            (if hovered { (238, 230, 252) } else { WHITE }, if hovered { ACCENT } else { LINE }, INK)
+            (if hovered { hov_bg } else { WHITE }, if hovered { acc } else { LINE }, INK)
         };
         self.fill_rect(r.x, r.y, r.w, r.h, border);
         self.fill_rect(r.x + 1, r.y + 1, r.w - 2, r.h - 2, fill);

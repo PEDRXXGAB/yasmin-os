@@ -287,7 +287,7 @@ impl Desktop {
                 let (c, a) = if i == 0 || i == w - 1 || j == 0 || j == h - 1 || cov < 140 {
                     ((7, 12, 15), 234)
                 } else if i == 1 || i == w - 2 || j == 1 || j == h - 2 {
-                    ((231, 249, 255), 119)
+                    ((231, 249, 255), 86)
                 } else {
                     let shine = if j < h / 4 + i / 10 { 15 } else { 0 }
                         + if (w - 30..w + 12).contains(&(i + j / 3)) {

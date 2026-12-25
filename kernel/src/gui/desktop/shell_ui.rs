@@ -285,9 +285,9 @@ impl Desktop {
                         if cov == 0 { continue; }
                         let edge = lx == 0 || lx == wi - 1 || ly == 0 || ly == hi - 1;
                         let (c,ba)=if edge {
-                            ((4,10,16),if is_act {238u32}else{170})
+                            ((4,10,16),if is_act {238u32}else if is_min {122}else{170})
                         }else if ly==1 || lx==1 || lx==wi-2 || ly==hi-2 {
-                            ((220,244,255),if hovered {175}else if is_act{155}else{62})
+                            ((220,244,255),if hovered {175}else if is_act{155}else if is_min {34}else{62})
                         }else if hovered {
                             let f=lx.abs_diff(wi/2)*255/(wi/2) as u32;
                             (gfx::lerp_rgb(if top{(162,214,244)}else{(56,128,188)},(28,50,68),f),198)
