@@ -44,6 +44,7 @@ jobs:
           python3 ./scripts/test_virtio.py
 
       - name: Upload yasmin-os.iso Artifact
+        if: ${{ !cancelled() }}
         uses: actions/upload-artifact@v4
         with:
           name: yasmin-os-iso

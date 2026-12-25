@@ -122,7 +122,9 @@ http_ok = False
 http_body = ""
 try:
     # Aguarda dinamicamente o boot + Desktop Aero + DHCP (funciona tanto local quanto em CI TCG lento!)
-    wait_serial("[OK] Desktop Multitarefa Yasmin OS", timeout=50.0)
+    if not wait_serial("[OK] Desktop Multitarefa Yasmin OS", timeout=120.0):
+        tail = "\n".join(open(SERIAL, errors="ignore").read().splitlines()[-40:]) if os.path.exists(SERIAL) else "(sem serial.log)"
+        raise RuntimeError(f"Boot nao chegou ao desktop em 120s.\n--- SERIAL TAIL ---\n{tail}")
     time.sleep(2.0)
 
     # 1. Abre Prompt -> roda LINUXRL.ELF e inicia HTTPD.ELF (Servidor TCP real na porta 80)
