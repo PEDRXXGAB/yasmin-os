@@ -646,7 +646,7 @@ fn alloc_pixel_buffer(pixels: usize) -> Option<&'static mut [u32]> {
 }
 
 impl Desktop {
-    pub fn from_limine(fb: &Framebuffer, cpu_brand: &str) -> Option<Self> {
+    pub fn from_limine(fb: &Framebuffer, cpu_brand: &str) -> Option<alloc::boxed::Box<Self>> {
         if fb.bpp != 32 || fb.width == 0 || fb.height == 0 { return None; }
         let w = fb.width as usize;
         let h = fb.height as usize;
@@ -776,7 +776,7 @@ impl Desktop {
         let mut z_order = Vec::new();
         z_order.push(WindowId::SysMonitor);
 
-        let mut desktop = Self {
+        let mut desktop = alloc::boxed::Box::new(Self {
             fb_addr: fb.address() as *mut u8,
             width: w, height: h,
             fb_pitch: fb.pitch as usize,
@@ -917,9 +917,12 @@ impl Desktop {
             menu_x: 0, menu_y: bar_y.saturating_sub(menu_h), menu_w, menu_h,
             cursor_x: w / 2, cursor_y: h / 2,
             last_tray_sig: u64::MAX,
-        };
+        });
+        crate::serial_println!("[BOOT] Desktop alocado ({} bytes na heap)", core::mem::size_of::<Self>());
         desktop.load_oobe_and_apps_from_disk();
+        crate::serial_println!("[BOOT] OOBE/Apps carregados");
         desktop.load_saved_theme_from_disk();
+        crate::serial_println!("[BOOT] Tema carregado");
         if !desktop.welcome.startup {
             desktop.z_order.retain(|&w| w != WindowId::SysMonitor);
         }

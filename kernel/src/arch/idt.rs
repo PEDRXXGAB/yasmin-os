@@ -194,8 +194,8 @@ extern "x86-interrupt" fn page_fault_handler(mut sf: InterruptStackFrame, error_
         }
     }
     serial_println!(
-        "[IDT] PAGE FAULT (ring={}) em {:?} | erro={:?} | RIP={:#x}",
-        if from_user { 3 } else { 0 }, Cr2::read(), error_code, rip
+        "[IDT] PAGE FAULT (ring={}) em {:#x} | erro={:#x} | RIP={:#x}",
+        if from_user { 3 } else { 0 }, fault_addr, error_code.bits(), rip
     );
     if from_user {
         crate::sched::fault_exit_current("PAGE FAULT (#PF)", rip, -11);
