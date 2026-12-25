@@ -241,7 +241,9 @@ impl Desktop {
                 self.fill_rect(bx + 14, by + 140, bw - 28, 92, pal.window_bg);
                 self.fill_rect(bx + 14, by + 140, 4, 92, if self.serenity_extra.ssh_enabled { pal.success } else { pal.danger });
                 self.draw_text_bold(bx + 28, by + 148, "SSHServer — Acesso Remoto Seguro (porta 22)", 12, pal.text, bw - 56);
-                self.draw_text_aa(bx + 28, by + 170, &format!("Status: {}  |  Cifra: Ed25519 / ChaCha20-Poly1305 (stub)", if self.serenity_extra.ssh_enabled { "ESCUTANDO :22" } else { "PARADO" }), 11, pal.text_muted, bw - 56);
+                let ssh_col = if self.serenity_extra.ssh_enabled { pal.success } else { pal.danger };
+                self.fill_rect(bx + 28, by + 173, 6, 6, ssh_col);
+                self.draw_text_aa(bx + 38, by + 170, &format!("Status: {}  |  Cifra: Ed25519 / ChaCha20-Poly1305 (stub)", if self.serenity_extra.ssh_enabled { "ESCUTANDO :22" } else { "PARADO" }), 11, pal.text_muted, bw - 66);
                 self.fill_rect(bx + 28, by + 194, 150, 26, if self.serenity_extra.ssh_enabled { pal.danger } else { pal.accent });
                 self.draw_text_bold(bx + 44, by + 200, if self.serenity_extra.ssh_enabled { "Parar SSHServer" } else { "Iniciar SSHServer" }, 11, (255, 255, 255), 126);
             }
@@ -259,6 +261,9 @@ impl Desktop {
                     let py = gy + row * cell;
                     let sel = self.serenity_extra.selected_char == ch;
                     self.fill_rect(px, py, cell - 2, cell - 2, if sel { pal.accent } else { pal.window_bg });
+                    if sel {
+                        self.fill_rect_alpha(px + 1, py + 1, cell - 4, 1, (255, 255, 255), 180);
+                    }
                     let mut buf = [0u8; 4];
                     let s = (ch as char).encode_utf8(&mut buf);
                     self.draw_text_aa(px + 6, py + 4, s, 12, if sel { (255, 255, 255) } else { pal.text }, 18);

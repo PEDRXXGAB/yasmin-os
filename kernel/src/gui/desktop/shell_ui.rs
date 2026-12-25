@@ -279,7 +279,7 @@ impl Desktop {
                 }
             } else {
                 let (wi, hi) = (br.w as i32, br.h as i32);
-                let split = (hi * 44) / 100;
+                let split = (hi * 46) / 100;
                 for ly in 0..hi {
                     let top = ly < split;
                     for lx in 0..wi {

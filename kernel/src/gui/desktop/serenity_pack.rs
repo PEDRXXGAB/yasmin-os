@@ -330,7 +330,9 @@ impl Desktop {
             }
             SerenityTab::AboutHelp => {
                 qoi::blit_fit(self.back_buf, self.width, self.height, &self.theme.logo_orb, bx + 18, by + 16, 48, 48);
-                self.draw_text_bold(bx + 80, by + 18, &format!("Yasmin OS {}", env!("CARGO_PKG_VERSION")), 16, pal.text, bw - 100);
+                self.draw_text_bold(bx + 80, by + 18, &format!("Yasmin OS {}", env!("CARGO_PKG_VERSION")), 16, pal.text, bw - 210);
+                self.fill_rect(bx + bw - 122, by + 18, 104, 20, pal.accent_soft);
+                self.draw_text_bold(bx + bw - 114, by + 22, "x86_64 • no_std", 10, pal.accent, 92);
                 self.draw_text_aa(bx + 80, by + 40, &format!("Interface ativa: {}  |  Rust no_std AMD64", self.desktop_shell.label()), 11, pal.text_muted, bw - 100);
                 let (used_mb, total_mb) = pmm::PMM
                     .lock()
@@ -367,7 +369,7 @@ impl Desktop {
                         break;
                     }
                     if i % 2 == 0 {
-                        self.fill_rect(bx + 10, row_y, bw - 20, 22, pal.window_bg);
+                        self.fill_rect(bx + 10, row_y, bw - 20, 22, pal.surface_alt);
                     }
                     self.draw_text_bold(bx + 16, row_y + 4, ext, 10, pal.accent, 150);
                     self.draw_text_aa(bx + 174, row_y + 4, app, 11, pal.text, 150);

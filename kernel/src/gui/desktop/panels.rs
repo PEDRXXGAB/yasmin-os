@@ -214,7 +214,7 @@ impl Desktop {
         let heading_col = if aurora { pal.text } else if dark { (116, 214, 240) } else { (0, 102, 102) };
         let sub_hdr_col = if aurora { pal.text_muted } else if dark { (158, 184, 206) } else { (68, 94, 114) };
         let title_col = if aurora { pal.text } else if dark { (186, 226, 252) } else { (20, 76, 134) };
-        let sub_col = if aurora { pal.text_muted } else if dark { (154, 178, 198) } else { (78, 102, 122) };
+        let sub_col = if aurora { pal.text_muted } else if dark { (172, 196, 218) } else { (78, 102, 122) };
         let sep_col = if aurora { pal.border } else if dark { (48, 72, 92) } else { (196, 216, 232) };
 
         self.fill_rect(bx + 1, by + 27, bw.saturating_sub(2), bh.saturating_sub(28), bg);
@@ -234,7 +234,7 @@ impl Desktop {
         let sw_x = bx + bw.saturating_sub(152);
         let sw_y = by + 38;
         let sw_hov = self.cursor_x >= sw_x && self.cursor_x < sw_x + 134 && self.cursor_y >= sw_y && self.cursor_y < sw_y + 24;
-        let sw_accent = if aurora { pal.accent } else { (116, 68, 212) };
+        let sw_accent = if aurora { pal.accent_hover } else { (116, 68, 212) };
         self.fill_rect(sw_x, sw_y, 134, 24, if sw_hov { sw_accent } else { sep_col });
         self.fill_rect(sw_x + 1, sw_y + 1, 132, 22, if sw_hov { sw_accent } else if aurora { pal.surface } else { bg });
         let sw_label = if aurora { "Trocar p/ Aero" } else { "Trocar p/ Aurora" };
