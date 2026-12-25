@@ -507,10 +507,13 @@ impl Desktop {
         let addr_sel = self.explorer.view.addr_select_all;
         let addr_input = self.explorer.view.addr_input.clone();
         let q = self.explorer.view.query.clone();
+        let aurora = self.is_aurora();
+        let pal = self.ui_palette();
         for i in 0..2 {
             let bx = r.x + 9 + 28 * i;
             if (bx..bx + 26).contains(&self.cursor_x) && (y.saturating_sub(1)..y + 25).contains(&self.cursor_y) {
-                self.fill_rect_alpha(bx, y.saturating_sub(1), 26, 26, (148, 214, 255), 96);
+                let hc = if aurora { pal.accent_soft } else { (148, 214, 255) };
+                self.fill_rect_alpha(bx, y.saturating_sub(1), 26, 26, hc, 96);
             }
         }
         for (i, icon) in [&self.theme.nav_back, &self.theme.nav_fwd]
@@ -530,22 +533,27 @@ impl Desktop {
             );
         }
         for (x, w, focus) in [(ax, sx - ax - 6, editing_addr), (sx, r.x + r.w - sx - 10, active)] {
-            let border_col = if focus {
-                (124, 78, 224)
+            if aurora {
+                self.fill_rect(x, y, w, 24, if focus { pal.accent } else { pal.border });
+                self.fill_rect(x + 1, y + 1, w - 2, 22, pal.surface);
             } else {
-                (27, 60, 87)
-            };
-            let bg_col = if self.dark_theme && focus {
-                (28, 24, 42)
-            } else {
-                (248, 253, 255)
-            };
-            self.fill_rect_alpha(x, y, w, 24, border_col, 210);
-            self.fill_rect_alpha(x + 1, y + 1, w - 2, 22, bg_col, 240);
-            if focus {
-                self.fill_rect_alpha(x + 1, y + 21, w - 2, 2, (152, 108, 242), 180);
-            } else {
-                self.fill_rect_alpha(x + 2, y + 2, w - 4, 1, (124, 152, 165), 100);
+                let border_col = if focus {
+                    (124, 78, 224)
+                } else {
+                    (27, 60, 87)
+                };
+                let bg_col = if self.dark_theme && focus {
+                    (28, 24, 42)
+                } else {
+                    (248, 253, 255)
+                };
+                self.fill_rect_alpha(x, y, w, 24, border_col, 210);
+                self.fill_rect_alpha(x + 1, y + 1, w - 2, 22, bg_col, 240);
+                if focus {
+                    self.fill_rect_alpha(x + 1, y + 21, w - 2, 2, (152, 108, 242), 180);
+                } else {
+                    self.fill_rect_alpha(x + 2, y + 2, w - 4, 1, (124, 152, 165), 100);
+                }
             }
         }
         qoi::blit_fit(
@@ -848,43 +856,64 @@ impl Desktop {
         if w<310 || h<170{return;}
         let mode = self.explorer.view.mode;
         let l = Layout::new(x, y, w, h, mode);
-        let white = (253, 254, 255);
-        let ink = (21, 42, 65);
-        let muted = (73, 101, 125);
-        let blue = (23, 77, 141);
+        let aurora = self.is_aurora();
+        let pal = self.ui_palette();
+        let white = if aurora { pal.surface } else { (253, 254, 255) };
+        let ink = if aurora { pal.text } else { (21, 42, 65) };
+        let muted = if aurora { pal.text_muted } else { (73, 101, 125) };
+        let blue = if aurora { pal.accent } else { (23, 77, 141) };
         self.fill_rect(x + 1, y + 1, w - 2, h - 2, white);
-        self.fill_vgrad(x + 1, y + 1, w - 2, 14, (79, 152, 181), (36, 108, 137));
-        self.fill_vgrad(x + 1, y + 15, w - 2, 15, (7, 78, 108), (33, 123, 148));
+        if aurora {
+            self.fill_rect(x + 1, y + 1, w - 2, 29, pal.header);
+            self.fill_rect(x + 1, y + 29, w - 2, 1, pal.border);
+        } else {
+            self.fill_vgrad(x + 1, y + 1, w - 2, 14, (79, 152, 181), (36, 108, 137));
+            self.fill_vgrad(x + 1, y + 15, w - 2, 15, (7, 78, 108), (33, 123, 148));
+        }
+        let cmd_ink = if aurora { pal.text } else { white };
         for (i, (label, _)) in COMMANDS.iter().enumerate() {
             let b = l.command(i);
             if b.x + b.w > x + w - 8 {
                 break;
             }
             if self.explorer.view.hot_command == Some(i) {
-                self.fill_rect_alpha(b.x, b.y, b.w, b.h, white, 44);
+                self.fill_rect_alpha(b.x, b.y, b.w, b.h, if aurora { pal.accent_soft } else { white }, if aurora { 180 } else { 44 });
             }
             if i == 1 {
                 for k in 0..3 {
-                    self.fill_rect(b.x + 6, b.y + 6 + k * 4, 13, 3, white);
-                    self.fill_rect(b.x + 7, b.y + 6 + k * 4, 3, 3, (113, 190, 232));
+                    self.fill_rect(b.x + 6, b.y + 6 + k * 4, 13, 3, cmd_ink);
+                    self.fill_rect(b.x + 7, b.y + 6 + k * 4, 3, 3, if aurora { pal.accent } else { (113, 190, 232) });
                 }
             }
-            self.draw_text_shadow(
-                b.x + if i == 1 { 24 } else { 10 },
-                b.y + 5,
-                if i==1 { ["Detalhes", "Lista", "Miniaturas"][mode as usize] } else { label },
-                12,
-                white,
-                b.w - 12,
-            );
+            if aurora {
+                self.draw_text_aa(
+                    b.x + if i == 1 { 24 } else { 10 },
+                    b.y + 5,
+                    if i==1 { ["Detalhes", "Lista", "Miniaturas"][mode as usize] } else { label },
+                    12,
+                    cmd_ink,
+                    b.w - 12,
+                );
+            } else {
+                self.draw_text_shadow(
+                    b.x + if i == 1 { 24 } else { 10 },
+                    b.y + 5,
+                    if i==1 { ["Detalhes", "Lista", "Miniaturas"][mode as usize] } else { label },
+                    12,
+                    white,
+                    b.w - 12,
+                );
+            }
             if i == 0 {
                 for d in 0..4 {
-                    self.fill_rect(b.x + b.w - 17 + d, b.y + 10 + d, 7 - 2 * d, 1, white);
+                    self.fill_rect(b.x + b.w - 17 + d, b.y + 10 + d, 7 - 2 * d, 1, cmd_ink);
                 }
             }
         }
         let top = y + 30;
-        let (nav_top, nav_bot, nav_div, hdr_top, hdr_bot) = if self.dark_theme {
+        let (nav_top, nav_bot, nav_div, hdr_top, hdr_bot) = if aurora {
+            (pal.sidebar, pal.sidebar, pal.border, pal.sidebar, pal.sidebar)
+        } else if self.dark_theme {
             ((24, 34, 46), (18, 26, 36), (48, 72, 92), (32, 50, 68), (22, 36, 50))
         } else {
             ((240, 248, 254), (218, 234, 247), (176, 202, 222), (244, 251, 255), (214, 234, 248))
@@ -906,7 +935,7 @@ impl Desktop {
             hdr_top,
             hdr_bot,
         );
-        self.draw_text_bold(x + 12, top + 8, "Links Favoritos", 12, blue, l.nav - 16);
+        self.draw_text_bold(x + 12, top + 8, if aurora { "Locais" } else { "Links Favoritos" }, 12, blue, l.nav - 16);
         let path = self.explorer.cwd_path.clone();
         for (i, label) in LINKS.iter().enumerate() {
             let r = l.link(i);
@@ -922,16 +951,21 @@ impl Desktop {
                 _ => path.starts_with("D:"),
             };
             if selected {
-                gfx::draw_vista_selection_pill(
-                    self.back_buf,
-                    self.width,
-                    self.height,
-                    r.x,
-                    r.y,
-                    r.w,
-                    r.h,
-                    true,
-                );
+                if aurora {
+                    self.fill_rect(r.x, r.y, r.w, r.h, pal.accent_soft);
+                    self.fill_rect(r.x, r.y, 2, r.h, pal.accent);
+                } else {
+                    gfx::draw_vista_selection_pill(
+                        self.back_buf,
+                        self.width,
+                        self.height,
+                        r.x,
+                        r.y,
+                        r.w,
+                        r.h,
+                        true,
+                    );
+                }
             }
             let icon = match i {
                 0 => &self.theme.computer,

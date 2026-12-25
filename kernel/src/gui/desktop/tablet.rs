@@ -471,14 +471,21 @@ impl Desktop {
     }
 
     fn draw_tablet_background(&mut self) {
-        let (top, bot) = if self.dark_theme {
+        let aurora = self.is_aurora();
+        let (top, bot) = if aurora {
+            if self.dark_theme {
+                ((20, 26, 36), (18, 42, 66))
+            } else {
+                ((24, 48, 88), (38, 108, 158))
+            }
+        } else if self.dark_theme {
             ((12, 20, 38), (24, 14, 48))
         } else {
             ((6, 54, 78), (16, 26, 62))
         };
         self.fill_vgrad(0, 0, self.width, self.bar_y, top, bot);
 
-        // Subtle decorative translucent rings (inspired by the Windows 8 Start Screen motif)
+        // Subtle decorative translucent rings (Plasma Aurora cyan / Windows 8 motif)
         let rings: [(i32, i32, i32, u8); 9] = [
             (180, 110, 62, 18),
             (460, 74, 42, 16),
@@ -490,7 +497,13 @@ impl Desktop {
             (840, (self.bar_y as i32) - 82, 74, 16),
             (1140, (self.bar_y as i32) - 56, 64, 16),
         ];
-        let ring_col = if self.dark_theme { (168, 130, 255) } else { (110, 208, 232) };
+        let ring_col = if aurora {
+            (61, 174, 233)
+        } else if self.dark_theme {
+            (168, 130, 255)
+        } else {
+            (110, 208, 232)
+        };
         for (cx, cy, r, alpha) in rings {
             let r_outer2 = r * r;
             let r_inner2 = (r - 2).max(1) * (r - 2).max(1);
@@ -537,32 +550,46 @@ impl Desktop {
         if sx + tw as i32 <= 0 || sx >= self.width as i32 {
             return;
         }
+        let aurora = self.is_aurora();
+        let pal = self.ui_palette();
         let hovered = self.tablet.hover == Some(TabletHit::Tile(idx));
         let pressed = !self.tablet.dragging_grid
             && self.tablet.press_tile.is_some_and(|(pidx, ..)| pidx == idx);
-        let top = if pressed {
-            gfx::lerp_rgb(t.color, (124, 78, 224), 120)
+        let (top, bot) = if aurora {
+            let base = gfx::lerp_rgb(pal.surface, t.color, if hovered { 92 } else { 58 });
+            if pressed {
+                (gfx::lerp_rgb(base, pal.accent, 115), gfx::lerp_rgb(pal.panel_bg, pal.accent, 92))
+            } else {
+                (gfx::lerp_rgb(base, (255, 255, 255), if hovered { 26 } else { 8 }), gfx::lerp_rgb(pal.surface_alt, t.color, 44))
+            }
         } else {
-            gfx::lerp_rgb(t.color, (255, 255, 255), if hovered { 54 } else { 22 })
-        };
-        let bot = if pressed {
-            gfx::lerp_rgb(t.color, (48, 24, 108), 110)
-        } else {
-            gfx::lerp_rgb(t.color, (10, 12, 24), if hovered { 10 } else { 26 })
+            let t_col = if pressed {
+                gfx::lerp_rgb(t.color, (124, 78, 224), 120)
+            } else {
+                gfx::lerp_rgb(t.color, (255, 255, 255), if hovered { 54 } else { 22 })
+            };
+            let b_col = if pressed {
+                gfx::lerp_rgb(t.color, (48, 24, 108), 110)
+            } else {
+                gfx::lerp_rgb(t.color, (10, 12, 24), if hovered { 10 } else { 26 })
+            };
+            (t_col, b_col)
         };
         let Some((cx0, cy0, cw, ch)) = self.fill_vgrad_clipped(sx, sy, tw, th, top, bot) else {
             return;
         };
 
-        // Top gloss band & crisp border (pressed/hover highlights in bright Yasmin purple/white)
-        let border_col = if pressed {
+        // Top gloss band & crisp border (Breeze blue in Aurora, Yasmin purple/white in Aero)
+        let border_col = if aurora {
+            if pressed || hovered { pal.accent } else { pal.border }
+        } else if pressed {
             (196, 152, 255)
         } else if hovered {
             (222, 198, 255)
         } else {
             (255, 255, 255)
         };
-        let border_a = if pressed { 255u8 } else if hovered { 230u8 } else { 58u8 };
+        let border_a = if pressed { 255u8 } else if hovered { 235u8 } else if aurora { 145u8 } else { 58u8 };
         self.fill_rect_alpha(cx0, cy0, cw, 1, border_col, border_a);
         self.fill_rect_alpha(cx0, cy0 + ch.saturating_sub(1), cw, 1, border_col, border_a);
         if sx >= 0 {
@@ -702,7 +729,9 @@ impl Desktop {
 
     fn draw_tablet_header(&mut self) {
         let m = Metrics::for_screen(self.width, self.bar_y);
-        self.draw_text_shadow_bold(m.margin_x, 22, "Iniciar", 34, (255, 255, 255), 220);
+        let aurora = self.is_aurora();
+        let pal = self.ui_palette();
+        self.draw_text_shadow_bold(m.margin_x, 22, if aurora { "Aurora" } else { "Iniciar" }, 34, (255, 255, 255), 220);
 
         let (quick, aero_btn, power_btn) = self.header_controls();
         let items = quick_tray_items();
@@ -714,7 +743,9 @@ impl Desktop {
             let r = quick[idx].1;
             let active = self.tray_popup == Some(kind);
             let hovered = self.tablet.hover == Some(TabletHit::QuickTray(kind));
-            let bg = if active {
+            let bg = if aurora {
+                if active { pal.accent } else if hovered { pal.accent_soft } else { pal.panel_bg }
+            } else if active {
                 (118, 66, 224)
             } else if hovered {
                 (76, 54, 138)
@@ -722,8 +753,10 @@ impl Desktop {
                 (16, 36, 58)
             };
             self.fill_rect_alpha(r.x, r.y, r.w, r.h, bg, if active || hovered { 232 } else { 182 });
-            self.fill_rect_alpha(r.x, r.y, r.w, 1, (226, 214, 255), if active { 220 } else { 88 });
-            self.fill_rect_alpha(r.x, r.y + r.h - 1, r.w, 1, (168, 130, 255), if active { 230 } else { 52 });
+            let edge_top = if aurora { pal.accent } else { (226, 214, 255) };
+            let edge_bot = if aurora { pal.border } else { (168, 130, 255) };
+            self.fill_rect_alpha(r.x, r.y, r.w, 1, edge_top, if active || hovered { 230 } else { 96 });
+            self.fill_rect_alpha(r.x, r.y + r.h - 1, r.w, 1, edge_bot, if active { 230 } else { 64 });
 
             let caption = match kind {
                 TrayPopup::Battery => match self.network.radio.battery {
@@ -838,12 +871,21 @@ impl Desktop {
         self.fill_rect_alpha(track.x, track.y, track.w, track.h, (8, 18, 32), 156);
         self.fill_rect_alpha(track.x, track.y, track.w, 1, (255, 255, 255), 34);
         // Arrows
+        let aurora = self.is_aurora();
+        let pal = self.ui_palette();
         for (btn, is_left, hit) in [
             (left_btn, true, TabletHit::ScrollLeft),
             (right_btn, false, TabletHit::ScrollRight),
         ] {
             let hov = self.tablet.hover == Some(hit);
-            self.fill_rect_alpha(btn.x, btn.y, btn.w, btn.h, if hov { (118, 66, 224) } else { (16, 32, 52) }, 210);
+            let bg = if aurora {
+                if hov { pal.accent } else { pal.panel_bg }
+            } else if hov {
+                (118, 66, 224)
+            } else {
+                (16, 32, 52)
+            };
+            self.fill_rect_alpha(btn.x, btn.y, btn.w, btn.h, bg, 210);
             self.draw_text_bold(
                 btn.x + 7,
                 btn.y + 1,
@@ -855,7 +897,13 @@ impl Desktop {
         }
         // Thumb
         let thumb_hot = self.tablet.hover == Some(TabletHit::ScrollThumb) || self.tablet.drag_thumb.is_some();
-        let thumb_col = if thumb_hot { (176, 138, 255) } else { (132, 92, 232) };
+        let thumb_col = if aurora {
+            if thumb_hot { pal.accent_hover } else { pal.accent }
+        } else if thumb_hot {
+            (176, 138, 255)
+        } else {
+            (132, 92, 232)
+        };
         self.fill_rect(thumb.x, thumb.y, thumb.w, thumb.h, thumb_col);
         self.fill_rect_alpha(thumb.x, thumb.y, thumb.w, 1, (255, 255, 255), 140);
     }
