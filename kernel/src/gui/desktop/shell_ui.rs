@@ -362,7 +362,7 @@ impl Desktop {
             let active_ws = self.active_workspace as usize == i;
             if aurora {
                 self.fill_rect(x, y + 10, 10, 9, if active_ws { pal.accent } else { pal.border });
-                self.fill_rect(x + 1, y + 11, 8, 7, if active_ws { pal.accent } else { pal.surface });
+                self.fill_rect(x + 1, y + 11, 8, 7, if active_ws { pal.accent_soft } else { pal.surface });
             } else {
                 self.fill_rect_alpha(x,y+11,10,8,if active_ws { (216, 198, 255) } else { (225, 240, 252) },if active_ws { 200 } else { 135 });
                 self.fill_vgrad(x+1,y+12,8,6,if active_ws { (168, 128, 255) } else { (98, 111, 126) },if active_ws { (96, 52, 196) } else { (12, 27, 42) });
@@ -447,8 +447,8 @@ impl Desktop {
 
             // Botao "Mostrar Area de Trabalho" no extremo direito da barra (estilo Vista/Win7)
             let sd_hov = self.cursor_x >= sd_x && self.cursor_y >= self.bar_y;
-            self.fill_rect_alpha(sd_x, self.bar_y + 1, 1, self.bar_h.saturating_sub(2), (210, 236, 255), if sd_hov { 175 } else { 110 });
-            self.fill_rect_alpha(sd_x + 1, self.bar_y + 1, 7, self.bar_h.saturating_sub(2), (180, 218, 248), if sd_hov { 96 } else { 38 });
+            self.fill_rect_alpha(sd_x, self.bar_y + 1, 1, self.bar_h.saturating_sub(2), (214, 238, 255), if sd_hov { 205 } else { 118 });
+            self.fill_rect_alpha(sd_x + 1, self.bar_y + 1, 7, self.bar_h.saturating_sub(2), (190, 224, 252), if sd_hov { 128 } else { 42 });
         }
     }
 

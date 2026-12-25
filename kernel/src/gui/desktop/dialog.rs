@@ -32,32 +32,49 @@ impl Desktop {
             );
         }
 
-        self.blur_rect(r.x, r.y, r.w, r.h, 5);
-        for y in r.y..(r.y + r.h).min(self.bar_y) {
-            let ly = y - r.y;
-            for x in r.x..(r.x + r.w).min(self.width) {
-                let lx = x - r.x;
-                let rx = r.w - 1 - lx;
-                if (ly == 0 && (lx < 4 || rx < 4)) || (ly == 1 && (lx < 2 || rx < 2)) {
-                    continue;
-                }
-                let outer = lx == 0 || rx == 0 || ly == 0 || ly == r.h - 1;
-                let inner = lx == 1 || rx == 1 || ly == 1 || ly == r.h - 2;
-                if outer {
-                    self.blend_px(x, y, 16, 36, 54, 232);
-                } else if inner {
-                    self.blend_px(x, y, 248, 253, 255, 215);
-                } else {
-                    self.blend_px(x, y, 168, 218, 246, 125);
+        let aurora = self.is_aurora();
+        let pal = self.ui_palette();
+        if aurora {
+            self.fill_rect(r.x, r.y, r.w, r.h, pal.border);
+            self.fill_rect(r.x + 1, r.y + 1, r.w.saturating_sub(2), r.h.saturating_sub(2), pal.window_bg);
+            self.fill_rect(r.x + 1, r.y + 1, r.w.saturating_sub(2), 2, pal.accent);
+            self.fill_rect(r.x + 1, r.y + 3, r.w.saturating_sub(2), title_h.saturating_sub(3), pal.header);
+            self.fill_rect(r.x + 1, r.y + title_h, r.w.saturating_sub(2), 1, pal.border);
+            let close_x = r.x + r.w - border - 30;
+            let chov = self.cursor_x >= close_x && self.cursor_x < close_x + 24 && self.cursor_y >= r.y + 4 && self.cursor_y < r.y + 24;
+            if chov {
+                self.fill_rect(close_x, r.y + 4, 24, 20, pal.danger);
+            }
+            self.draw_text_bold(close_x + 8, r.y + 7, "X", 11, if chov { (255, 255, 255) } else { pal.text }, 14);
+            self.draw_text_bold(r.x + 14, r.y + 8, &dlg.title, 13, pal.text, r.w.saturating_sub(74));
+        } else {
+            self.blur_rect(r.x, r.y, r.w, r.h, 5);
+            for y in r.y..(r.y + r.h).min(self.bar_y) {
+                let ly = y - r.y;
+                for x in r.x..(r.x + r.w).min(self.width) {
+                    let lx = x - r.x;
+                    let rx = r.w - 1 - lx;
+                    if (ly == 0 && (lx < 4 || rx < 4)) || (ly == 1 && (lx < 2 || rx < 2)) {
+                        continue;
+                    }
+                    let outer = lx == 0 || rx == 0 || ly == 0 || ly == r.h - 1;
+                    let inner = lx == 1 || rx == 1 || ly == 1 || ly == r.h - 2;
+                    if outer {
+                        self.blend_px(x, y, 16, 36, 54, 232);
+                    } else if inner {
+                        self.blend_px(x, y, 248, 253, 255, 215);
+                    } else {
+                        self.blend_px(x, y, 168, 218, 246, 125);
+                    }
                 }
             }
-        }
 
-        // Botao X vermelho estilo Vista
-        let close_x = r.x + r.w - border - 42;
-        self.draw_vista_caption_btn(close_x, r.y + 1, 42, 20, true, true);
-        self.draw_text_aa(close_x + 16, r.y + 3, "x", 15, (255, 255, 255), 16);
-        self.draw_text_aero_title(r.x + 14, r.y + 8, &dlg.title, 14, r.w.saturating_sub(74));
+            // Botao X vermelho estilo Vista
+            let close_x = r.x + r.w - border - 42;
+            self.draw_vista_caption_btn(close_x, r.y + 1, 42, 20, true, true);
+            self.draw_text_aa(close_x + 16, r.y + 3, "x", 15, (255, 255, 255), 16);
+            self.draw_text_aero_title(r.x + 14, r.y + 8, &dlg.title, 14, r.w.saturating_sub(74));
+        }
 
         // Corpo branco + rodape cinza com botao [ OK ]
         let bx = r.x + border;

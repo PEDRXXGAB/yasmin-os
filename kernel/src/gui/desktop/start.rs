@@ -687,28 +687,48 @@ impl Desktop {
         for i in 0..3 {
             let b = m.button(i);
             let hot = self.menu_hover == Some((true, 99 - i));
-            self.fill_rect_alpha(b.x, b.y, b.w, b.h, (3, 9, 14), 206);
-            self.fill_rect_alpha(b.x + 1, b.y + 1, b.w - 2, b.h - 2, white, 132);
-            let c = match (i, hot) {
-                (0, true) => (194, 64, 17),
-                (0, false) => (74, 55, 26),
-                (_, true) => (116, 68, 212),
-                _ => (24, 22, 36),
+            let icon_col = if aurora {
+                if hot && i == 0 {
+                    (255, 255, 255)
+                } else {
+                    pal.text
+                }
+            } else {
+                white
             };
-            self.fill_rect_alpha(b.x + 2, b.y + 2, b.w - 4, b.h - 4, c, 214);
-            for dy in 0..10 {
-                self.fill_rect_alpha(
-                    b.x + 2,
-                    b.y + 2 + dy,
-                    b.w - 4,
-                    1,
-                    white,
-                    (112 - 7 * dy) as u8,
-                );
-                self.fill_rect_alpha(b.x + 2, b.y + 12 + dy, b.w - 4, 1, white, (dy * 4) as u8);
+            if aurora {
+                let bg = if hot {
+                    if i == 0 { pal.danger } else { pal.accent_soft }
+                } else {
+                    pal.surface
+                };
+                self.fill_rect(b.x, b.y, b.w, b.h, if hot && i == 0 { pal.danger } else if hot { pal.accent } else { pal.border });
+                self.fill_rect(b.x + 1, b.y + 1, b.w - 2, b.h - 2, bg);
+            } else {
+                self.fill_rect_alpha(b.x, b.y, b.w, b.h, (3, 9, 14), 206);
+                self.fill_rect_alpha(b.x + 1, b.y + 1, b.w - 2, b.h - 2, white, 132);
+                let c = match (i, hot) {
+                    (0, true) => (194, 64, 17),
+                    (0, false) => (74, 55, 26),
+                    (_, true) => (116, 68, 212),
+                    _ => (24, 22, 36),
+                };
+                self.fill_rect_alpha(b.x + 2, b.y + 2, b.w - 4, b.h - 4, c, 214);
+                for dy in 0..10 {
+                    self.fill_rect_alpha(
+                        b.x + 2,
+                        b.y + 2 + dy,
+                        b.w - 4,
+                        1,
+                        white,
+                        (112 - 7 * dy) as u8,
+                    );
+                    self.fill_rect_alpha(b.x + 2, b.y + 12 + dy, b.w - 4, 1, white, (dy * 4) as u8);
+                }
             }
             let cx = b.x + b.w / 2;
             let cy = b.y + 12;
+            let white = icon_col;
             match i {
                 0 => {
                     for u in 0usize..15 {

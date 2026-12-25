@@ -515,7 +515,8 @@ impl Desktop {
             );
             self.perf_frame(tx, y + top, 109, 32 - top, edge_col);
             if active {
-                self.fill_rect(tx + 1, y + top + 1, 107, 2, if self.dark_theme { (168, 130, 255) } else { (112, 64, 216) });
+                let acc = if aurora { pal.accent } else if self.dark_theme { (168, 130, 255) } else { (112, 64, 216) };
+                self.fill_rect(tx + 1, y + top + 1, 107, 2, acc);
                 self.fill_rect(tx + 1, y + 31, 107, 1, panel_bg);
             }
             self.perf_center(tx, y + 12, 108, title, tab_fg);
