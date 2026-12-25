@@ -1196,7 +1196,7 @@ impl Desktop {
     }
 
     pub(super) fn draw_text_aero_title_state(&mut self, x: usize, y: usize, text: &str, px: u16, max_w: usize, active: bool) {
-        let scale: u16 = if active { 255 } else { 150 };
+        let scale: u16 = if active { 255 } else { 118 };
         for &(dx, dy, op) in &[(-2i32, 0i32, 70u8), (2, 0, 70), (0, -2, 70), (0, 2, 70), (-1, -1, 112), (1, -1, 112), (-1, 1, 112), (1, 1, 112), (-1, 0, 154), (1, 0, 154)] {
             let tx = (x as i32 + dx).max(0) as usize;
             let ty = (y as i32 + dy).max(0) as usize;

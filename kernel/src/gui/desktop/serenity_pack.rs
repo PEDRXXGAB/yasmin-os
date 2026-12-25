@@ -273,7 +273,8 @@ impl Desktop {
                     let fill = ((format_bytes_limit(usize::MAX, *sz) * bar_w as u64) / max_bytes) as usize;
                     self.fill_rect(bx + 170, row_y + 4, bar_w, 16, pal.window_bg);
                     self.fill_rect(bx + 170, row_y + 4, fill.max(4), 16, colors[i % colors.len()]);
-                    self.draw_text_aa(bx + 178 + bar_w, row_y + 4, &human_size(*sz), 11, pal.text_muted, 66);
+                    let pct = if total > 0 { (*sz * 100) / total } else { 0 };
+                    self.draw_text_aa(bx + 178 + bar_w, row_y + 4, &format!("{} ({pct}%)", human_size(*sz)), 11, pal.text_muted, 84);
                 }
                 if self.serenity_space.is_empty() {
                     self.draw_text_aa(bx + 14, by + 56, "Nenhum arquivo encontrado em C:\\ ou unidade nao montada.", 11, pal.text_muted, bw - 28);
@@ -305,7 +306,9 @@ impl Desktop {
                 }
             }
             SerenityTab::ThemeEditor => {
-                self.draw_text_bold(bx + 14, by + 12, "ThemeEditor — Editor de Aparencia ao Vivo", 13, pal.text, bw - 28);
+                self.draw_text_bold(bx + 14, by + 12, "ThemeEditor — Editor de Aparencia ao Vivo", 13, pal.text, bw - 108);
+                self.fill_rect(bx + bw - 74, by + 10, 60, 18, pal.accent_soft);
+                self.draw_text_bold(bx + bw - 65, by + 13, "Ao vivo", 10, pal.accent, 48);
                 let btns = [
                     (bx + 14, by + 46, 175, 32, if self.is_aurora() { "Interface: Aurora (KDE)" } else { "Interface: Aero (Vista)" }),
                     (bx + 200, by + 46, 175, 32, if self.aurora_floating_panel { "Painel: Flutuante" } else { "Painel: Fixo" }),

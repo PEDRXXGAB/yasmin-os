@@ -233,7 +233,9 @@ impl Desktop {
                 self.fill_rect(bx + 14, by + 40, bw - 28, 86, pal.window_bg);
                 self.fill_rect(bx + 14, by + 40, 4, 86, pal.accent);
                 self.draw_text_bold(bx + 28, by + 48, "SpiceAgent — Integracao Host <-> Guest", 12, pal.text, bw - 56);
-                self.draw_text_aa(bx + 28, by + 70, &format!("Resolucao atual: {}x{} (32bpp)  |  Clipboard sync: {}", self.width, self.height, if self.serenity_extra.spice_clipboard_sync { "ATIVO" } else { "DESLIGADO" }), 11, pal.text_muted, bw - 56);
+                let spice_col = if self.serenity_extra.spice_clipboard_sync { pal.success } else { pal.text_muted };
+                self.fill_rect(bx + 28, by + 73, 6, 6, spice_col);
+                self.draw_text_aa(bx + 38, by + 70, &format!("Resolucao atual: {}x{} (32bpp)  |  Clipboard sync: {}", self.width, self.height, if self.serenity_extra.spice_clipboard_sync { "ATIVO" } else { "DESLIGADO" }), 11, pal.text_muted, bw - 66);
                 self.fill_rect(bx + 28, by + 92, 168, 24, if self.serenity_extra.spice_clipboard_sync { pal.success } else { pal.border });
                 self.draw_text_bold(bx + 38, by + 97, "Alternar Clipboard Sync", 11, (255, 255, 255), 152);
 
@@ -333,6 +335,7 @@ impl Desktop {
                     gfx::draw_line_buf(self.back_buf, self.width, self.height, x0, y0, x1, y1, pal.accent, 255);
                 }
                 // Controls
+                self.draw_text_aa(vp_x + vp_w.saturating_sub(148), vp_y + 8, &format!("Yaw: {yaw}  Pitch: {pitch}"), 10, (161, 169, 177), 140);
                 let cby = by + bh - 38;
                 for (i, lbl) in ["Trocar Modelo", "Girar <-", "Girar ->", "Inclinar +"].iter().enumerate() {
                     let ox = bx + 14 + i * 116;

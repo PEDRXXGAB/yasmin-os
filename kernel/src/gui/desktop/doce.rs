@@ -142,6 +142,9 @@ impl Desktop {
         let ok_hov = mx >= ok_x && mx < ok_x + 86 && my >= by + 116 && my < by + 144;
         let ca_hov = mx >= ca_x && mx < ca_x + 84 && my >= by + 116 && my < by + 144;
         if aurora {
+            self.draw_text_aa(bx + 16, by + 123, "[Esc] Fechar", 10, pal.text_muted, 96);
+        }
+        if aurora {
             self.fill_rect(ok_x, by + 116, 86, 28, if ok_hov { pal.accent_hover } else { pal.accent });
         } else {
             self.fill_vgrad(ok_x, by + 116, 86, 28, if ok_hov { (78, 162, 238) } else { (54, 136, 212) }, (28, 92, 162));
