@@ -309,6 +309,12 @@ impl Desktop {
         }
     }
     fn start_highlight(&mut self, r: WindowRect, light: bool) {
+        if self.is_aurora() {
+            let pal = self.ui_palette();
+            self.fill_rect(r.x, r.y, r.w, r.h, pal.accent_soft);
+            self.fill_rect(r.x, r.y, 2, r.h, pal.accent);
+            return;
+        }
         if light {
             gfx::draw_yasmin_pill(
                 self.back_buf,
@@ -322,6 +328,7 @@ impl Desktop {
                 true,
                 self.dark_theme,
             );
+            self.fill_rect_alpha(r.x + 2, r.y + 1, r.w.saturating_sub(4), 1, (255, 255, 255), 160);
         } else {
             self.fill_rect_alpha(r.x, r.y, r.w, r.h, (24, 18, 42), 165);
             self.fill_rect_alpha(r.x + 1, r.y + 1, r.w - 2, r.h - 2, (194, 168, 255), 115);

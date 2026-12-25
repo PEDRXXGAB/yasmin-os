@@ -56,7 +56,7 @@ impl Desktop {
                     if cov == 0 {
                         continue;
                     }
-                    let is_outer = dx == 0 || dx + 1 == r.w || j == 0 || j + 1 == h_vis || cov < 180;
+                    let is_outer = !max && (dx == 0 || dx + 1 == r.w || j == 0 || j + 1 == h_vis || cov < 180);
                     let c = if is_outer {
                         border_col
                     } else if j == top.saturating_sub(1) {
@@ -247,14 +247,14 @@ impl Desktop {
                 for i in 0..b.w + 18 {
                     let dx = 9usize.saturating_sub(i).max(i.saturating_sub(b.w + 8));
                     let dy = j.saturating_sub(b.h - 1);
-                    let power = 90usize.saturating_sub(dx * dx + dy * dy);
+                    let power = 84usize.saturating_sub(dx * dx + dy * dy);
                     self.blend_px(
                         (b.x + i).saturating_sub(9),
                         b.y + j,
                         tint.0,
                         tint.1,
                         tint.2,
-                        (power * 2) as u8,
+                        (power * 3 / 2) as u8,
                     );
                 }
             }

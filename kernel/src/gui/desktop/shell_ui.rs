@@ -197,8 +197,8 @@ impl Desktop {
                     self.fill_rect_alpha(tx, y + row, tw, 1, (20, 34, 42), 52);
                 }
                 if tx == tray_x {
-                    self.fill_rect_alpha(tray_x, y + 2, 1, h.saturating_sub(4), (4, 8, 12), 180);
-                    self.fill_rect_alpha(tray_x + 1, y + 2, 1, h.saturating_sub(4), (190, 218, 232), 68);
+                    self.fill_rect_alpha(tray_x, y + 3, 1, h.saturating_sub(6), (4, 8, 12), 148);
+                    self.fill_rect_alpha(tray_x + 1, y + 3, 1, h.saturating_sub(6), (200, 226, 240), 54);
                 }
             }
         }
