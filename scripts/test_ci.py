@@ -276,13 +276,18 @@ try:
     offset = len(open(SERIAL, errors="ignore").read())
     mon("sendkey meta_l-l", 0.8)
     wait_serial("'CONFIG.INI' gravado", timeout=10, offset=offset)
-    # Sai da capa animada (LockStage::Cover -> Sliding -> Credentials), alterna para Convidado com Tab e desbloqueia
+    # Sai da capa animada (LockStage::Cover -> Sliding -> Credentials),
+    # navega foco (0 -> 3 -> 4 Convidado), seleciona Convidado, volta para Desbloquear (0) e confirma
     offset = len(open(SERIAL, errors="ignore").read())
     mon("sendkey spc", 0.6)
     wait_serial("[SESSION] Tela de credenciais pronta", timeout=15, offset=offset)
-    mon("sendkey tab", 0.6)
+    mon("sendkey tab", 0.4)   # 0 -> 3 (Pedro)
+    mon("sendkey tab", 0.4)   # 3 -> 4 (Convidado)
+    mon("sendkey ret", 0.5)   # select_lock_account(true)
+    mon("sendkey tab", 0.4)   # 4 -> 0 (Desbloquear)
+    mon("sendkey ret", 0.5)   # abre confirmacao de Convidado (focus=5)
     offset = len(open(SERIAL, errors="ignore").read())
-    mon("sendkey ret", 0.8)
+    mon("sendkey ret", 0.8)   # confirma e desbloqueia como Convidado
     wait_serial("[SESSION] Desbloqueado como 'Convidado'", timeout=25, offset=offset)
     offset = len(open(SERIAL, errors="ignore").read())
     mon("sendkey meta_l-l", 0.8)
