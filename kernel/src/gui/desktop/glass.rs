@@ -34,6 +34,50 @@ impl Desktop {
     }
 
     pub(super) fn glass_frame(&mut self, id: WindowId, r: WindowRect, top: usize, active: bool) {
+        if self.is_aurora() {
+            let pal = self.ui_palette();
+            let max = self.maximized[id.index()] && self.flip3d.is_none();
+            let h_vis = r.h.min(self.bar_y.saturating_sub(r.y));
+            if h_vis == 0 || r.w == 0 {
+                return;
+            }
+            let border_col = if active { pal.border_focus } else { pal.border };
+            let head_col = if active { pal.header } else { pal.window_bg };
+            let radius = if max { 0 } else { 4 };
+            // Titlebar + flat Breeze borders
+            for j in 0..h_vis {
+                let is_top_bar = j < top;
+                let is_bottom = j + 1 == h_vis || j + 8 >= r.h;
+                let edge_only = !is_top_bar && !is_bottom && r.w >= 16;
+                let count = if edge_only { 16 } else { r.w };
+                for i in 0..count {
+                    let dx = if edge_only && i >= 8 { r.w - 16 + i } else { i };
+                    let cov = gfx::rrect_coverage(dx as i32, j as i32, r.w as i32, r.h as i32, radius, radius);
+                    if cov == 0 {
+                        continue;
+                    }
+                    let is_outer = dx == 0 || dx + 1 == r.w || j == 0 || j + 1 == h_vis || cov < 180;
+                    let c = if is_outer {
+                        border_col
+                    } else if j == top.saturating_sub(1) {
+                        pal.border
+                    } else if is_top_bar {
+                        head_col
+                    } else {
+                        pal.window_bg
+                    };
+                    if cov == 255 {
+                        self.put_px(r.x + dx, r.y + j, c.0, c.1, c.2);
+                    } else {
+                        self.blend_px(r.x + dx, r.y + j, c.0, c.1, c.2, cov);
+                    }
+                }
+            }
+            if active && top >= 2 {
+                self.fill_rect_alpha(r.x + 1, r.y + 1, r.w.saturating_sub(2), 1, (255, 255, 255), if self.dark_theme { 24 } else { 110 });
+            }
+            return;
+        }
         let (tint, sky) = self.glass_tint_colors();
         let max = self.maximized[id.index()] && self.flip3d.is_none();
         let hc = self.visual.contrast;
@@ -267,6 +311,76 @@ impl Desktop {
         }
     }
     pub(super) fn caption_buttons(&mut self, id: WindowId, r: WindowRect, active: bool) {
+        if self.is_aurora() {
+            let pal = self.ui_palette();
+            for (i, b) in Self::caption_rects(r).into_iter().enumerate() {
+                let hot = self.caption_hot == Some((id, i)) && self.flip3d.is_none() && !self.menu_open;
+                let cx = b.x + b.w / 2;
+                let cy = b.y + b.h / 2 + 1;
+                if hot {
+                    let bg = if i == 2 { pal.danger } else { pal.accent_soft };
+                    // Circular Breeze button hover pill
+                    let rad = 9i32;
+                    for dy in -rad..=rad {
+                        for dx in -rad..=rad {
+                            if dx * dx + dy * dy <= rad * rad {
+                                let px = cx as i32 + dx;
+                                let py = cy as i32 + dy;
+                                if px >= 0 && py >= 0 {
+                                    self.blend_px(px as usize, py as usize, bg.0, bg.1, bg.2, if i == 2 { 245 } else { 190 });
+                                }
+                            }
+                        }
+                    }
+                }
+                let ink = if hot && i == 2 {
+                    (255, 255, 255)
+                } else if active || hot {
+                    pal.text
+                } else {
+                    pal.text_muted
+                };
+                match i {
+                    0 => {
+                        // Breeze minimize chevron (v)
+                        for k in 0..4usize {
+                            self.fill_rect(cx - 4 + k, cy - 1 + k, 2, 1, ink);
+                            self.fill_rect(cx + 3 - k, cy - 1 + k, 2, 1, ink);
+                        }
+                    }
+                    1 => {
+                        let restore = self.maximized[id.index()];
+                        if restore {
+                            // Breeze restore diamond
+                            for k in 0..4usize {
+                                self.put_px(cx - k, cy - 4 + k, ink.0, ink.1, ink.2);
+                                self.put_px(cx + k, cy - 4 + k, ink.0, ink.1, ink.2);
+                                self.put_px(cx - k, cy + 4 - k, ink.0, ink.1, ink.2);
+                                self.put_px(cx + k, cy + 4 - k, ink.0, ink.1, ink.2);
+                            }
+                        } else {
+                            // Breeze maximize chevron (^)
+                            for k in 0..4usize {
+                                self.fill_rect(cx - 4 + k, cy + 2 - k, 2, 1, ink);
+                                self.fill_rect(cx + 3 - k, cy + 2 - k, 2, 1, ink);
+                            }
+                        }
+                    }
+                    _ => {
+                        // Breeze close cross (x)
+                        for k in 0..7usize {
+                            let gx = cx + k - 3;
+                            let gy = cy + k - 3;
+                            self.put_px(gx, gy, ink.0, ink.1, ink.2);
+                            self.put_px(gx + 1, gy, ink.0, ink.1, ink.2);
+                            self.put_px(cx + 3 - k, gy, ink.0, ink.1, ink.2);
+                            self.put_px(cx + 4 - k, gy, ink.0, ink.1, ink.2);
+                        }
+                    }
+                }
+            }
+            return;
+        }
         for (i, b) in Self::caption_rects(r).into_iter().enumerate() {
             let hot = self.caption_hot == Some((id, i)) && self.flip3d.is_none() && !self.menu_open;
             self.caption_face(b, i, active, hot);

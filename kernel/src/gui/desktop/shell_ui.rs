@@ -65,7 +65,16 @@ impl Desktop {
             let is_sel = (self.aero.selected_icons & (1u32 << i)) != 0;
             let is_hov = self.hover_icon == Some(i);
             if is_hov || is_sel {
-                gfx::draw_yasmin_pill(self.back_buf, self.width, self.height, r.x, r.y, r.w, r.h, is_sel, is_hov, self.dark_theme);
+                if self.is_aurora() {
+                    let pal = self.ui_palette();
+                    self.fill_rect_alpha(r.x, r.y, r.w, r.h, if is_sel { pal.accent } else { pal.accent_soft }, if is_sel { 88 } else { 62 });
+                    self.fill_rect_alpha(r.x, r.y, r.w, 1, pal.accent, if is_sel { 220 } else { 145 });
+                    self.fill_rect_alpha(r.x, r.y + r.h.saturating_sub(1), r.w, 1, pal.accent, if is_sel { 220 } else { 145 });
+                    self.fill_rect_alpha(r.x, r.y, 1, r.h, pal.accent, if is_sel { 220 } else { 145 });
+                    self.fill_rect_alpha(r.x + r.w.saturating_sub(1), r.y, 1, r.h, pal.accent, if is_sel { 220 } else { 145 });
+                } else {
+                    gfx::draw_yasmin_pill(self.back_buf, self.width, self.height, r.x, r.y, r.w, r.h, is_sel, is_hov, self.dark_theme);
+                }
             }
             let ix = r.x + (r.w - size) / 2;
             let iy = r.y + 4;
@@ -115,6 +124,13 @@ impl Desktop {
         let y = self.bar_y;
         let h = self.bar_h;
         self.restore_wallpaper_rect(x, y, width, h);
+        if self.is_aurora() {
+            let pal = self.ui_palette();
+            self.fill_rect_alpha(x, y, width, h, pal.panel_bg, pal.panel_alpha);
+            self.fill_rect_alpha(x, y, width, 1, pal.border, 195);
+            self.fill_rect_alpha(x, y + 1, width, 1, (255, 255, 255), if self.dark_theme { 22 } else { 95 });
+            return;
+        }
         self.blur_rect(x, y, width, h, self.aero.blur.min(10));
         let glass = self.glass_tint_colors().0;
         let split = h * 46 / 100;
@@ -201,49 +217,63 @@ impl Desktop {
         self.fill_rect_alpha(148,y+5,1,20,(0,0,0),100);
         self.fill_rect_alpha(149,y+5,1,20,(255,255,255),72);
 
-        // Botoes de janelas abertas estilo preto-vidro brilhante do Vista!
+        // Botoes de janelas abertas (Breeze no Aurora, vidro obsidian no Aero)
         let active = self.top_visible_window();
         let open_list = self.taskbar_order.clone();
+        let aurora = self.is_aurora();
+        let pal = self.ui_palette();
         for (i, id) in open_list.iter().enumerate() {
             let br = self.taskbar_button_rect(i);
             if br.w<8 {continue;}
             let is_act = active == Some(*id) && self.win_workspace[id.index()] == self.active_workspace;
             let is_min = self.minimized[id.index()];
-            let (wi, hi) = (br.w as i32, br.h as i32);
-            let split = (hi * 44) / 100;
             let hovered = self.taskbar_hover == Some(i);
-            for ly in 0..hi {
-                let top = ly < split;
-                for lx in 0..wi {
-                    let cov = gfx::rrect_coverage(lx, ly, wi, hi, 3, 2);
-                    if cov == 0 { continue; }
-                    let edge = lx == 0 || lx == wi - 1 || ly == 0 || ly == hi - 1;
-                    let (c,ba)=if edge {
-                        ((4,10,16),if is_act {238u32}else{170})
-                    }else if ly==1 || lx==1 || lx==wi-2 || ly==hi-2 {
-                        ((220,244,255),if hovered {175}else if is_act{155}else{62})
-                    }else if hovered {
-                        let f=lx.abs_diff(wi/2)*255/(wi/2) as u32;
-                        (gfx::lerp_rgb(if top{(162,214,244)}else{(56,128,188)},(28,50,68),f),198)
-                    }else if is_act {
-                        if top {
-                            (gfx::lerp_rgb((146,198,218),(86,142,168),(ly*255/split.max(1)) as u32),125)
-                        } else {
-                            (gfx::lerp_rgb((42,86,108),(18,46,62),((ly-split)*255/(hi-split).max(1)) as u32),175)
-                        }
-                    }else if top{
-                        ((110,124,134),if is_min{24}else{52})
-                    }else{
-                        ((12,18,24),if is_min{82}else{118})
-                    };
-                    self.blend_px(br.x + lx as usize, br.y + ly as usize, c.0, c.1, c.2, ((cov as u32 * ba) / 255) as u8);
+            if aurora {
+                if is_act {
+                    self.fill_rect_alpha(br.x, br.y, br.w, br.h, pal.accent_soft, if self.dark_theme { 170 } else { 210 });
+                    self.fill_rect(br.x, br.y, br.w, 2, pal.accent);
+                } else if hovered {
+                    self.fill_rect_alpha(br.x, br.y, br.w, br.h, pal.accent_soft, 110);
+                    self.fill_rect_alpha(br.x, br.y, br.w, 2, pal.accent, 150);
+                } else if !is_min {
+                    self.fill_rect_alpha(br.x, br.y, br.w, 2, pal.border, 145);
                 }
-            }
-            if is_act {
-                self.fill_rect_alpha(br.x + 3, br.y + 1, br.w.saturating_sub(6), 1, (226, 212, 255), 215);
-                self.fill_rect_alpha(br.x + 4, br.y + br.h - 3, br.w.saturating_sub(8), 2, (164, 124, 255), 220);
-            } else if hovered {
-                self.fill_rect_alpha(br.x + 4, br.y + br.h - 2, br.w.saturating_sub(8), 1, (194, 168, 255), 160);
+            } else {
+                let (wi, hi) = (br.w as i32, br.h as i32);
+                let split = (hi * 44) / 100;
+                for ly in 0..hi {
+                    let top = ly < split;
+                    for lx in 0..wi {
+                        let cov = gfx::rrect_coverage(lx, ly, wi, hi, 3, 2);
+                        if cov == 0 { continue; }
+                        let edge = lx == 0 || lx == wi - 1 || ly == 0 || ly == hi - 1;
+                        let (c,ba)=if edge {
+                            ((4,10,16),if is_act {238u32}else{170})
+                        }else if ly==1 || lx==1 || lx==wi-2 || ly==hi-2 {
+                            ((220,244,255),if hovered {175}else if is_act{155}else{62})
+                        }else if hovered {
+                            let f=lx.abs_diff(wi/2)*255/(wi/2) as u32;
+                            (gfx::lerp_rgb(if top{(162,214,244)}else{(56,128,188)},(28,50,68),f),198)
+                        }else if is_act {
+                            if top {
+                                (gfx::lerp_rgb((146,198,218),(86,142,168),(ly*255/split.max(1)) as u32),125)
+                            } else {
+                                (gfx::lerp_rgb((42,86,108),(18,46,62),((ly-split)*255/(hi-split).max(1)) as u32),175)
+                            }
+                        }else if top{
+                            ((110,124,134),if is_min{24}else{52})
+                        }else{
+                            ((12,18,24),if is_min{82}else{118})
+                        };
+                        self.blend_px(br.x + lx as usize, br.y + ly as usize, c.0, c.1, c.2, ((cov as u32 * ba) / 255) as u8);
+                    }
+                }
+                if is_act {
+                    self.fill_rect_alpha(br.x + 3, br.y + 1, br.w.saturating_sub(6), 1, (226, 212, 255), 215);
+                    self.fill_rect_alpha(br.x + 4, br.y + br.h - 3, br.w.saturating_sub(8), 2, (164, 124, 255), 220);
+                } else if hovered {
+                    self.fill_rect_alpha(br.x + 4, br.y + br.h - 2, br.w.saturating_sub(8), 1, (194, 168, 255), 160);
+                }
             }
             if *id == WindowId::Explorer {
                 if let Some(job) = &self.copy_job {
@@ -284,15 +314,24 @@ impl Desktop {
                 }
             }
             let lbl = id.taskbar_label();
-            self.draw_text_shadow(br.x + 26, br.y + 5, &lbl, 12, (248, 253, 255), br.w.saturating_sub(30));
+            if aurora {
+                self.draw_text_aa(br.x + 26, br.y + 5, &lbl, 12, if is_act { pal.text } else if is_min { pal.text_muted } else { pal.text }, br.w.saturating_sub(30));
+            } else {
+                self.draw_text_shadow(br.x + 26, br.y + 5, &lbl, 12, (248, 253, 255), br.w.saturating_sub(30));
+            }
         }
 
         let ws=self.width.saturating_sub(Self::TRAY_W+52);
         for i in 0..4{
             let x=ws+i*12;
             let active_ws = self.active_workspace as usize == i;
-            self.fill_rect_alpha(x,y+11,10,8,if active_ws { (216, 198, 255) } else { (225, 240, 252) },if active_ws { 200 } else { 135 });
-            self.fill_vgrad(x+1,y+12,8,6,if active_ws { (168, 128, 255) } else { (98, 111, 126) },if active_ws { (96, 52, 196) } else { (12, 27, 42) });
+            if aurora {
+                self.fill_rect(x, y + 10, 10, 9, if active_ws { pal.accent } else { pal.border });
+                self.fill_rect(x + 1, y + 11, 8, 7, if active_ws { pal.accent } else { pal.surface });
+            } else {
+                self.fill_rect_alpha(x,y+11,10,8,if active_ws { (216, 198, 255) } else { (225, 240, 252) },if active_ws { 200 } else { 135 });
+                self.fill_vgrad(x+1,y+12,8,6,if active_ws { (168, 128, 255) } else { (98, 111, 126) },if active_ws { (96, 52, 196) } else { (12, 27, 42) });
+            }
         }
         // The open menu paints the orb above its lower edge.
         if !self.menu_open { self.start_orb(0); }
@@ -356,14 +395,26 @@ impl Desktop {
         if clk_hov {
             self.fill_rect_alpha(text_x.saturating_sub(6), self.bar_y + 2, sd_x.saturating_sub(text_x.saturating_sub(6)), self.bar_h.saturating_sub(4), (210, 236, 255), 52);
         }
-        self.fill_rect_alpha(text_x.saturating_sub(7), self.bar_y + 5, 1, self.bar_h - 10, (255,255,255), 72);
-        self.draw_text_shadow(text_x, self.bar_y + 4, s, 12, (248, 253, 255), tray_w);
-        self.draw_text_shadow(text_x + tw.saturating_sub(dw), self.bar_y + 17, ds, 10, (204, 222, 236), tray_w);
+        if self.is_aurora() {
+            let pal = self.ui_palette();
+            self.fill_rect_alpha(text_x.saturating_sub(7), self.bar_y + 5, 1, self.bar_h - 10, pal.border, 180);
+            self.draw_text_aa(text_x, self.bar_y + 3, s, 12, pal.text, tray_w);
+            self.draw_text_aa(text_x + tw.saturating_sub(dw), self.bar_y + 16, ds, 10, pal.text_muted, tray_w);
+            let sd_hov = self.cursor_x >= sd_x && self.cursor_y >= self.bar_y;
+            self.fill_rect_alpha(sd_x, self.bar_y + 1, 1, self.bar_h.saturating_sub(2), pal.border, 180);
+            if sd_hov {
+                self.fill_rect_alpha(sd_x + 1, self.bar_y + 1, 7, self.bar_h.saturating_sub(2), pal.accent, 140);
+            }
+        } else {
+            self.fill_rect_alpha(text_x.saturating_sub(7), self.bar_y + 5, 1, self.bar_h - 10, (255,255,255), 72);
+            self.draw_text_shadow(text_x, self.bar_y + 4, s, 12, (248, 253, 255), tray_w);
+            self.draw_text_shadow(text_x + tw.saturating_sub(dw), self.bar_y + 17, ds, 10, (204, 222, 236), tray_w);
 
-        // Botao "Mostrar Area de Trabalho" no extremo direito da barra (estilo Vista/Win7)
-        let sd_hov = self.cursor_x >= sd_x && self.cursor_y >= self.bar_y;
-        self.fill_rect_alpha(sd_x, self.bar_y + 1, 1, self.bar_h.saturating_sub(2), (210, 236, 255), if sd_hov { 175 } else { 110 });
-        self.fill_rect_alpha(sd_x + 1, self.bar_y + 1, 7, self.bar_h.saturating_sub(2), (180, 218, 248), if sd_hov { 96 } else { 38 });
+            // Botao "Mostrar Area de Trabalho" no extremo direito da barra (estilo Vista/Win7)
+            let sd_hov = self.cursor_x >= sd_x && self.cursor_y >= self.bar_y;
+            self.fill_rect_alpha(sd_x, self.bar_y + 1, 1, self.bar_h.saturating_sub(2), (210, 236, 255), if sd_hov { 175 } else { 110 });
+            self.fill_rect_alpha(sd_x + 1, self.bar_y + 1, 7, self.bar_h.saturating_sub(2), (180, 218, 248), if sd_hov { 96 } else { 38 });
+        }
     }
 
 }

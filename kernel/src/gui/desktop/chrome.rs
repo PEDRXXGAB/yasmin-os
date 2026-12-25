@@ -89,12 +89,14 @@ impl Desktop {
             self.bar_y, is_active,
         );
 
-        // 2. Desfoque 2-pass real (vidro fosco fino cristalino do Vista!)
-        let rad = self.aero.blur;
-        self.blur_rect(r.x, r.y, r.w, top_h, rad);
-        self.blur_rect(r.x, r.y + top_h, border, r.h.saturating_sub(top_h), rad);
-        self.blur_rect(r.x + r.w.saturating_sub(border), r.y + top_h, border, r.h.saturating_sub(top_h), rad);
-        self.blur_rect(r.x, r.y + r.h.saturating_sub(border), r.w, border, rad);
+        // 2. Desfoque 2-pass real (apenas no Aero; Aurora/Breeze usa superficie limpa)
+        if !self.is_aurora() {
+            let rad = self.aero.blur;
+            self.blur_rect(r.x, r.y, r.w, top_h, rad);
+            self.blur_rect(r.x, r.y + top_h, border, r.h.saturating_sub(top_h), rad);
+            self.blur_rect(r.x + r.w.saturating_sub(border), r.y + top_h, border, r.h.saturating_sub(top_h), rad);
+            self.blur_rect(r.x, r.y + r.h.saturating_sub(border), r.w, border, rad);
+        }
 
         self.glass_frame(id,r,top_h,is_active);
         self.caption_buttons(id,r,is_active);
@@ -122,16 +124,36 @@ impl Desktop {
 
         let title_str = self.window_title(id,sh);
         let tabs=matches!(id,WindowId::Explorer|WindowId::Console);
-        self.draw_text_aero_title_state(r.x + 34, r.y + 7, &title_str, 13, r.w.saturating_sub(if tabs{280}else{148}), is_active);
+        if self.is_aurora() {
+            let pal = self.ui_palette();
+            self.draw_text_aa(
+                r.x + 34,
+                r.y + 7,
+                &title_str,
+                13,
+                if is_active { pal.text } else { pal.text_muted },
+                r.w.saturating_sub(if tabs { 280 } else { 148 }),
+            );
+        } else {
+            self.draw_text_aero_title_state(r.x + 34, r.y + 7, &title_str, 13, r.w.saturating_sub(if tabs{280}else{148}), is_active);
+        }
         if tabs {
             let x = Self::caption_rects(r)[0].x.saturating_sub(132);
+            let aurora = self.is_aurora();
+            let pal = self.ui_palette();
             for (i, label) in ["+ Aba", "Trocar", "- Aba"].iter().enumerate() {
                 let bx = x + i * 44;
                 let hov = self.cursor_x >= bx && self.cursor_x < bx + 43 && self.cursor_y >= r.y + 3 && self.cursor_y < r.y + 22;
-                self.fill_rect_alpha(bx, r.y + 3, 43, 19, if hov { (48, 128, 188) } else { (29, 59, 82) }, if hov { 180 } else { 116 });
-                self.fill_rect_alpha(bx + 1, r.y + 4, 41, 17, if hov { (246, 252, 255) } else { (233, 246, 255) }, if hov { 205 } else { 152 });
-                self.fill_rect_alpha(bx + 1, r.y + 4, 41, 8, (255, 255, 255), 92);
-                self.draw_text_aa(bx + 5, r.y + 6, label, 11, (16, 36, 56), 37);
+                if aurora {
+                    self.fill_rect(bx, r.y + 3, 43, 19, if hov { pal.accent } else { pal.border });
+                    self.fill_rect(bx + 1, r.y + 4, 41, 17, if hov { pal.accent_soft } else { pal.surface });
+                    self.draw_text_aa(bx + 5, r.y + 6, label, 11, pal.text, 37);
+                } else {
+                    self.fill_rect_alpha(bx, r.y + 3, 43, 19, if hov { (48, 128, 188) } else { (29, 59, 82) }, if hov { 180 } else { 116 });
+                    self.fill_rect_alpha(bx + 1, r.y + 4, 41, 17, if hov { (246, 252, 255) } else { (233, 246, 255) }, if hov { 205 } else { 152 });
+                    self.fill_rect_alpha(bx + 1, r.y + 4, 41, 8, (255, 255, 255), 92);
+                    self.draw_text_aa(bx + 5, r.y + 6, label, 11, (16, 36, 56), 37);
+                }
             }
         }
 

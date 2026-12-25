@@ -97,6 +97,25 @@ const OPEN_TICKS:u64 = 19;
 
 impl Desktop {
     pub(super) fn start_orb(&mut self, light:u8) {
+        if self.is_aurora() {
+            let pal = self.ui_palette();
+            let x = 6usize;
+            let y = self.bar_y + 2;
+            let sz = self.bar_h.saturating_sub(4).max(22);
+            let bg = if light > 0 || self.menu_open { pal.accent_soft } else { pal.panel_bg };
+            self.fill_rect_alpha(x, y, sz + 12, sz, bg, if light > 0 || self.menu_open { 235 } else { 190 });
+            if light > 0 || self.menu_open {
+                self.fill_rect(x, y, sz + 12, 2, pal.accent);
+            }
+            // Minimalist Plasma-inspired 3-node emblem (Breeze Blue #3DAEE9)
+            let cx = x + (sz + 12) / 2;
+            let cy = y + sz / 2;
+            self.fill_rect(cx - 5, cy - 5, 3, 3, pal.accent);
+            self.fill_rect(cx + 1, cy - 6, 4, 4, pal.accent);
+            self.fill_rect(cx - 6, cy + 1, 4, 4, pal.text);
+            self.fill_rect(cx + 2, cy + 2, 5, 5, pal.accent_hover);
+            return;
+        }
         let x=5usize;
         let y=self.height.saturating_sub(self.theme.start_orb.height);
         if light>0 {
@@ -210,6 +229,38 @@ impl Desktop {
     fn menu_glass(&mut self) {
         let (x, y, w, h) = (self.menu_x, self.menu_y, self.menu_w, self.menu_h);
         if w < 3 || h < 3 {
+            return;
+        }
+        if self.is_aurora() {
+            let pal = self.ui_palette();
+            gfx::draw_soft_shadow(
+                self.back_buf,
+                self.width,
+                self.height,
+                x as i32,
+                y as i32,
+                w as i32,
+                h as i32,
+                self.bar_y,
+                true,
+            );
+            for j in 0..h {
+                for i in 0..w {
+                    let cov = gfx::rrect_coverage(i as i32, j as i32, w as i32, h as i32, 6, 2);
+                    if cov == 0 {
+                        continue;
+                    }
+                    let is_edge = i == 0 || i == w - 1 || j == 0 || j == h - 1 || cov < 160;
+                    let c = if j <= 2 {
+                        pal.accent
+                    } else if is_edge {
+                        pal.border
+                    } else {
+                        pal.window_bg
+                    };
+                    self.blend_px(x + i, y + j, c.0, c.1, c.2, ((cov as u32 * 246) / 255) as u8);
+                }
+            }
             return;
         }
         gfx::draw_soft_shadow(
@@ -366,11 +417,18 @@ impl Desktop {
     }
     fn menu_left(&mut self, m: &Menu) {
         let l = m.left;
-        let ink = (17, 22, 27);
-        self.fill_rect(l.x, l.y + 2, l.w, l.h - 4, (97, 104, 109));
-        self.fill_rect(l.x + 2, l.y, l.w - 4, l.h, (97, 104, 109));
-        self.fill_rect(l.x + 1, l.y + 2, l.w - 2, l.h - 4, (255, 255, 255));
-        self.fill_rect(l.x + 3, l.y + 1, l.w - 6, l.h - 2, (255, 255, 255));
+        let aurora = self.is_aurora();
+        let pal = self.ui_palette();
+        let ink = if aurora { pal.text } else { (17, 22, 27) };
+        if aurora {
+            self.fill_rect(l.x, l.y, l.w, l.h, pal.border);
+            self.fill_rect(l.x + 1, l.y + 1, l.w - 2, l.h - 2, pal.surface);
+        } else {
+            self.fill_rect(l.x, l.y + 2, l.w, l.h - 4, (97, 104, 109));
+            self.fill_rect(l.x + 2, l.y, l.w - 4, l.h, (97, 104, 109));
+            self.fill_rect(l.x + 1, l.y + 2, l.w - 2, l.h - 4, (255, 255, 255));
+            self.fill_rect(l.x + 3, l.y + 1, l.w - 6, l.h - 2, (255, 255, 255));
+        }
         if self.all_programs_open || !self.start_search.is_empty() {
             let rows = self.start_listing();
             let title = if rows.is_empty() {
@@ -472,46 +530,68 @@ impl Desktop {
         );
         let y = m.base;
         let search_active = !self.start_search.is_empty();
-        self.fill_rect(l.x, y, l.w, 24, if search_active { (112, 64, 216) } else { (62, 54, 88) });
-        self.fill_vgrad(
-            l.x + 1,
-            y + 1,
-            l.w - 2,
-            22,
-            if search_active { (238, 232, 255) } else { (232, 230, 242) },
-            (255, 255, 255),
-        );
-        self.fill_rect(l.x + 2, y + 4, l.w - 4, 18, (255, 255, 255));
-        if !search_active {
-            self.draw_text_aa(
-                l.x + 7,
-                y + 5,
-                "Iniciar pesquisa",
-                12,
-                (108, 108, 124),
-                l.w - 32,
-            );
-        } else {
-            self.draw_text_bold(
-                l.x + 7,
-                y + 5,
-                &self.start_search.clone(),
-                12,
-                ink,
-                l.w - 32,
-            );
-        }
-        let cx = l.x + l.w - 13;
-        for i in 0usize..9 {
-            for j in 0usize..9 {
-                let d = i.abs_diff(4).pow(2) + j.abs_diff(4).pow(2);
-                if (9..=18).contains(&d) {
-                    self.put_px(cx + i - 4, y + 6 + j, 104, 56, 212);
+        if aurora {
+            self.fill_rect(l.x, y, l.w, 24, if search_active { pal.accent } else { pal.border });
+            self.fill_rect(l.x + 1, y + 1, l.w - 2, 22, pal.surface);
+            if !search_active {
+                self.draw_text_aa(l.x + 8, y + 5, "Pesquisar apps (Kickoff)...", 11, pal.text_muted, l.w - 30);
+            } else {
+                self.draw_text_bold(l.x + 8, y + 5, &self.start_search.clone(), 12, pal.text, l.w - 30);
+            }
+            let cx = l.x + l.w - 13;
+            for i in 0usize..9 {
+                for j in 0usize..9 {
+                    let d = i.abs_diff(4).pow(2) + j.abs_diff(4).pow(2);
+                    if (9..=18).contains(&d) {
+                        self.put_px(cx + i - 4, y + 6 + j, pal.accent.0, pal.accent.1, pal.accent.2);
+                    }
                 }
             }
-        }
-        for i in 0..5 {
-            self.fill_rect(cx - 4 - i, y + 13 + i, 2, 2, (96, 52, 198));
+            for i in 0..5 {
+                self.fill_rect(cx - 4 - i, y + 13 + i, 2, 2, pal.accent);
+            }
+        } else {
+            self.fill_rect(l.x, y, l.w, 24, if search_active { (112, 64, 216) } else { (62, 54, 88) });
+            self.fill_vgrad(
+                l.x + 1,
+                y + 1,
+                l.w - 2,
+                22,
+                if search_active { (238, 232, 255) } else { (232, 230, 242) },
+                (255, 255, 255),
+            );
+            self.fill_rect(l.x + 2, y + 4, l.w - 4, 18, (255, 255, 255));
+            if !search_active {
+                self.draw_text_aa(
+                    l.x + 7,
+                    y + 5,
+                    "Iniciar pesquisa",
+                    12,
+                    (108, 108, 124),
+                    l.w - 32,
+                );
+            } else {
+                self.draw_text_bold(
+                    l.x + 7,
+                    y + 5,
+                    &self.start_search.clone(),
+                    12,
+                    ink,
+                    l.w - 32,
+                );
+            }
+            let cx = l.x + l.w - 13;
+            for i in 0usize..9 {
+                for j in 0usize..9 {
+                    let d = i.abs_diff(4).pow(2) + j.abs_diff(4).pow(2);
+                    if (9..=18).contains(&d) {
+                        self.put_px(cx + i - 4, y + 6 + j, 104, 56, 212);
+                    }
+                }
+            }
+            for i in 0..5 {
+                self.fill_rect(cx - 4 - i, y + 13 + i, 2, 2, (96, 52, 198));
+            }
         }
     }
     fn menu_right(&mut self, m: &Menu) {
@@ -564,23 +644,45 @@ impl Desktop {
             self.fill_rect_alpha(x + 4, y + 4, 48, 20, (255, 255, 255), 28);
         }
         let user = self.user_name.clone();
+        let aurora = self.is_aurora();
+        let pal = self.ui_palette();
         for (i, (name, _)) in RIGHT.iter().enumerate() {
             let b = m.link(i);
             if i == 4 || i == 8 {
-                self.fill_rect_alpha(b.x + 5, b.y - 4, b.w - 10, 1, (0, 0, 0), 105);
-                self.fill_rect_alpha(b.x + 5, b.y - 3, b.w - 10, 1, (223, 239, 255), 53);
+                if aurora {
+                    self.fill_rect(b.x + 6, b.y - 4, b.w - 12, 1, pal.border);
+                } else {
+                    self.fill_rect_alpha(b.x + 5, b.y - 4, b.w - 10, 1, (0, 0, 0), 105);
+                    self.fill_rect_alpha(b.x + 5, b.y - 3, b.w - 10, 1, (223, 239, 255), 53);
+                }
             }
             if self.menu_hover == Some((true, i)) {
-                self.start_highlight(b, false);
+                if aurora {
+                    self.fill_rect(b.x, b.y, b.w, b.h, pal.accent_soft);
+                    self.fill_rect(b.x, b.y, 2, b.h, pal.accent);
+                } else {
+                    self.start_highlight(b, false);
+                }
             }
-            self.draw_text_shadow(
-                b.x + 9,
-                b.y + (b.h - 14) / 2,
-                if i == 0 { &user } else { name },
-                12,
-                (255, 255, 255),
-                b.w - 13,
-            );
+            if aurora {
+                self.draw_text_aa(
+                    b.x + 9,
+                    b.y + (b.h - 14) / 2,
+                    if i == 0 { &user } else { name },
+                    12,
+                    pal.text,
+                    b.w - 13,
+                );
+            } else {
+                self.draw_text_shadow(
+                    b.x + 9,
+                    b.y + (b.h - 14) / 2,
+                    if i == 0 { &user } else { name },
+                    12,
+                    (255, 255, 255),
+                    b.w - 13,
+                );
+            }
         }
         let white = (248, 253, 255);
         for i in 0..3 {
