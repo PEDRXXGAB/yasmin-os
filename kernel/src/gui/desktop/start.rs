@@ -107,13 +107,11 @@ impl Desktop {
             if light > 0 || self.menu_open {
                 self.fill_rect(x, y, sz + 12, 2, pal.accent);
             }
-            // Minimalist Plasma-inspired 3-node emblem (Breeze Blue #3DAEE9)
-            let cx = x + (sz + 12) / 2;
-            let cy = y + sz / 2;
-            self.fill_rect(cx - 5, cy - 5, 3, 3, pal.accent);
-            self.fill_rect(cx + 1, cy - 6, 4, 4, pal.accent);
-            self.fill_rect(cx - 6, cy + 1, 4, 4, pal.text);
-            self.fill_rect(cx + 2, cy + 2, 5, 5, pal.accent_hover);
+            // Official Yasmin OS logo inside the Aurora Breeze launcher button
+            let icon_sz = sz.saturating_sub(4).max(18);
+            let ix = x + (sz + 12).saturating_sub(icon_sz) / 2;
+            let iy = y + sz.saturating_sub(icon_sz) / 2;
+            qoi::blit_fit(self.back_buf, self.width, self.height, &self.theme.logo_orb, ix, iy, icon_sz, icon_sz);
             return;
         }
         let x=5usize;

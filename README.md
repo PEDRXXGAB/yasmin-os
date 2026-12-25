@@ -100,6 +100,7 @@ O **Yasmin OS** combina a estética clássica do **Windows Vista Aero** (no boot
 
 ## Novidades da `v1.0.0-rc.2`
 
+- **Nova Interface Aurora (KDE Plasma / Breeze):** segunda interface gráfica completa selecionável no **OOBE** ou ao vivo em 1 clique nas **Configurações do Sistema** (**Aero ↔ Aurora**), sem barra lateral, com **painel flutuante estilo Plasma 6** (alternável para fixo), **Menu Iniciar Kickoff**, **KRunner (`Win+R`)**, **Explorador estilo Dolphin** (*Locais*), **Terminal Konsole** (`#232629`), **Plasma System Monitor**, **Tela de Bloqueio SDDM**, **Modo Tablet Plasma Mobile**, popups/overlays Breeze e **4 cores de destaque** persistidas no `CONFIG.INI`.
 - **Modo Tablet / Tela Inicial em Blocos:** nova experiência em tela cheia (sem barra lateral) com todos os aplicativos do sistema e pacotes instalados, **Live Tiles** (Relógio/Clima, Calendário, Mail, Media Player, Gerenciador de Tarefas e Área de Trabalho), barra de rolagem horizontal clicável/arrastável e menus rápidos de Bateria, Rede, Bluetooth, Áudio, Notificações e Relógio — configurável no **OOBE**, **Menu Iniciar** e **Painel de Controle**.
 - **Lote 1 de Otimizações de RAM e CPU (medido em QEMU KVM, 1280×800):**
   - **Redesenhos regionais** em interações pequenas (ícones, barra de tarefas, hover e slider de volume/bateria): **−97,2% a −100%** menos `redraw_all` e até **−97,9%** menos pixels transferidos ao framebuffer.

@@ -88,19 +88,35 @@ impl Desktop {
     }
 
     pub(super) fn draw_run_dialog_content(&mut self, bx: usize, by: usize, bw: usize, bh: usize) {
-        let bg = if self.dark_theme { (24, 30, 40) } else { (242, 246, 252) };
-        let title_col = if self.dark_theme { (214, 232, 252) } else { (22, 50, 86) };
-        let sub_col = if self.dark_theme { (152, 174, 198) } else { (78, 98, 122) };
-        let lbl_col = if self.dark_theme { (194, 218, 244) } else { (20, 42, 72) };
-        let inp_bg = if self.dark_theme { (16, 22, 30) } else { (255, 255, 255) };
-        let inp_fg = if self.dark_theme { (232, 242, 255) } else { (16, 36, 62) };
+        let aurora = self.is_aurora();
+        let pal = self.ui_palette();
+        let bg = if aurora { pal.window_bg } else if self.dark_theme { (24, 30, 40) } else { (242, 246, 252) };
+        let title_col = if aurora { pal.text } else if self.dark_theme { (214, 232, 252) } else { (22, 50, 86) };
+        let sub_col = if aurora { pal.text_muted } else if self.dark_theme { (152, 174, 198) } else { (78, 98, 122) };
+        let lbl_col = if aurora { pal.text } else if self.dark_theme { (194, 218, 244) } else { (20, 42, 72) };
+        let inp_bg = if aurora { pal.surface } else if self.dark_theme { (16, 22, 30) } else { (255, 255, 255) };
+        let inp_fg = if aurora { pal.text } else if self.dark_theme { (232, 242, 255) } else { (16, 36, 62) };
 
         self.fill_rect(bx + 1, by + 1, bw.saturating_sub(2), bh.saturating_sub(2), bg);
-        self.draw_text_bold(bx + 16, by + 14, "Digite o nome de um programa ou aplicativo do Yasmin OS:", 11, title_col, bw - 32);
+        if aurora {
+            self.fill_rect(bx + 1, by + 1, bw.saturating_sub(2), 2, pal.accent);
+        }
+        self.draw_text_bold(
+            bx + 16,
+            by + 14,
+            if aurora {
+                "KRunner — Executar aplicativo ou comando:"
+            } else {
+                "Digite o nome de um programa ou aplicativo do Yasmin OS:"
+            },
+            11,
+            title_col,
+            bw - 32,
+        );
         self.draw_text_aa(bx + 16, by + 32, "Exemplos: cmd, regedit, chrome, chess, racing, draw, solitaire, slides", 10, sub_col, bw - 32);
 
         self.draw_text_bold(bx + 16, by + 62, "Abrir:", 12, lbl_col, 54);
-        self.fill_rect(bx + 68, by + 56, bw.saturating_sub(86), 28, (76, 134, 198));
+        self.fill_rect(bx + 68, by + 56, bw.saturating_sub(86), 28, if aurora { pal.accent } else { (76, 134, 198) });
         self.fill_rect(bx + 69, by + 57, bw.saturating_sub(88), 26, inp_bg);
         let disp = format!("{}|", self.run_input);
         self.draw_text_aa(bx + 76, by + 63, &disp, 12, inp_fg, bw.saturating_sub(100));
@@ -115,10 +131,14 @@ impl Desktop {
         let ca_x = bx + bw.saturating_sub(100);
         let ok_hov = mx >= ok_x && mx < ok_x + 86 && my >= by + 116 && my < by + 144;
         let ca_hov = mx >= ca_x && mx < ca_x + 84 && my >= by + 116 && my < by + 144;
-        self.fill_vgrad(ok_x, by + 116, 86, 28, if ok_hov { (78, 162, 238) } else { (54, 136, 212) }, (28, 92, 162));
+        if aurora {
+            self.fill_rect(ok_x, by + 116, 86, 28, if ok_hov { pal.accent_hover } else { pal.accent });
+        } else {
+            self.fill_vgrad(ok_x, by + 116, 86, 28, if ok_hov { (78, 162, 238) } else { (54, 136, 212) }, (28, 92, 162));
+        }
         self.draw_text_bold(bx + bw.saturating_sub(168), by + 123, "OK", 12, (255, 255, 255), 50);
-        self.fill_rect(ca_x, by + 116, 84, 28, if ca_hov { (134, 152, 174) } else { (112, 128, 148) });
-        self.draw_text_bold(bx + bw.saturating_sub(84), by + 123, "Cancelar", 11, (255, 255, 255), 68);
+        self.fill_rect(ca_x, by + 116, 84, 28, if aurora { if ca_hov { pal.accent_soft } else { pal.border } } else if ca_hov { (134, 152, 174) } else { (112, 128, 148) });
+        self.draw_text_bold(bx + bw.saturating_sub(84), by + 123, "Cancelar", 11, if aurora { pal.text } else { (255, 255, 255) }, 68);
     }
 
     pub(super) fn handle_run_dialog_click(&mut self, lx: usize, ly: usize, bw: usize, sh: &Shell) -> ClickAction {

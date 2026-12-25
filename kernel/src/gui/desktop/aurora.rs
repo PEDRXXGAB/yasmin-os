@@ -153,16 +153,33 @@ impl UiPalette {
     }
 }
 
+/// Selectable accent colors for the Aurora (KDE Plasma) shell.
+/// Tuple: (label, accent, hover, soft_bg).
+pub const AURORA_ACCENTS: [(&str, (u8, u8, u8), (u8, u8, u8), (u8, u8, u8)); 4] = [
+    ("Breeze Azul", (61, 174, 233), (92, 194, 246), (41, 80, 107)),
+    ("Aurora Roxo", (155, 89, 182), (182, 122, 208), (74, 48, 92)),
+    ("Verde Esmeralda", (39, 174, 96), (72, 202, 126), (30, 78, 56)),
+    ("Laranja Sunset", (243, 156, 18), (250, 182, 68), (94, 68, 28)),
+];
+
 impl Desktop {
-    #[allow(dead_code)]
     pub fn is_aurora(&self) -> bool {
         self.desktop_shell.is_aurora()
     }
 
-    #[allow(dead_code)]
     pub(super) fn ui_palette(&self) -> UiPalette {
         if self.desktop_shell.is_aurora() {
-            UiPalette::aurora(self.dark_theme)
+            let mut pal = UiPalette::aurora(self.dark_theme);
+            let (_, acc, hov, soft_dark) = AURORA_ACCENTS[self.aurora_accent % AURORA_ACCENTS.len()];
+            pal.accent = acc;
+            pal.accent_hover = hov;
+            pal.border_focus = acc;
+            pal.accent_soft = if self.dark_theme {
+                soft_dark
+            } else {
+                crate::gui::gfx::lerp_rgb((255, 255, 255), acc, 54)
+            };
+            pal
         } else {
             UiPalette::aero(self.dark_theme)
         }

@@ -126,9 +126,26 @@ impl Desktop {
         self.restore_wallpaper_rect(x, y, width, h);
         if self.is_aurora() {
             let pal = self.ui_palette();
-            self.fill_rect_alpha(x, y, width, h, pal.panel_bg, pal.panel_alpha);
-            self.fill_rect_alpha(x, y, width, 1, pal.border, 195);
-            self.fill_rect_alpha(x, y + 1, width, 1, (255, 255, 255), if self.dark_theme { 22 } else { 95 });
+            if self.aurora_floating_panel && width >= self.width {
+                // Plasma 6 floating rounded panel
+                let px = 6usize;
+                let pw = self.width.saturating_sub(12);
+                let ph = h.saturating_sub(2);
+                for j in 0..ph {
+                    for i in 0..pw {
+                        let cov = gfx::rrect_coverage(i as i32, j as i32, pw as i32, ph as i32, 6, 6);
+                        if cov == 0 { continue; }
+                        let edge = i == 0 || i + 1 == pw || j == 0 || j + 1 == ph || cov < 180;
+                        let c = if edge { pal.border } else { pal.panel_bg };
+                        let a = if edge { 215u32 } else { pal.panel_alpha as u32 };
+                        self.blend_px(px + i, y + j, c.0, c.1, c.2, (a * cov as u32 / 255) as u8);
+                    }
+                }
+            } else {
+                self.fill_rect_alpha(x, y, width, h, pal.panel_bg, pal.panel_alpha);
+                self.fill_rect_alpha(x, y, width, 1, pal.border, 195);
+                self.fill_rect_alpha(x, y + 1, width, 1, (255, 255, 255), if self.dark_theme { 22 } else { 95 });
+            }
             return;
         }
         self.blur_rect(x, y, width, h, self.aero.blur.min(10));

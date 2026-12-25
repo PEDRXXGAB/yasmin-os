@@ -239,6 +239,20 @@ impl Desktop {
         self.fill_rect(sw_x + 1, sw_y + 1, 132, 22, if sw_hov { sw_accent } else if aurora { pal.surface } else { bg });
         let sw_label = if aurora { "Trocar p/ Aero" } else { "Trocar p/ Aurora" };
         self.draw_text_bold(sw_x + 12, sw_y + 5, sw_label, 11, if sw_hov { (255, 255, 255) } else { heading_col }, 114);
+        if aurora {
+            // Plasma 6 floating panel toggle + 4 accent color swatches
+            let fl_x = sw_x.saturating_sub(92);
+            let fl_hov = self.cursor_x >= fl_x && self.cursor_x < fl_x + 84 && self.cursor_y >= sw_y && self.cursor_y < sw_y + 24;
+            self.fill_rect(fl_x, sw_y, 84, 24, if self.aurora_floating_panel || fl_hov { pal.accent } else { sep_col });
+            self.fill_rect(fl_x + 1, sw_y + 1, 82, 22, if self.aurora_floating_panel { pal.accent_soft } else { pal.surface });
+            self.draw_text_aa(fl_x + 10, sw_y + 5, if self.aurora_floating_panel { "Flutuante" } else { "Fixo" }, 11, heading_col, 68);
+            for (ci, (_, col, _, _)) in super::aurora::AURORA_ACCENTS.iter().enumerate() {
+                let cx = fl_x.saturating_sub(24 * (4 - ci)) - 6;
+                let sel = self.aurora_accent == ci;
+                self.fill_rect(cx, sw_y + 4, 16, 16, if sel { (255, 255, 255) } else { sep_col });
+                self.fill_rect(cx + 2, sw_y + 6, 12, 12, *col);
+            }
+        }
         self.fill_rect(bx + 18, by + 70, bw.saturating_sub(36), 1, sep_col);
 
         let mode_sub = if self.tablet_mode {
@@ -314,6 +328,24 @@ impl Desktop {
             };
             self.set_desktop_shell(next, sh);
             return;
+        }
+        if self.is_aurora() {
+            let fl_x = sw_x.saturating_sub(92);
+            if mx >= fl_x && mx < fl_x + 84 && my >= sw_y && my < sw_y + 24 {
+                self.aurora_floating_panel = !self.aurora_floating_panel;
+                self.save_theme_to_disk();
+                self.redraw_all(sh);
+                return;
+            }
+            for ci in 0..super::aurora::AURORA_ACCENTS.len() {
+                let cx = fl_x.saturating_sub(24 * (4 - ci)) - 6;
+                if mx >= cx && mx < cx + 16 && my >= sw_y + 4 && my < sw_y + 20 {
+                    self.aurora_accent = ci;
+                    self.save_theme_to_disk();
+                    self.redraw_all(sh);
+                    return;
+                }
+            }
         }
         for i in 0..8 {
             let (px, py, cw, ch) = Self::control_panel_card_rect(bx, by, bw, i);

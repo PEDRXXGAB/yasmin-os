@@ -483,7 +483,11 @@ impl Desktop {
         h: usize,
         sh: &Shell,
     ) {
-        let (outer_bg, panel_bg, edge_col, tab_top, tab_inact, tab_fg, mut_fg, stat_top, stat_bot) = if self.dark_theme {
+        let aurora = self.is_aurora();
+        let pal = self.ui_palette();
+        let (outer_bg, panel_bg, edge_col, tab_top, tab_inact, tab_fg, mut_fg, stat_top, stat_bot) = if aurora {
+            (pal.window_bg, pal.surface, pal.border, pal.surface, pal.header, pal.text, pal.text_muted, pal.surface, pal.surface_alt)
+        } else if self.dark_theme {
             ((22, 28, 38), (28, 36, 48), (62, 78, 98), (38, 48, 64), (24, 30, 42), (222, 234, 248), (148, 172, 198), (32, 42, 56), (22, 28, 38))
         } else {
             ((239, 241, 243), (248, 249, 250), EDGE, WHITE, (217, 224, 230), INK, (72, 89, 103), WHITE, (222, 230, 238))

@@ -610,6 +610,8 @@ pub struct Desktop {
     notifications: tray_messages::Messages,
     pub dark_theme: bool,
     pub desktop_shell: DesktopShell,
+    pub aurora_floating_panel: bool,
+    pub aurora_accent: usize,
     pub tablet_mode: bool,
     tablet: tablet::TabletState,
     calc_path: String,
@@ -907,6 +909,8 @@ impl Desktop {
             notifications: tray_messages::Messages::default(),
             dark_theme: false,
             desktop_shell: DesktopShell::Aero,
+            aurora_floating_panel: true,
+            aurora_accent: 0,
             tablet_mode: false,
             tablet: tablet::TabletState::default(),
             calc_path: "C:/YASMIN/PLANILHA.CSV".into(),
@@ -1505,17 +1509,33 @@ impl Desktop {
 
     pub(super) fn draw_console_inner(&mut self, bx: usize, by: usize, bw: usize, bh: usize, sh: &Shell) {
         let (tx, ty, tw, th) = (bx + 2, by + 2, bw.saturating_sub(4), bh.saturating_sub(4));
-        self.fill_rect(tx, ty, tw, th, (10, 18, 28));
+        let aurora = self.is_aurora();
+        let pal = self.ui_palette();
+        let bg = if aurora { (35, 38, 41) } else { (10, 18, 28) }; // #232629 Konsole
+        self.fill_rect(tx, ty, tw, th, bg);
+        let max_y = if aurora { ty + th.saturating_sub(26) } else { ty + th.saturating_sub(8) };
         let mut cy = ty + 10;
         for line in &sh.lines {
-            let color = if line.starts_with("C:\\") { (118, 232, 255) } else if line.starts_with("Comando desconhecido") || line.starts_with("ERRO") { (255, 128, 118) } else { (224, 244, 238) };
+            let color = if line.starts_with("C:\\") {
+                if aurora { pal.accent } else { (118, 232, 255) }
+            } else if line.starts_with("Comando desconhecido") || line.starts_with("ERRO") {
+                if aurora { pal.danger } else { (255, 128, 118) }
+            } else {
+                (239, 240, 241)
+            };
             self.draw_text_aa(tx + 10, cy, line, 13, color, tw.saturating_sub(20));
             cy += 18;
-            if cy + 18 >= ty + th - 8 { break; }
+            if cy + 18 >= max_y { break; }
         }
         let mut prompt = StackStr::<64>::new();
         let _ = write!(prompt, "{}{}_", sh.prompt_prefix(), sh.input);
-        self.draw_text_aa(tx + 10, cy, prompt.as_str(), 13, (112, 255, 165), tw.saturating_sub(20));
+        self.draw_text_aa(tx + 10, cy, prompt.as_str(), 13, if aurora { pal.accent_hover } else { (112, 255, 165) }, tw.saturating_sub(20));
+        if aurora && th > 40 {
+            let sy = ty + th.saturating_sub(18);
+            self.fill_rect(tx, sy, tw, 18, (42, 46, 50));
+            self.fill_rect(tx, sy, tw, 1, (66, 72, 78));
+            self.draw_text_aa(tx + 8, sy + 3, "Konsole  •  Aurora (KDE Plasma)", 10, (161, 169, 177), tw.saturating_sub(16));
+        }
     }
 
     // ---- COMPOSICAO, TRAY AO VIVO, MOVIMENTACAO, HOVER & CLIQUES ----
@@ -1857,6 +1877,8 @@ impl Desktop {
         for line in self.sidebar.note.split('\n'){let _=writeln!(cfg,"NOTE={}",line);}
         let _=writeln!(cfg,"WELCOME={}", self.welcome.startup as u8);
         let _=writeln!(cfg,"SHELL={}", self.desktop_shell.key());
+        let _=writeln!(cfg,"AURORA_FLOAT={}", self.aurora_floating_panel as u8);
+        let _=writeln!(cfg,"AURORA_ACCENT={}", self.aurora_accent);
         let _=writeln!(cfg,"TABLET={}", self.tablet_mode as u8);
         let _=writeln!(cfg,"TRANSPARENCY={}\nBLUR={}",self.aero.transparency,self.aero.blur);
         if let Some((r, g, b)) = self.custom_glass_rgb {
@@ -1995,6 +2017,12 @@ impl Desktop {
             if let Some(v)=l.strip_prefix("SHELL="){
                 self.desktop_shell = DesktopShell::parse(v);
                 self.sync_sidebar_width();
+            }
+            if let Some(v)=l.strip_prefix("AURORA_FLOAT="){
+                self.aurora_floating_panel = v != "0";
+            }
+            if let Some(n)=l.strip_prefix("AURORA_ACCENT=").and_then(|v|v.parse::<usize>().ok()){
+                self.aurora_accent = n % aurora::AURORA_ACCENTS.len();
             }
             if let Some(v)=l.strip_prefix("TABLET="){
                 self.tablet_mode = v == "1";
