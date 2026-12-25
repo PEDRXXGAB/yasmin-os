@@ -83,12 +83,14 @@ impl Desktop {
         let bh = r.h.saturating_sub(title_h + border);
         let foot_h = 44usize;
 
-        let (body_bg, sep_col, foot_bg, text_fg) = if self.dark_theme {
+        let (body_bg, sep_col, foot_bg, text_fg) = if aurora {
+            (pal.surface, pal.border, pal.header, pal.text)
+        } else if self.dark_theme {
             ((22, 28, 38), (58, 74, 94), (30, 38, 50), (228, 238, 252))
         } else {
             ((255, 255, 255), (212, 220, 228), (240, 240, 240), (22, 34, 48))
         };
-        self.fill_rect(bx, by, bw, bh, (86, 124, 152));
+        self.fill_rect(bx, by, bw, bh, if aurora { pal.border } else { (86, 124, 152) });
         self.fill_rect(bx + 1, by + 1, bw - 2, bh.saturating_sub(foot_h + 1), body_bg);
         self.fill_rect(bx + 1, by + bh - foot_h, bw - 2, 1, sep_col);
         self.fill_rect(bx + 1, by + bh - foot_h + 1, bw - 2, foot_h - 2, foot_bg);

@@ -532,6 +532,9 @@ impl Desktop {
         if aurora {
             self.fill_rect(l.x, y, l.w, 24, if search_active { pal.accent } else { pal.border });
             self.fill_rect(l.x + 1, y + 1, l.w - 2, 22, pal.surface);
+            if search_active {
+                self.fill_rect(l.x + 1, y + 21, l.w - 2, 2, pal.accent);
+            }
             if !search_active {
                 self.draw_text_aa(l.x + 8, y + 5, "Pesquisar apps (Kickoff)...", 11, pal.text_muted, l.w - 30);
             } else {

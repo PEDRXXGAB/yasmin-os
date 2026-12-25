@@ -272,6 +272,8 @@ impl Desktop {
                     self.fill_rect_alpha(br.x, br.y, br.w, 2, pal.accent, 150);
                 } else if !is_min {
                     self.fill_rect_alpha(br.x, br.y, br.w, 2, pal.border, 145);
+                } else {
+                    self.fill_rect_alpha(br.x + br.w / 2 - 4, br.y + br.h - 2, 8, 2, pal.text_muted, 160);
                 }
             } else {
                 let (wi, hi) = (br.w as i32, br.h as i32);

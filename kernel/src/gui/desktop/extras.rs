@@ -323,7 +323,10 @@ impl Desktop {
 
     pub(super) fn draw_store_content(&mut self, bx: usize, by: usize, bw: usize, bh: usize) {
         use crate::packages::{self, CATALOG};
-        let (bg, sel_bg, id_fg, desc_fg, hint_fg) = if self.dark_theme {
+        let (bg, sel_bg, id_fg, desc_fg, hint_fg) = if self.is_aurora() {
+            let pal = self.ui_palette();
+            (pal.window_bg, pal.accent_soft, pal.accent, pal.text_muted, pal.text)
+        } else if self.dark_theme {
             ((20, 26, 36), (42, 68, 102), (148, 202, 255), (176, 196, 218), (156, 194, 236))
         } else {
             ((250, 252, 255), (220, 234, 250), (24, 58, 108), (60, 80, 100), (24, 58, 108))
