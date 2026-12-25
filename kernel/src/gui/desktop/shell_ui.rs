@@ -239,8 +239,10 @@ impl Desktop {
         self.draw_taskbar_glass(0, self.width);
 
         let y=self.bar_y;
-        self.fill_rect_alpha(48,y+3,1,self.bar_h-6,(3,8,13),112);
-        self.fill_rect_alpha(49,y+3,1,self.bar_h-6,(226,241,251),60);
+        if !self.is_aurora() {
+            self.fill_rect_alpha(48,y+3,1,self.bar_h-6,(3,8,13),94);
+            self.fill_rect_alpha(49,y+3,1,self.bar_h-6,(226,241,251),48);
+        }
         for (i,img) in [&self.theme.folder,&self.theme.console_mini,&self.theme.browser_mini].iter().enumerate(){
             qoi::blit_fit(self.back_buf,self.width,self.height,img,53+i*23,y+6,18,18);
         }
@@ -439,7 +441,7 @@ impl Desktop {
         if self.is_aurora() {
             let pal = self.ui_palette();
             self.fill_rect_alpha(text_x.saturating_sub(7), self.bar_y + 5, 1, self.bar_h - 10, pal.border, 180);
-            self.draw_text_aa(text_x, self.bar_y + 3, s, 12, pal.text, tray_w);
+            self.draw_text_aa(text_x, self.bar_y + 2, s, 12, pal.text, tray_w);
             self.draw_text_aa(text_x + tw.saturating_sub(dw), self.bar_y + 16, ds, 10, pal.text_muted, tray_w);
             let sd_hov = self.cursor_x >= sd_x && self.cursor_y >= self.bar_y;
             self.fill_rect_alpha(sd_x, self.bar_y + 1, 1, self.bar_h.saturating_sub(2), pal.border, 180);

@@ -741,7 +741,7 @@ impl Desktop {
                     let outer = lx == 0 || lx == wi - 1 || ly == 0 || ly == hi - 1 || cov < 200;
                     let inner = lx == 1 || lx == wi - 2 || ly == 1 || ly == hi - 2;
                     let (c, ba) = if outer {
-                        ((16, 38, 56), 235u32)
+                        ((16, 38, 56), 196u32)
                     } else if inner {
                         ((240, 250, 255), 210u32)
                     } else {

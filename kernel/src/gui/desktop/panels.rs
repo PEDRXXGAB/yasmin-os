@@ -244,8 +244,8 @@ impl Desktop {
             let fl_x = sw_x.saturating_sub(92);
             let fl_hov = self.cursor_x >= fl_x && self.cursor_x < fl_x + 84 && self.cursor_y >= sw_y && self.cursor_y < sw_y + 24;
             self.fill_rect(fl_x, sw_y, 84, 24, if self.aurora_floating_panel || fl_hov { pal.accent } else { sep_col });
-            self.fill_rect(fl_x + 1, sw_y + 1, 82, 22, if self.aurora_floating_panel { pal.accent_soft } else { pal.surface });
-            self.draw_text_aa(fl_x + 10, sw_y + 5, if self.aurora_floating_panel { "Flutuante" } else { "Fixo" }, 11, heading_col, 68);
+            self.fill_rect(fl_x + 1, sw_y + 1, 82, 22, if self.aurora_floating_panel { pal.accent } else { pal.surface });
+            self.draw_text_bold(fl_x + 10, sw_y + 5, if self.aurora_floating_panel { "Flutuante" } else { "Fixo" }, 11, if self.aurora_floating_panel { (255, 255, 255) } else { heading_col }, 68);
             for (ci, (_, col, _, _)) in super::aurora::AURORA_ACCENTS.iter().enumerate() {
                 let cx = fl_x.saturating_sub(24 * (4 - ci)) - 6;
                 let sel = self.aurora_accent == ci;
