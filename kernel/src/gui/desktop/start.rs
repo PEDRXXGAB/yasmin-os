@@ -117,14 +117,14 @@ impl Desktop {
         let x=5usize;
         let y=self.height.saturating_sub(self.theme.start_orb.height);
         if light>0 {
-            // Local halo around the rim. The idle orb uses its own matte asset.
+            // Smooth rim glow halo around the Aero orb (Aero #8)
             let (cx,cy)=(x+20,y+20);
-            for py in cy.saturating_sub(26)..(cy+26).min(self.height) {
-                for px in cx.saturating_sub(26)..(cx+25).min(self.width) {
+            for py in cy.saturating_sub(28)..(cy+28).min(self.height) {
+                for px in cx.saturating_sub(28)..(cx+28).min(self.width) {
                     let dist=px.abs_diff(cx).pow(2)+py.abs_diff(cy).pow(2);
-                    if (230..676).contains(&dist) {
-                        let alpha=(676-dist).pow(2)*usize::from(light)/890_000;
-                        self.blend_px(px,py,117,177,255,alpha as u8);
+                    if (220..784).contains(&dist) {
+                        let alpha=(784-dist).pow(2)*usize::from(light)/1_320_000;
+                        self.blend_px(px,py,124,188,255,alpha as u8);
                     }
                 }
             }

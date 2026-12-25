@@ -731,6 +731,10 @@ impl Desktop {
         let m = Metrics::for_screen(self.width, self.bar_y);
         let aurora = self.is_aurora();
         let pal = self.ui_palette();
+        if aurora {
+            self.fill_rect_alpha(0, 0, self.width, 72, pal.panel_bg, 110);
+            self.fill_rect_alpha(0, 72, self.width, 1, pal.accent, 140);
+        }
         self.draw_text_shadow_bold(m.margin_x, 22, if aurora { "Aurora" } else { "Iniciar" }, 34, (255, 255, 255), 220);
 
         let (quick, aero_btn, power_btn) = self.header_controls();

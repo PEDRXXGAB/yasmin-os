@@ -116,11 +116,29 @@ impl Desktop {
         let ty = self.bar_y.saturating_sub(th + 12);
 
         gfx::draw_soft_shadow(self.back_buf, self.width, self.height, tx as i32, ty as i32, tw as i32, th as i32, self.bar_y, true);
+        if self.is_aurora() {
+            let pal = self.ui_palette();
+            self.fill_rect(tx, ty, tw, th, pal.border);
+            self.fill_rect(tx + 1, ty + 1, tw.saturating_sub(2), th.saturating_sub(2), pal.window_bg);
+            self.fill_rect(tx + 1, ty + 1, 3, th.saturating_sub(2), pal.accent);
+            let rem = until.saturating_sub(idt::uptime_seconds()).min(5) as usize;
+            let bar_w = (tw.saturating_sub(4) * rem) / 5;
+            if bar_w > 0 {
+                self.fill_rect(tx + 4, ty + th - 3, bar_w, 2, pal.accent);
+            }
+            qoi::blit_rgba(self.back_buf, self.width, self.height, &self.theme.logo_mini, (tx + 12) as i32, (ty + 18) as i32);
+            self.draw_text_bold(tx + 40, ty + 12, &title_s, 12, pal.text, tw - 52);
+            self.draw_text_aa(tx + 40, ty + 32, &msg_s, 11, pal.text_muted, tw - 52);
+            return;
+        }
         self.blur_rect(tx, ty, tw, th, 5);
         let (glass_c, _) = self.glass_tint_colors();
         self.fill_rect_alpha(tx, ty, tw, th, (16, 26, 40), 220);
+        // Subtle Vista top glass sheen + double specular rim (Aero #9)
+        self.fill_rect_alpha(tx + 1, ty + 1, tw.saturating_sub(2), th / 3, (255, 255, 255), 24);
         self.fill_rect_alpha(tx, ty, 4, th, glass_c, 235);
-        self.fill_rect_alpha(tx, ty, tw, 1, (220, 240, 255), 175);
+        self.fill_rect_alpha(tx, ty, tw, 1, (228, 244, 255), 192);
+        self.fill_rect_alpha(tx + 1, ty + 1, tw.saturating_sub(2), 1, (255, 255, 255), 72);
         self.fill_rect_alpha(tx, ty + th - 1, tw, 1, (8, 16, 24), 225);
 
         let rem = until.saturating_sub(idt::uptime_seconds()).min(5) as usize;

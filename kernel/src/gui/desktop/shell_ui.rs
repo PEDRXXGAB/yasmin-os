@@ -95,7 +95,9 @@ impl Desktop {
             }
             let tw = self.font.measure_width(label, 11);
             let tx = r.x + r.w.saturating_sub(tw) / 2;
-            self.draw_text_alpha(tx + 1, r.y + size + 8, label, 11, (8, 16, 26), 140, r.w);
+            // Dual soft shadow for crisp Aero/Aurora desktop label legibility
+            self.draw_text_alpha(tx + 1, r.y + size + 8, label, 11, (4, 8, 16), 175, r.w);
+            self.draw_text_alpha(tx, r.y + size + 8, label, 11, (4, 8, 16), 115, r.w);
             self.draw_text_shadow(tx, r.y + size + 7, label, 11, (254, 255, 255), r.w);
         }
         // Atalhos personalizados adicionados pelo usuario na Area de Trabalho
@@ -126,7 +128,9 @@ impl Desktop {
         self.restore_wallpaper_rect(x, y, width, h);
         if self.is_aurora() {
             let pal = self.ui_palette();
-            if self.aurora_floating_panel && width >= self.width {
+            // Plasma 6 behavior: auto-dock flat when a window is maximized
+            let floating = self.aurora_floating_panel && width >= self.width && !self.has_maximized_window();
+            if floating {
                 // Plasma 6 floating rounded panel with soft elevation shadow & top rim
                 let px = 8usize;
                 let pw = self.width.saturating_sub(16);

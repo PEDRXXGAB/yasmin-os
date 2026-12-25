@@ -303,6 +303,25 @@ impl Desktop {
         if width < 320 || height < 200 {
             return;
         }
+        if self.is_aurora() {
+            let pal = self.ui_palette();
+            // Centered SDDM / Plasma 6 lock cover
+            let mut clock = StackStr::<16>::new();
+            let _ = write!(clock, "{:02}:{:02}", dt.hour, dt.minute);
+            let cw = self.font.measure_width(clock.as_str(), 68);
+            let cx = width.saturating_sub(cw) / 2;
+            let cy = (height / 3).saturating_sub(offset);
+            self.draw_text_shadow(cx, cy, clock.as_str(), 68, (255, 255, 255), width);
+            let mut date = StackStr::<64>::new();
+            let _ = write!(date, "{}, {:02} de {}", rtc::weekday_pt(dt.year, dt.month, dt.day), dt.day, rtc::month_short(dt.month));
+            let dw = self.font.measure_width(date.as_str(), 20);
+            self.draw_text_shadow(width.saturating_sub(dw) / 2, cy + 78, date.as_str(), 20, (230, 242, 255), width);
+            self.fill_rect(width.saturating_sub(96) / 2, cy + 110, 96, 3, pal.accent);
+            let hint = "Pressione Espaco ou clique para entrar";
+            let hw = self.font.measure_width(hint, 12);
+            self.draw_text_shadow(width.saturating_sub(hw) / 2, cy + 124, hint, 12, (206, 224, 242), width);
+            return;
+        }
         let x = (width / 16).clamp(28, 90);
         let anchor = height - 184;
         let Some(y) = anchor.checked_sub(offset) else { return; };
