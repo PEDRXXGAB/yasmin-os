@@ -149,16 +149,16 @@ Capturas reais do **Yasmin OS `v1.0.0-rc.3`** rodando no QEMU (1280×800) usando
 <table>
   <tr>
     <td width="50%" align="center">
-      <img src="docs/screenshots/oobe-aurora.png" alt="OOBE — Escolha entre Aero e Aurora" width="100%">
+      <img src="docs/screenshots/oobe-aurora.png" alt="OOBE — Escolha entre Aero, Aurora e Hyper" width="100%">
       <br>
-      <b>OOBE — Escolha da Interface (Aero vs. Aurora)</b><br>
-      <sub>Seletor visual com destaque <code>#3DAEE9</code> ao escolher Aurora e opção de iniciar direto no <b>Modo Tablet</b> (Plasma Mobile).</sub>
+      <b>OOBE — Escolha da Interface (Aero, Aurora e Hyper)</b><br>
+      <sub>Cards arredondados, barra de progresso, miniaturas ao vivo e opção de iniciar direto no <b>Modo Tablet</b>.</sub>
     </td>
     <td width="50%" align="center">
-      <img src="docs/screenshots/aurora-desktop.png" alt="Desktop Aurora (KDE Plasma / Breeze)" width="100%">
+      <img src="docs/screenshots/oobe-hyper.png" alt="OOBE — Selecionando Hyper (Googlebook)" width="100%">
       <br>
-      <b>Desktop Aurora + Central de Boas-Vindas</b><br>
-      <sub>Visual Breeze limpo, sem barra lateral, ícones com sombra dupla, pager de áreas de trabalho e logo oficial do Yasmin OS na barra.</sub>
+      <b>OOBE — Modo Hyper (Googlebook OS)</b><br>
+      <sub>Destaque dinâmico índigo, barra lateral com etapas concluídas e prévia em tempo real da interface selecionada.</sub>
     </td>
   </tr>
   <tr>
