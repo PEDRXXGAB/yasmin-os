@@ -99,7 +99,7 @@ struct NetStack {
 }
 
 static NET: Mutex<Option<NetStack>> = Mutex::new(None);
-static FIREWALL_BLOCK_INBOUND: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(true);
+static FIREWALL_BLOCK_INBOUND: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
 static FIREWALL_BLOCKED_COUNT: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
 static FIREWALL_ALLOWED_COUNT: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
 
