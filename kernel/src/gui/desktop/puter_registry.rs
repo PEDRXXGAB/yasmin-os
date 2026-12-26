@@ -32,6 +32,7 @@ pub(super) enum RegistryTab {
     InstalledApps,
     FileWatcher,
     Thumbnails,
+    ServicesDrop,
 }
 
 pub(super) struct RegistryState {
@@ -119,6 +120,7 @@ impl Desktop {
                 RegistryTab::InstalledApps => "Registro Unificado de Apps (installedApps)",
                 RegistryTab::FileWatcher => "File Watcher — Monitor de Arquivos (devWatcher)",
                 RegistryTab::Thumbnails => "Servico de Miniaturas (thumbnails)",
+                RegistryTab::ServicesDrop => "Servicos (serverInfo) & Drop Zone",
             },
             13,
             pal.text,
@@ -132,13 +134,14 @@ impl Desktop {
         }
         self.draw_text_bold(cx + 7, cy + 3, "X", 11, if chov { (255, 255, 255) } else { pal.text }, 14);
 
-        // 3 Tabs
+        // 4 Tabs
         let ty = r.y + 34;
-        let tw = (r.w - 16) / 3;
+        let tw = (r.w - 16) / 4;
         for (i, (t, lbl)) in [
-            (RegistryTab::InstalledApps, "Apps Instalados"),
-            (RegistryTab::FileWatcher, "File Watcher"),
+            (RegistryTab::InstalledApps, "Apps"),
+            (RegistryTab::FileWatcher, "Watcher"),
             (RegistryTab::Thumbnails, "Miniaturas"),
+            (RegistryTab::ServicesDrop, "Servicos/Drop"),
         ]
         .iter()
         .enumerate()
@@ -217,6 +220,33 @@ impl Desktop {
                 self.draw_text_bold(bx + 28, ay + 7, "Limpar Cache Agora", 11, (255, 255, 255), 144);
                 self.draw_text_aa(bx + 14, ay + 42, "O cache e reconstruido automaticamente ao abrir janelas ou prever apps.", 10, pal.text_muted, bw - 28);
             }
+            RegistryTab::ServicesDrop => {
+                self.draw_text_bold(bx + 14, by + 12, "Servicos Ativos (serverInfo)", 12, pal.text, bw - 28);
+                let net_up = crate::net::status().is_some_and(|s| s.dhcp_ok);
+                let svcs = [
+                    ("DHCP / TCP-IP", if net_up { "ONLINE" } else { "OFFLINE" }, if net_up { pal.success } else { pal.danger }),
+                    ("SSHServer (:22)", if self.serenity_extra.ssh_enabled { "ATIVO" } else { "PARADO" }, if self.serenity_extra.ssh_enabled { pal.success } else { pal.text_muted }),
+                    ("SpiceAgent Clipboard", if self.serenity_extra.spice_clipboard_sync { "ATIVO" } else { "OFFLINE" }, if self.serenity_extra.spice_clipboard_sync { pal.success } else { pal.text_muted }),
+                    ("Wayland (wayland-0)", "PRONTO", pal.accent),
+                ];
+                for (i, (name, st, col)) in svcs.iter().enumerate() {
+                    let ry = by + 36 + i * 26;
+                    if i % 2 == 0 {
+                        self.fill_rect(bx + 10, ry, bw - 20, 22, pal.surface_alt);
+                    }
+                    self.fill_rect(bx + 16, ry + 8, 6, 6, *col);
+                    self.draw_text_bold(bx + 28, ry + 4, name, 11, pal.text, 220);
+                    self.draw_text_bold(bx + bw - 104, ry + 4, st, 10, *col, 86);
+                }
+                // Drop Zone box
+                let dy = by + 150;
+                self.fill_rect(bx + 14, dy, bw - 28, 92, pal.accent);
+                self.fill_rect(bx + 16, dy + 2, bw - 32, 88, pal.accent_soft);
+                self.draw_text_bold(bx + 28, dy + 14, "Drop Zone — Instalador & Extrator Rapido", 12, pal.text, bw - 56);
+                self.draw_text_aa(bx + 28, dy + 36, "Formatos suportados: .ELF  .EXE  .DEB  .ZIP  .TXT  .BAS  .CSV", 10, pal.text_muted, bw - 56);
+                self.fill_rect(bx + 28, dy + 56, 170, 24, pal.accent);
+                self.draw_text_bold(bx + 42, dy + 61, "Abrir Explorador (C:\\)", 10, (255, 255, 255), 146);
+            }
         }
     }
 
@@ -236,18 +266,31 @@ impl Desktop {
             return true;
         }
         let ty = r.y + 34;
-        let tw = (r.w - 16) / 3;
+        let tw = (r.w - 16) / 4;
         if my >= ty && my < ty + 24 {
-            if mx >= r.x + 8 && mx < r.x + 8 + tw - 4 {
-                self.open_puter_registry(RegistryTab::InstalledApps, sh);
-                return true;
+            for (i, t) in [
+                RegistryTab::InstalledApps,
+                RegistryTab::FileWatcher,
+                RegistryTab::Thumbnails,
+                RegistryTab::ServicesDrop,
+            ]
+            .iter()
+            .enumerate()
+            {
+                if mx >= r.x + 8 + i * tw && mx < r.x + 8 + (i + 1) * tw - 4 {
+                    self.open_puter_registry(*t, sh);
+                    return true;
+                }
             }
-            if mx >= r.x + 8 + tw && mx < r.x + 8 + tw * 2 - 4 {
-                self.open_puter_registry(RegistryTab::FileWatcher, sh);
-                return true;
-            }
-            if mx >= r.x + 8 + tw * 2 && mx < r.x + 8 + tw * 3 - 4 {
-                self.open_puter_registry(RegistryTab::Thumbnails, sh);
+        }
+        if tab == RegistryTab::ServicesDrop {
+            let bx = r.x + 14;
+            let by = r.y + 68;
+            let dy = by + 150;
+            if mx >= bx + 28 && mx < bx + 198 && my >= dy + 56 && my < dy + 80 {
+                self.puter_registry.tab = None;
+                self.explorer.go_root();
+                self.open_or_focus(super::WindowId::Explorer, sh);
                 return true;
             }
         }
@@ -295,7 +338,8 @@ impl Desktop {
                 let next = match tab {
                     RegistryTab::InstalledApps => RegistryTab::FileWatcher,
                     RegistryTab::FileWatcher => RegistryTab::Thumbnails,
-                    RegistryTab::Thumbnails => RegistryTab::InstalledApps,
+                    RegistryTab::Thumbnails => RegistryTab::ServicesDrop,
+                    RegistryTab::ServicesDrop => RegistryTab::InstalledApps,
                 };
                 self.open_puter_registry(next, sh);
             }
