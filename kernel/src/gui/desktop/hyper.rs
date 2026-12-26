@@ -64,7 +64,8 @@ impl Desktop {
         let open_count = self.taskbar_order.len().min(6);
         let items = 1 /* launcher */ + DOCK_PINNED_COUNT + open_count + 1 /* quick settings */;
         let step = if self.width < 800 { 38 } else if self.width >= 1600 { 48 } else { 44 };
-        let w = (items * step + 28).min(self.width.saturating_sub(20));
+        let divider_pad = if open_count > 0 { 10 } else { 0 };
+        let w = (items * step + 28 + divider_pad).min(self.width.saturating_sub(20));
         let h = if self.width >= 1600 { HYPER_DOCK_H + 4 } else { HYPER_DOCK_H };
         let x = (self.width.saturating_sub(w)) / 2;
         let y = self.height.saturating_sub(h + HYPER_DOCK_MARGIN_B);
@@ -199,10 +200,10 @@ impl Desktop {
         self.draw_text_bold(x + 18, y + 16, "AGORA", 10, pal.accent, 80);
         self.draw_text_bold(x + 18, y + 34, &time_str, 26, (242, 244, 252), 140);
         self.draw_text_aa(x + 18, y + 72, &date_str, 12, (176, 184, 212), 160);
-        // Dynamic Material You theme badge
+        // Dynamic Material You theme badge (always high contrast!)
         let theme_name = super::aurora::HYPER_THEMES[self.aurora_accent % super::aurora::HYPER_THEMES.len()].0;
-        self.fill_aurora_round_rect(x + 18, y + 92, 128, 18, pal.accent_soft, 235, 9);
-        self.draw_text_aa(x + 28, y + 94, &format!("Hyper • {}", theme_name), 10, (238, 242, 255), 112);
+        self.fill_aurora_round_rect(x + 18, y + 92, 134, 18, (54, 68, 122), 255, 9);
+        self.draw_text_bold(x + 28, y + 95, &format!("Hyper • {}", theme_name), 10, (240, 244, 255), 118);
 
         // Card 2: System & Battery status (click opens TaskManager)
         let y2 = y + c1_h + 14;
@@ -414,18 +415,52 @@ impl Desktop {
                 self.fill_aurora_round_rect(ax + 4, ay + 2, cell_w - 8, cell_h - 8, (54, 60, 88), 220, 14);
             }
             let cx = ax + (cell_w - 44) / 2;
-            self.fill_aurora_round_rect(cx, ay + 6, 44, 44, (50, 56, 84), 240, 22);
-            let icon = match kind {
-                0 => &self.theme.folder,
-                1 => &self.theme.browser,
-                2 => &self.theme.console,
-                3 => &self.theme.control,
-                4 => &self.theme.file,
-                5 => &self.theme.logo_orb,
-                6 => &self.theme.computer,
-                _ => &self.theme.logo_mini,
+            let badge_col = match kind {
+                0 => (58, 118, 224),   // Arquivos (blue)
+                1 => (48, 158, 198),   // Internet (cyan)
+                2 => (54, 68, 92),     // Terminal (slate)
+                3 => (92, 108, 184),   // Config (indigo)
+                4 => (218, 158, 48),   // Notas (amber)
+                5 => (124, 78, 212),   // Loja (violet)
+                6 => (42, 148, 132),   // Sistema (teal)
+                7 => (218, 78, 92),    // Mídia (coral)
+                8 => (42, 156, 92),    // Planilha (emerald)
+                9 => (96, 84, 212),    // Código (purple)
+                10 => (56, 132, 222),  // E-mail (sky)
+                11 => (196, 142, 38),  // Cofre (gold)
+                12 => (62, 138, 218),  // Agenda (blue)
+                13 => (212, 102, 68),  // Relógio (orange)
+                14 => (48, 148, 126),  // Tarefas (teal)
+                _ => (188, 72, 128),   // Notícias (rose)
             };
-            qoi::blit_fit(self.back_buf, self.width, self.height, icon, cx + 8, ay + 14, 28, 28);
+            self.fill_aurora_round_rect(cx, ay + 6, 44, 44, badge_col, 245, 22);
+            let short = match kind {
+                0..=6 => None,
+                7 => Some("M"),
+                8 => Some("X"),
+                9 => Some("<>"),
+                10 => Some("@"),
+                11 => Some("#"),
+                12 => Some("31"),
+                13 => Some("12"),
+                14 => Some("OK"),
+                _ => Some("N"),
+            };
+            if let Some(txt) = short {
+                let tx = cx + if txt.len() > 1 { 13 } else { 17 };
+                self.draw_text_bold(tx, ay + 20, txt, 13, (255, 255, 255), 28);
+            } else {
+                let icon = match kind {
+                    0 => &self.theme.folder,
+                    1 => &self.theme.browser,
+                    2 => &self.theme.console,
+                    3 => &self.theme.control,
+                    4 => &self.theme.file,
+                    5 => &self.theme.logo_orb,
+                    _ => &self.theme.computer,
+                };
+                qoi::blit_fit(self.back_buf, self.width, self.height, icon, cx + 8, ay + 14, 28, 28);
+            }
             self.draw_text_aa(ax + 12, ay + 55, label, 11, (232, 236, 248), cell_w - 20);
             shown += 1;
         }
@@ -866,40 +901,55 @@ impl Desktop {
             return Some(ClickAction::None);
         }
 
-        // 4. Floating capsule dock
+        // 4. Floating capsule dock (exact coordinates matching draw_hyper_dock)
         let d = self.hyper_dock_rect();
         if mx >= d.x && mx < d.x + d.w && my >= d.y && my < d.y + d.h {
-            let rel = mx - d.x;
             // Right Quick Settings pill
             if mx >= d.x + d.w - 48 {
                 self.hyper_quick_open = !self.hyper_quick_open;
+                self.hyper_notif_open = false;
+                self.menu_open = false;
                 self.redraw_all(sh);
                 return Some(ClickAction::None);
             }
+            let mut cx = d.x + 12;
             // Launcher pill
-            if rel < 52 {
+            if mx >= cx && mx < cx + 38 {
                 self.menu_open = !self.menu_open;
                 self.hyper_quick_open = false;
+                self.hyper_notif_open = false;
                 self.redraw_all(sh);
                 return Some(ClickAction::None);
             }
+            cx += 44;
             // 5 pinned apps
-            let p_idx = (rel.saturating_sub(56)) / 44;
-            if p_idx < DOCK_PINNED_COUNT {
-                match p_idx {
-                    0 => { self.explorer.refresh(); self.open_or_focus(WindowId::Explorer, sh); }
-                    1 => return Some(self.launch_internet(sh)),
-                    2 => self.open_or_focus(WindowId::Console, sh),
-                    3 => self.open_or_focus(WindowId::Notepad, sh),
-                    _ => self.open_or_focus(WindowId::ControlPanel, sh),
+            for p_idx in 0..DOCK_PINNED_COUNT {
+                if mx >= cx && mx < cx + 38 {
+                    match p_idx {
+                        0 => { self.explorer.refresh(); self.open_or_focus(WindowId::Explorer, sh); }
+                        1 => return Some(self.launch_internet(sh)),
+                        2 => self.open_or_focus(WindowId::Console, sh),
+                        3 => self.open_or_focus(WindowId::Notepad, sh),
+                        _ => self.open_or_focus(WindowId::ControlPanel, sh),
+                    }
+                    return Some(ClickAction::None);
                 }
-                return Some(ClickAction::None);
+                cx += 44;
+            }
+            // Divider before open windows
+            if !self.taskbar_order.is_empty() {
+                cx += 6;
             }
             // Open window icons
-            let o_idx = p_idx - DOCK_PINNED_COUNT;
-            if let Some(&id) = self.taskbar_order.get(o_idx) {
-                self.open_or_focus(id, sh);
-                return Some(ClickAction::None);
+            let open_count = self.taskbar_order.len().min(6);
+            for o_idx in 0..open_count {
+                if mx >= cx && mx < cx + 38 {
+                    if let Some(&id) = self.taskbar_order.get(o_idx) {
+                        self.open_or_focus(id, sh);
+                    }
+                    return Some(ClickAction::None);
+                }
+                cx += 44;
             }
             return Some(ClickAction::None);
         }

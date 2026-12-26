@@ -614,6 +614,7 @@ pub struct Desktop {
     controls: energy_audio::Controls,
     notifications: tray_messages::Messages,
     pub dark_theme: bool,
+    pub display_brightness: u8,
     pub desktop_shell: DesktopShell,
     pub aurora_floating_panel: bool,
     pub aurora_accent: usize,
@@ -924,6 +925,7 @@ impl Desktop {
             controls:energy_audio::Controls::default(),
             notifications: tray_messages::Messages::default(),
             dark_theme: false,
+            display_brightness: 100,
             desktop_shell: DesktopShell::Aero,
             aurora_floating_panel: true,
             aurora_accent: 0,
@@ -952,6 +954,9 @@ impl Desktop {
         desktop.load_oobe_and_apps_from_disk();
         crate::serial_println!("[BOOT] OOBE/Apps carregados");
         desktop.load_saved_theme_from_disk();
+        if desktop.is_hyper() {
+            desktop.dark_theme = true;
+        }
         if (desktop.is_aurora() || desktop.is_hyper()) && desktop.custom_wallpaper.is_none() && desktop.active_wallpaper == 0 {
             desktop.apply_shell_default_wallpaper();
         }
@@ -1258,7 +1263,7 @@ impl Desktop {
         let count = x1 - x0;
         let rows = y1 - y0;
         crate::perf::record_present(count * rows, x0 == 0 && y0 == 0 && count == self.width && rows == self.height);
-        if self.fast_bgrx {
+        if self.fast_bgrx && self.display_brightness == 100 {
             for y in y0..y1 {
                 unsafe {
                     core::ptr::copy_nonoverlapping(
@@ -1278,9 +1283,11 @@ impl Desktop {
                     let n = (count - off).min(chunk.len());
                     for i in 0..n {
                         let p = src_row[off + i];
-                        chunk[i] = (((p >> 16) & 0xFF) << self.r_shift)
-                            | (((p >> 8) & 0xFF) << self.g_shift)
-                            | ((p & 0xFF) << self.b_shift);
+                        let scale = self.display_brightness as u32;
+                        let red = ((p >> 16) & 0xFF) * scale / 100;
+                        let green = ((p >> 8) & 0xFF) * scale / 100;
+                        let blue = (p & 0xFF) * scale / 100;
+                        chunk[i] = (red << self.r_shift) | (green << self.g_shift) | (blue << self.b_shift);
                     }
                     unsafe {
                         core::ptr::copy_nonoverlapping(chunk.as_ptr(), dst_base.add(off), n);
@@ -1607,9 +1614,13 @@ impl Desktop {
         let sig = self.compute_tray_sig();
         if sig != self.last_tray_sig {
             self.last_tray_sig = sig;
-            self.draw_taskbar_tray_inner(uptime_secs, used_kb);
-            let tray_w = Self::TRAY_W;
-            self.present_rect(self.width.saturating_sub(tray_w), self.bar_y, tray_w, self.bar_h);
+            if self.is_hyper() {
+                self.redraw_hyper_top_bar_only();
+            } else {
+                self.draw_taskbar_tray_inner(uptime_secs, used_kb);
+                let tray_w = Self::TRAY_W;
+                self.present_rect(self.width.saturating_sub(tray_w), self.bar_y, tray_w, self.bar_h);
+            }
         }
 
         if self.has_maximized_window() {
@@ -1627,6 +1638,10 @@ impl Desktop {
 
     pub(super) fn redraw_taskbar_only(&mut self) {
         if self.screen_mode != ScreenMode::Desktop || self.screensaver_active || self.flip3d.is_some() {
+            return;
+        }
+        if self.is_hyper() {
+            self.redraw_hyper_dock_only();
             return;
         }
         self.draw_taskbar_full();
@@ -1933,7 +1948,7 @@ impl Desktop {
         } else {
             format!("[AERO]\nTEMA=WINDOWS_VISTA\nWALLPAPER={}\nGLASS={}\n", preset_idx, glass_tint)
         };
-        let mut cfg=format!("{}DARK={}\nVOLUME={}\n",cfg,self.dark_theme as u8,crate::drivers::audio::volume());
+        let mut cfg=format!("{}DARK={}\nVOLUME={}\nBRIGHTNESS={}\n",cfg,self.dark_theme as u8,crate::drivers::audio::volume(),self.display_brightness);
         self.visual.save(&mut cfg);
         let _=writeln!(cfg,"POWER={}",self.power_mode);
         let _=writeln!(cfg,"GLASS_AUTO={}\nWALL_MODE={}",u8::from(self.auto_glass),self.wallpaper_collection.placement.key());
@@ -2101,6 +2116,7 @@ impl Desktop {
                 self.tablet.start_open = self.tablet_mode;
             }
             if let Some(v)=l.strip_prefix("DARK="){self.dark_theme=v=="1";}
+            if let Some(v)=l.strip_prefix("BRIGHTNESS=").and_then(|v|v.parse::<u8>().ok()){self.display_brightness=v.clamp(35,100);}
             if let Some(n)=l.strip_prefix("SCALE=").and_then(|v|v.parse::<usize>().ok()){self.ui_scale_pct=n.clamp(100,200);}
             if let Some(n)=l.strip_prefix("VOLUME=").and_then(|v|v.parse::<u8>().ok()){crate::drivers::audio::set_volume(n.min(100));}
             if let Some(val) = l.strip_prefix("WALLPAPER=") {

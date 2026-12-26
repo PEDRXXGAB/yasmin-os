@@ -85,6 +85,27 @@ pub struct UiPalette {
 
 #[allow(dead_code)]
 impl UiPalette {
+    /// Foreground color for buttons filled with the current accent.
+    pub fn text_on_accent(self) -> (u8, u8, u8) {
+        self.text_on(self.accent)
+    }
+
+    pub fn text_on(self, background: (u8, u8, u8)) -> (u8, u8, u8) {
+        let (r, g, b) = background;
+        let luminance = (u32::from(r) * 299 + u32::from(g) * 587 + u32::from(b) * 114) / 1000;
+        if luminance >= 154 { (24, 28, 32) } else { (255, 255, 255) }
+    }
+
+    /// Subtle surface tint for hover and selected-row backgrounds.
+    pub fn surface_hover(self) -> (u8, u8, u8) {
+        let (r, g, b) = self.window_bg;
+        let luminance = (u32::from(r) * 299 + u32::from(g) * 587 + u32::from(b) * 114) / 1000;
+        crate::gui::gfx::lerp_rgb(self.surface, self.accent, if luminance < 96 { 28 } else { 20 })
+    }
+
+    pub const fn selection(self) -> (u8, u8, u8) { self.accent_soft }
+    pub const fn divider(self) -> (u8, u8, u8) { self.border }
+
     /// KDE Plasma Breeze Light / Breeze Dark palette.
     pub const fn aurora(dark: bool) -> Self {
         if dark {
@@ -233,6 +254,10 @@ pub(super) mod metrics {
     pub const SPACE_4: usize = 16;
     pub const COLUMN_GAP: usize = SPACE_2;
     pub const SURFACE_RADIUS: i32 = 8;
+    pub const CONTROL_RADIUS: i32 = 6;
+    pub const BORDER_WIDTH: usize = 1;
+    pub const ICON_TASKBAR: usize = 20;
+    pub const FONT_CAPTION: u16 = 11;
     pub const FONT_SMALL: u16 = 12;
     pub const FONT_BODY: u16 = 13;
     pub const FONT_TITLE: u16 = 14;
@@ -449,6 +474,10 @@ impl Desktop {
         self.menu_open = false;
         self.power_options = false;
         self.hyper_quick_open = false;
+        self.hyper_notif_open = false;
+        if shell.is_hyper() {
+            self.dark_theme = true;
+        }
         self.context_menu = None;
         self.tray_popup = None;
         self.sync_sidebar_width();
