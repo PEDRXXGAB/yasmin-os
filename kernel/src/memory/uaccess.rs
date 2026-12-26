@@ -8,6 +8,7 @@ use alloc::vec::Vec;
 use crate::memory::vmm;
 
 const MAX_UACCESS_BYTES: usize = 16 * 1024 * 1024;
+const MAX_CSTR_BYTES: usize = 4096;
 
 pub fn read_bytes(ptr: u64, len: usize) -> Option<Vec<u8>> {
     if len == 0 {
@@ -28,7 +29,7 @@ pub fn write_bytes(ptr: u64, data: &[u8]) -> bool {
     if data.is_empty() {
         return true;
     }
-    if ptr == 0 || !vmm::user_range_ok(ptr, data.len(), true) {
+    if data.len() > MAX_UACCESS_BYTES || ptr == 0 || !vmm::user_range_ok(ptr, data.len(), true) {
         return false;
     }
     unsafe {
@@ -39,10 +40,11 @@ pub fn write_bytes(ptr: u64, data: &[u8]) -> bool {
 
 /// Le string C terminada em NUL (no maximo `max` bytes), validando pagina a pagina.
 pub fn read_cstr(ptr: u64, max: usize) -> Option<String> {
-    if ptr == 0 || max == 0 {
+    if ptr == 0 || max == 0 || max > MAX_CSTR_BYTES {
         return None;
     }
     let mut bytes = Vec::new();
+    bytes.try_reserve_exact(max.min(128)).ok()?;
     let mut checked_page = u64::MAX;
     for i in 0..max as u64 {
         let addr = ptr.checked_add(i)?;
@@ -57,9 +59,14 @@ pub fn read_cstr(ptr: u64, max: usize) -> Option<String> {
         if c == 0 {
             return Some(String::from_utf8_lossy(&bytes).into_owned());
         }
+        if bytes.len() == bytes.capacity() {
+            bytes.try_reserve(1).ok()?;
+        }
         bytes.push(c);
     }
-    Some(String::from_utf8_lossy(&bytes).into_owned())
+    // C strings supplied by user space must be NUL-terminated within the
+    // requested bound. Treat a missing terminator as an invalid pointer input.
+    None
 }
 
 pub fn read_u64(ptr: u64) -> Option<u64> {

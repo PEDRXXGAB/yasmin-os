@@ -11,6 +11,7 @@ use crate::memory::pmm::{PAGE_SIZE, PMM};
 use crate::serial_println;
 
 const MMIO_VIRT_BASE: u64 = 0xFFFF_FF00_0000_0000;
+const USER_RANGE_LIMIT: u64 = 0x0000_7FFF_FFFF_F000;
 static NEXT_MMIO_VIRT: AtomicU64 = AtomicU64::new(MMIO_VIRT_BASE);
 static HHDM_OFFSET: AtomicU64 = AtomicU64::new(0);
 static KERNEL_CR3: AtomicU64 = AtomicU64::new(0);
@@ -191,19 +192,28 @@ pub fn destroy_user_cr3(cr3_phys: u64) -> usize {
 }
 
 /// Mapeia um intervalo virtual `USER_ACCESSIBLE` dentro de um `cr3_phys` especifico.
-/// Retorna `Some(novas_paginas)` ou `None` se faltar RAM.
+/// Retorna `Some(novas_paginas)` ou `None` se faltar RAM. Em falha, remove
+/// as folhas criadas nesta chamada e libera tabelas de paginas vazias.
 pub fn map_user_range_in_cr3(cr3_phys: u64, virt_start: u64, size: usize) -> Option<usize> {
     if size == 0 {
         return Some(0);
+    }
+    if cr3_phys == 0 || cr3_phys == kernel_cr3() {
+        return None;
     }
     let _guard = VMM_LOCK.lock();
     let hhdm = HHDM_OFFSET.load(Ordering::SeqCst);
 
     let start_aligned = virt_start & !0xFFF;
-    let end_aligned = (virt_start.checked_add(size as u64)?.checked_add(0xFFF)?) & !0xFFF;
-    if start_aligned < 0x1000 || end_aligned >= 0x0000_7FFF_FFFF_F000 {
+    let size_u64 = u64::try_from(size).ok()?;
+    let end_raw = virt_start.checked_add(size_u64)?;
+    let end_aligned = end_raw.checked_add(0xFFF)? & !0xFFF;
+    if start_aligned < 0x1000 || end_aligned > USER_RANGE_LIMIT {
         return None;
     }
+    let page_count = usize::try_from((end_aligned - start_aligned) / PAGE_SIZE).ok()?;
+    let mut mapped_pages = alloc::vec::Vec::new();
+    mapped_pages.try_reserve_exact(page_count).ok()?;
 
     let l4_virt = VirtAddr::new(cr3_phys + hhdm);
     let l4_table: &'static mut PageTable = unsafe { &mut *l4_virt.as_mut_ptr() };
@@ -220,7 +230,11 @@ pub fn map_user_range_in_cr3(cr3_phys: u64, virt_start: u64, size: usize) -> Opt
     while vaddr < end_aligned {
         let page = Page::<Size4KiB>::containing_address(VirtAddr::new(vaddr));
         if mapper.translate_page(page).is_err() {
-            let phys = pmm.alloc_frame()?;
+            let Some(phys) = pmm.alloc_frame() else {
+                rollback_user_mappings(cr3_phys, hhdm, &mapped_pages, pmm, is_active_cr3);
+                prune_empty_user_tables(cr3_phys, hhdm, vaddr, pmm, is_active_cr3);
+                return None;
+            };
             unsafe {
                 core::ptr::write_bytes(pmm.phys_to_virt(phys) as *mut u8, 0, PAGE_SIZE as usize);
             }
@@ -228,9 +242,12 @@ pub fn map_user_range_in_cr3(cr3_phys: u64, virt_start: u64, size: usize) -> Opt
             unsafe {
                 if mapper.map_to_with_table_flags(page, frame, flags, flags, pmm).is_err() {
                     pmm.free_frame(phys);
+                    rollback_user_mappings(cr3_phys, hhdm, &mapped_pages, pmm, is_active_cr3);
+                    prune_empty_user_tables(cr3_phys, hhdm, vaddr, pmm, is_active_cr3);
                     return None;
                 }
             }
+            mapped_pages.push((vaddr, phys));
             if is_active_cr3 {
                 tlb::flush(VirtAddr::new(vaddr));
             }
@@ -242,6 +259,84 @@ pub fn map_user_range_in_cr3(cr3_phys: u64, virt_start: u64, size: usize) -> Opt
     Some(newly_mapped)
 }
 
+fn rollback_user_mappings(
+    cr3_phys: u64,
+    hhdm: u64,
+    mapped: &[(u64, u64)],
+    pmm: &mut super::pmm::PhysicalMemoryManager,
+    is_active: bool,
+) {
+    for &(vaddr, phys) in mapped.iter().rev() {
+        let idx = [
+            ((vaddr >> 39) & 0x1FF) as usize,
+            ((vaddr >> 30) & 0x1FF) as usize,
+            ((vaddr >> 21) & 0x1FF) as usize,
+            ((vaddr >> 12) & 0x1FF) as usize,
+        ];
+        let l4 = unsafe { &*((cr3_phys + hhdm) as *const PageTable) };
+        if !l4[idx[0]].flags().contains(PageTableFlags::PRESENT) { continue; }
+        let pdpt_phys = l4[idx[0]].addr().as_u64();
+        let l3 = unsafe { &*((pdpt_phys + hhdm) as *const PageTable) };
+        if !l3[idx[1]].flags().contains(PageTableFlags::PRESENT) { continue; }
+        let pd_phys = l3[idx[1]].addr().as_u64();
+        let l2 = unsafe { &*((pd_phys + hhdm) as *const PageTable) };
+        if !l2[idx[2]].flags().contains(PageTableFlags::PRESENT) { continue; }
+        let pt_phys = l2[idx[2]].addr().as_u64();
+
+        {
+            let pt = unsafe { &mut *((pt_phys + hhdm) as *mut PageTable) };
+            let entry = &mut pt[idx[3]];
+            if entry.flags().contains(PageTableFlags::PRESENT) && entry.addr().as_u64() == phys {
+                entry.set_unused();
+                pmm.free_frame(phys);
+            }
+        }
+        if is_active { tlb::flush(VirtAddr::new(vaddr)); }
+        prune_empty_user_tables(cr3_phys, hhdm, vaddr, pmm, is_active);
+    }
+}
+
+fn prune_empty_user_tables(
+    cr3_phys: u64,
+    hhdm: u64,
+    vaddr: u64,
+    pmm: &mut super::pmm::PhysicalMemoryManager,
+    is_active: bool,
+) {
+    let idx = [
+        ((vaddr >> 39) & 0x1FF) as usize,
+        ((vaddr >> 30) & 0x1FF) as usize,
+        ((vaddr >> 21) & 0x1FF) as usize,
+        ((vaddr >> 12) & 0x1FF) as usize,
+    ];
+    let l4 = unsafe { &*((cr3_phys + hhdm) as *const PageTable) };
+    if !l4[idx[0]].flags().contains(PageTableFlags::PRESENT) { return; }
+    let pdpt_phys = l4[idx[0]].addr().as_u64();
+    let l3 = unsafe { &*((pdpt_phys + hhdm) as *const PageTable) };
+    if !l3[idx[1]].flags().contains(PageTableFlags::PRESENT) || l3[idx[1]].flags().contains(PageTableFlags::HUGE_PAGE) { return; }
+    let pd_phys = l3[idx[1]].addr().as_u64();
+    let l2 = unsafe { &*((pd_phys + hhdm) as *const PageTable) };
+    if !l2[idx[2]].flags().contains(PageTableFlags::PRESENT) || l2[idx[2]].flags().contains(PageTableFlags::HUGE_PAGE) { return; }
+    let pt_phys = l2[idx[2]].addr().as_u64();
+
+    let pt_empty = unsafe { (&*((pt_phys + hhdm) as *const PageTable)).iter().all(|e| !e.flags().contains(PageTableFlags::PRESENT)) };
+    if !pt_empty { return; }
+    unsafe { &mut *((pd_phys + hhdm) as *mut PageTable) }[idx[2]].set_unused();
+    pmm.free_frame(pt_phys);
+
+    let pd_empty = unsafe { (&*((pd_phys + hhdm) as *const PageTable)).iter().all(|e| !e.flags().contains(PageTableFlags::PRESENT)) };
+    if !pd_empty { return; }
+    unsafe { &mut *((pdpt_phys + hhdm) as *mut PageTable) }[idx[1]].set_unused();
+    pmm.free_frame(pd_phys);
+
+    let pdpt_empty = unsafe { (&*((pdpt_phys + hhdm) as *const PageTable)).iter().all(|e| !e.flags().contains(PageTableFlags::PRESENT)) };
+    if pdpt_empty {
+        unsafe { &mut *((cr3_phys + hhdm) as *mut PageTable) }[idx[0]].set_unused();
+        pmm.free_frame(pdpt_phys);
+        if is_active { tlb::flush(VirtAddr::new(vaddr)); }
+    }
+}
+
 /// Verifica (sem causar #PF) se todo o intervalo `[vaddr, vaddr+len)` esta mapeado como
 /// `USER_ACCESSIBLE` (e `WRITABLE`, se pedido) na tabela CR3 ativa. Usado por toda syscall
 /// antes de tocar em ponteiros vindos do Ring 3!
@@ -249,8 +344,9 @@ pub fn user_range_ok(vaddr: u64, len: usize, need_write: bool) -> bool {
     if len == 0 {
         return true;
     }
-    let Some(end) = vaddr.checked_add(len as u64) else { return false; };
-    if vaddr < 0x1000 || end > 0x0000_7FFF_FFFF_F000 {
+    let Ok(len_u64) = u64::try_from(len) else { return false; };
+    let Some(end) = vaddr.checked_add(len_u64) else { return false; };
+    if vaddr < 0x1000 || end <= vaddr || end > USER_RANGE_LIMIT {
         return false;
     }
     let hhdm = HHDM_OFFSET.load(Ordering::Relaxed);
@@ -264,14 +360,14 @@ pub fn user_range_ok(vaddr: u64, len: usize, need_write: bool) -> bool {
                 return false;
             }
         }
-        let Some(next) = page.checked_add(PAGE_SIZE) else { break; };
+        let Some(next) = page.checked_add(PAGE_SIZE) else { return false; };
         page = next;
     }
     true
 }
 
 pub fn user_page_present(addr: u64) -> bool {
-    if addr < 0x1000 || addr >= 0x0000_7FFF_FFFF_F000 {
+    if addr < 0x1000 || addr >= USER_RANGE_LIMIT {
         return false;
     }
     user_page_ok(current_cr3(), HHDM_OFFSET.load(Ordering::Relaxed), addr, false)
@@ -296,13 +392,14 @@ pub fn protect_user_range(
     new_writable: bool,
     new_no_exec: bool,
 ) -> Result<u32, u32> {
-    if size == 0 {
+    if size == 0 || cr3_phys == 0 || cr3_phys == kernel_cr3() {
         return Err(87); // ERROR_INVALID_PARAMETER
     }
-    let end_raw = addr.checked_add(size as u64).ok_or(487u32)?; // ERROR_INVALID_ADDRESS
+    let size_u64 = u64::try_from(size).map_err(|_| 487u32)?;
+    let end_raw = addr.checked_add(size_u64).ok_or(487u32)?; // ERROR_INVALID_ADDRESS
     let start_aligned = addr & !0xFFF;
     let end_aligned = end_raw.checked_add(0xFFF).ok_or(487u32)? & !0xFFF;
-    if start_aligned < 0x1000 || end_aligned > 0x0000_7FFF_FFFF_F000 {
+    if end_raw <= addr || start_aligned < 0x1000 || end_aligned > USER_RANGE_LIMIT {
         return Err(487); // ERROR_INVALID_ADDRESS
     }
 
