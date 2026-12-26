@@ -180,7 +180,7 @@ impl VirtQueue {
 
 impl VirtioNetDev {
     fn reclaim_tx(&mut self) {
-        loop {
+        for _ in 0..self.tx.size.max(1) {
             let used_idx = unsafe { core::ptr::read_volatile(self.tx.used_idx) };
             if self.tx.last_used_idx == used_idx {
                 break;
@@ -382,7 +382,7 @@ pub fn recv_frame() -> Option<Vec<u8>> {
         let _ = isr.read();
     }
 
-    loop {
+    for _ in 0..dev.rx.size.max(64) {
         let used_idx = unsafe { core::ptr::read_volatile(dev.rx.used_idx) };
         if dev.rx.last_used_idx == used_idx {
             return None;
@@ -416,4 +416,5 @@ pub fn recv_frame() -> Option<Vec<u8>> {
             return frame;
         }
     }
+    None
 }

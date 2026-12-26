@@ -44,7 +44,11 @@ fn bcd_to_bin(v: u8) -> u8 {
 }
 
 fn read_raw() -> (u8, u8, u8, u8, u8, u8, u8) {
-    while update_in_progress() {
+    // Bound CMOS UIP spin so modern UEFI PCs without legacy RTC never hang at boot.
+    for _ in 0..10_000 {
+        if !update_in_progress() {
+            break;
+        }
         core::hint::spin_loop();
     }
     let sec = cmos_read(0x00);
@@ -69,6 +73,9 @@ fn read_utc() -> DateTime {
     }
 
     let (mut sec, mut min, mut hour, mut day, mut month, mut year, reg_b) = a;
+    if reg_b == 0xFF && year == 0xFF {
+        return DateTime { year: 2026, month: 1, day: 1, hour: 0, minute: 0, second: 0 };
+    }
     let is_binary = (reg_b & 0x04) != 0;
     let is_24h = (reg_b & 0x02) != 0;
     let pm = (hour & 0x80) != 0;

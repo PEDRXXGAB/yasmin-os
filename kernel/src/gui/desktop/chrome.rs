@@ -96,8 +96,8 @@ impl Desktop {
             self.bar_y, is_active,
         );
 
-        // 2. Desfoque 2-pass real (apenas no Aero; Aurora/Breeze usa superficie limpa)
-        if !self.is_aurora() {
+        // 2. Desfoque 2-pass real (apenas no Aero; Aurora/Hyper usam superficie limpa sem blur)
+        if !self.is_aurora() && !self.is_hyper() {
             let rad = self.aero.blur;
             self.blur_rect(r.x, r.y, r.w, top_h, rad);
             self.blur_rect(r.x, r.y + top_h, border, r.h.saturating_sub(top_h), rad);
@@ -131,7 +131,7 @@ impl Desktop {
 
         let title_str = self.window_title(id,sh);
         let tabs=matches!(id,WindowId::Explorer|WindowId::Console);
-        if self.is_aurora() {
+        if self.is_aurora() || self.is_hyper() {
             let pal = self.ui_palette();
             self.draw_text_aa(
                 r.x + 34,
@@ -145,12 +145,12 @@ impl Desktop {
             self.draw_text_aero_title_state(r.x + 34, r.y + 7, &title_str, 13, r.w.saturating_sub(if tabs{280}else{148}), is_active);
         }
         if tabs {
-            let x = Self::caption_rects(r)[0].x.saturating_sub(132);
-            let aurora = self.is_aurora();
+            let buttons = Self::tab_buttons(r);
+            let aurora = self.is_aurora() || self.is_hyper();
             let pal = self.ui_palette();
             for (i, label) in ["+ Aba", "Trocar", "- Aba"].iter().enumerate() {
-                let bx = x + i * 44;
-                let hov = self.cursor_x >= bx && self.cursor_x < bx + 43 && self.cursor_y >= r.y + 3 && self.cursor_y < r.y + 22;
+                let bx = buttons[i].x;
+                let hov = buttons[i].contains(self.cursor_x, self.cursor_y);
                 if aurora {
                     self.fill_rect(bx, r.y + 3, 43, 19, if hov { pal.accent } else { pal.border });
                     self.fill_rect(bx + 1, r.y + 4, 41, 17, if hov { pal.accent_soft } else { pal.surface });

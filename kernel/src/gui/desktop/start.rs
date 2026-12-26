@@ -81,7 +81,7 @@ impl Menu {
         }
     }
     fn capacity(&self) -> usize {
-        ((self.left.h - 58) / 27).min(19)
+        (self.left.h.saturating_sub(58) / 27).min(19)
     }
     fn option(&self, i: usize) -> WindowRect {
         WindowRect {
@@ -187,6 +187,9 @@ impl Desktop {
         self.menu_open = false;
         self.start_open_tick = None;
         self.all_programs_open = false;
+        self.start_rows.clear();
+        self.start_offset = 0;
+        self.start_selected = 0;
         self.menu_hover = None;
         self.start_search.clear();
         self.power_options = false;
@@ -200,6 +203,8 @@ impl Desktop {
     }
 
     pub fn toggle_start(&mut self, sh: &Shell) {
+        self.hyper_quick_open = false;
+        self.hyper_notif_open = false;
         if self.tablet_mode {
             let has_visible = self.z_order.iter().any(|&id| {
                 !self.minimized[id.index()] && self.win_workspace[id.index()] == self.active_workspace
@@ -216,6 +221,45 @@ impl Desktop {
         }
         if self.menu_open { self.dismiss_start(); }
         else { self.open_start(); }
+        self.redraw_all(sh);
+    }
+
+    pub(super) fn refresh_start_rows(&mut self) {
+        self.start_selected = 0;
+        self.start_offset = 0;
+        self.menu_hover = None;
+        self.power_options = false;
+        self.start_rows = if self.all_programs_open || !self.start_search.is_empty() {
+            self.start_listing()
+        } else {
+            Vec::new()
+        };
+    }
+
+    pub(super) fn scroll_start_rows(&mut self, delta: i8, sh: &Shell) {
+        let cap = self.start_layout().capacity().max(1);
+        if self.power_options || self.start_rows.len() <= cap { return; }
+        let offset = self.start_offset.saturating_add_signed(delta.signum() as isize)
+            .min(self.start_rows.len() - cap);
+        if offset == self.start_offset { return; }
+        let row = self.start_selected.saturating_sub(self.start_offset);
+        self.start_offset = offset;
+        self.start_selected = offset + row.min(cap - 1);
+        self.menu_hover = None;
+        self.redraw_all(sh);
+    }
+
+    pub(super) fn move_start_selection(&mut self, down: bool, sh: &Shell) {
+        if self.start_rows.is_empty() || self.power_options { return; }
+        let cap = self.start_layout().capacity().max(1);
+        self.start_selected = if down {
+            (self.start_selected + 1).min(self.start_rows.len() - 1)
+        } else {
+            self.start_selected.saturating_sub(1)
+        };
+        self.start_offset = self.start_offset.min(self.start_selected)
+            .max((self.start_selected + 1).saturating_sub(cap));
+        self.menu_hover = None;
         self.redraw_all(sh);
     }
 
@@ -468,7 +512,7 @@ impl Desktop {
             self.fill_rect(l.x + 3, l.y + 1, l.w - 6, l.h - 2, (255, 255, 255));
         }
         if self.all_programs_open || !self.start_search.is_empty() {
-            let rows = self.start_listing();
+            let rows = &self.start_rows;
             let title = if rows.is_empty() {
                 "Nenhum resultado"
             } else if self.start_search.is_empty() {
@@ -476,28 +520,52 @@ impl Desktop {
             } else {
                 "Resultados da pesquisa"
             };
-            self.draw_text_bold(l.x + 12, l.y + 7, title, 12, (24, 70, 116), l.w - 24);
-            for (i, (name, _)) in rows.iter().take(m.capacity()).enumerate() {
+            let total = rows.len();
+            let end = (self.start_offset + m.capacity()).min(total);
+            let paged = aurora && total > m.capacity();
+            self.draw_text_bold(l.x + 12, l.y + 7, title, 12, if aurora { pal.text } else { (24, 70, 116) },
+                l.w.saturating_sub(if paged { 82 } else { 24 }));
+            if paged {
+                let position = format!("{}/{}", self.start_selected + 1, total);
+                self.draw_text_aa(l.x + l.w - 65, l.y + 7, &position, 11, pal.text_muted, 60);
+            }
+            for index in self.start_offset..end {
+                let (name, target) = &self.start_rows[index];
+                let name = if aurora && target.starts_with("C:/") {
+                    String::from(target.rsplit('/').next().unwrap_or(name.as_str()))
+                } else {
+                    name.clone()
+                };
+                let i = index - self.start_offset;
                 let r = m.listing(i);
-                if self.menu_hover == Some((false, 50 + i)) {
+                if self.menu_hover == Some((false, 50 + i)) || (aurora && index == self.start_selected) {
                     self.start_highlight(r, true);
                 }
                 qoi::blit_fit(
                     self.back_buf,
                     self.width,
                     self.height,
-                    &self.theme.winapp_mini,
+                    match self.start_rows[index].1.as_str() {
+                        "files" | "user" => &self.theme.folder,
+                        "notes" | "@NOTEPAD" => &self.theme.notepad,
+                        "@CONSOLE" => &self.theme.console_mini,
+                        "@INTERNET" | "@FIREFOX" => &self.theme.browser_mini,
+                        "@CONTROLPANEL" | "@PERSONALIZE" => &self.theme.control_mini,
+                        path if path.starts_with("C:/") => &self.theme.file,
+                        app if app.starts_with('@') => &self.theme.logo_mini,
+                        _ => &self.theme.winapp_mini,
+                    },
                     r.x + 6,
                     r.y + 4,
                     18,
                     18,
                 );
                 let is_match = !self.start_search.is_empty()
-                    && name.to_ascii_lowercase().contains(&self.start_search.to_ascii_lowercase());
+                    && name.to_lowercase().contains(&self.start_search.trim().to_lowercase());
                 if is_match {
-                    self.draw_text_bold(r.x + 32, r.y + 6, name, 12, (96, 52, 198), r.w - 36);
+                    self.draw_text_bold(r.x + 32, r.y + 6, &name, 12, if aurora { pal.text } else { (96, 52, 198) }, r.w - 36);
                 } else {
-                    self.draw_text_aa(r.x + 32, r.y + 6, name, 12, ink, r.w - 36);
+                    self.draw_text_aa(r.x + 32, r.y + 6, &name, 12, ink, r.w - 36);
                 }
             }
         } else {
@@ -527,7 +595,7 @@ impl Desktop {
                             "Yasmin Mail"
                         },
                         12,
-                        (100, 103, 106),
+                        if aurora { pal.text_muted } else { (100, 103, 106) },
                         r.w - 46,
                     );
                 } else {
@@ -714,7 +782,7 @@ impl Desktop {
             if aurora {
                 self.draw_text_aa(
                     b.x + 9,
-                    b.y + (b.h - 14) / 2,
+                    b.y + b.h.saturating_sub(14) / 2,
                     if i == 0 { &user } else { name },
                     12,
                     pal.text,
@@ -723,7 +791,7 @@ impl Desktop {
             } else {
                 self.draw_text_shadow(
                     b.x + 9,
-                    b.y + (b.h - 14) / 2,
+                    b.y + b.h.saturating_sub(14) / 2,
                     if i == 0 { &user } else { name },
                     12,
                     (255, 255, 255),
@@ -901,7 +969,7 @@ impl Desktop {
             }
             if self.all_programs_open || !self.start_search.is_empty() {
                 for i in 0..m.capacity() {
-                    if m.listing(i).contains(x, y) && i < self.start_listing().len() {
+                    if m.listing(i).contains(x, y) && self.start_offset + i < self.start_rows.len() {
                         return Some((false, 50 + i));
                     }
                 }
@@ -936,12 +1004,14 @@ impl Desktop {
         if !right && i == 90 {
             self.all_programs_open = !self.all_programs_open && self.start_search.is_empty();
             self.start_search.clear();
+            self.refresh_start_rows();
             self.redraw_all(sh);
             return Some(ClickAction::None);
         }
         if right && i == 4 {
             self.start_search.clear();
             self.all_programs_open = false;
+            self.refresh_start_rows();
             self.redraw_all(sh);
             return Some(ClickAction::None);
         }
@@ -955,12 +1025,16 @@ impl Desktop {
             }
             (true, i) => RIGHT[i].1.into(),
             (false, 50..) => self
-                .start_listing()
-                .get(i - 50)
+                .start_rows
+                .get(self.start_offset + i - 50)
                 .map(|a| a.1.clone())
                 .unwrap_or_default(),
             _ => LEFT[i].1.into(),
         };
+        self.activate_start_target(target, sh)
+    }
+
+    pub(super) fn activate_start_target(&mut self, target: String, sh: &Shell) -> Option<ClickAction> {
         self.dismiss_start();
         match target.as_str() {
             "user" => {

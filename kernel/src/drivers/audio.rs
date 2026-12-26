@@ -498,7 +498,8 @@ fn pcm16(bytes: &[u8]) -> Option<(&[u8], WavInfo)> {
             if size < 16 || bytes.get(off + 8..off + 10)? != [1, 0] { return None; }
             return Some((&bytes[info.data_offset..info.data_offset + info.data_len], info));
         }
-        off = off.checked_add(8 + size + (size & 1))?;
+        let step = size.checked_add(size & 1)?.checked_add(8)?;
+        off = off.checked_add(step)?;
     }
     None
 }
@@ -527,7 +528,9 @@ pub fn parse_wav(bytes: &[u8]) -> Option<WavInfo> {
             data_len = sz.min(bytes.len().saturating_sub(off));
             break;
         }
-        off = off.saturating_add(sz + (sz & 1));
+        let Some(step) = sz.checked_add(sz & 1) else { break; };
+        let Some(next_off) = off.checked_add(step) else { break; };
+        off = next_off;
     }
     if data_len == 0 { return None; }
     let bytes_per_sec = (sample_rate as usize) * (channels as usize) * ((bits_per_sample as usize) / 8).max(1);
