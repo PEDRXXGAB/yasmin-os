@@ -59,21 +59,24 @@ fn matches_drawer_query(label: &str, keywords: &str, query: &str) -> bool {
 }
 
 impl Desktop {
-    /// Bounding rectangle of the floating capsule dock centered at the bottom.
+    /// Bounding rectangle of the floating capsule dock centered at the bottom (responsive across 800x600 .. 1920x1080).
     pub(super) fn hyper_dock_rect(&self) -> WindowRect {
         let open_count = self.taskbar_order.len().min(6);
         let items = 1 /* launcher */ + DOCK_PINNED_COUNT + open_count + 1 /* quick settings */;
-        let w = (items * 44 + 28).min(self.width.saturating_sub(24));
-        let h = HYPER_DOCK_H;
+        let step = if self.width < 800 { 38 } else if self.width >= 1600 { 48 } else { 44 };
+        let w = (items * step + 28).min(self.width.saturating_sub(20));
+        let h = if self.width >= 1600 { HYPER_DOCK_H + 4 } else { HYPER_DOCK_H };
         let x = (self.width.saturating_sub(w)) / 2;
         let y = self.height.saturating_sub(h + HYPER_DOCK_MARGIN_B);
         WindowRect { x, y, w, h }
     }
 
-    /// Bounding rectangle of the centered Hyper App Drawer card.
+    /// Bounding rectangle of the centered Hyper App Drawer card (adapts gracefully to Full HD and compact screens).
     pub(super) fn hyper_drawer_rect(&self) -> WindowRect {
-        let w = 456usize.min(self.width.saturating_sub(40));
-        let h = 472usize.min(self.height.saturating_sub(HYPER_TOP_H + HYPER_DOCK_H + 34));
+        let target_w = if self.width >= 1600 { 520 } else { 456 };
+        let target_h = if self.height >= 960 { 510 } else { 472 };
+        let w = target_w.min(self.width.saturating_sub(32));
+        let h = target_h.min(self.height.saturating_sub(HYPER_TOP_H + HYPER_DOCK_H + 34));
         let x = (self.width.saturating_sub(w)) / 2;
         let dock = self.hyper_dock_rect();
         let y = dock.y.saturating_sub(h + 14).max(HYPER_TOP_H + 10);
@@ -140,15 +143,17 @@ impl Desktop {
             self.fill_aurora_round_rect(118, 10, 8, 8, pal.accent, 255, 4);
         }
 
-        // Center Workspace Overview pill ("Áreas")
-        let ov_w = 72usize;
-        let ov_x = (w.saturating_sub(ov_w)) / 2;
-        let ov_hot = self.visual.overview || (self.cursor_x >= ov_x && self.cursor_x < ov_x + ov_w && self.cursor_y < HYPER_TOP_H);
-        if ov_hot {
-            self.fill_aurora_round_rect(ov_x, 4, ov_w, HYPER_TOP_H - 8, if self.visual.overview { pal.accent_soft } else { (46, 52, 76) }, 228, 10);
+        // Center Workspace Overview pill ("Área X") — hidden only on ultra-narrow screens
+        if w >= 560 {
+            let ov_w = 72usize;
+            let ov_x = (w.saturating_sub(ov_w)) / 2;
+            let ov_hot = self.visual.overview || (self.cursor_x >= ov_x && self.cursor_x < ov_x + ov_w && self.cursor_y < HYPER_TOP_H);
+            if ov_hot {
+                self.fill_aurora_round_rect(ov_x, 4, ov_w, HYPER_TOP_H - 8, if self.visual.overview { pal.accent_soft } else { (46, 52, 76) }, 228, 10);
+            }
+            let ov_lbl = format!("Área {}", self.active_workspace + 1);
+            self.draw_text_bold(ov_x + 16, 7, &ov_lbl, 11, (226, 232, 248), 52);
         }
-        let ov_lbl = format!("Área {}", self.active_workspace + 1);
-        self.draw_text_bold(ov_x + 16, 7, &ov_lbl, 11, (226, 232, 248), 52);
 
         // Right status pill (click opens Quick Settings)
         let pill_w = 132usize;
@@ -215,13 +220,11 @@ impl Desktop {
         let fill_w = ((cw - 36) * bat.min(100)) / 100;
         self.fill_aurora_round_rect(x + 18, y2 + 54, fill_w.max(8), 10, pal.accent, 255, 5);
         let mode_lbl = if self.hyper_reduced_fx {
-            "Modo Ultra-Leve ativo"
-        } else if self.dark_theme {
-            "Tema Escuro • GPU suave"
+            format!("Ultra-Leve • {}x{}", self.width, self.height)
         } else {
-            "Tema Claro • GPU suave"
+            format!("Hyper • {}x{} • {}", self.width, self.height, if self.dark_theme { "Escuro" } else { "Claro" })
         };
-        self.draw_text_aa(x + 18, y2 + 76, mode_lbl, 11, (168, 176, 204), 180);
+        self.draw_text_aa(x + 18, y2 + 76, &mode_lbl, 11, (168, 176, 204), 184);
 
         // Card 3: Quick action pills
         let y3 = y2 + c2_h + 14;
@@ -622,6 +625,8 @@ impl Desktop {
                 self.redraw_all(sh);
                 return Some(ClickAction::None);
             }
+        // Also make center pill click guarded by width
+        if self.width >= 560 {
             let ov_w = 72usize;
             let ov_x = (self.width.saturating_sub(ov_w)) / 2;
             if mx >= ov_x && mx < ov_x + ov_w {
@@ -632,6 +637,7 @@ impl Desktop {
                 self.redraw_all(sh);
                 return Some(ClickAction::None);
             }
+        }
             return Some(ClickAction::None);
         }
 
