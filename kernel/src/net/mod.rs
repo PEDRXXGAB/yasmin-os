@@ -148,6 +148,39 @@ pub fn firewall_blocked_count() -> u64 {
 
 pub fn firewall_allowed_count() -> u64 { FIREWALL_ALLOWED_COUNT.load(core::sync::atomic::Ordering::Relaxed) }
 
+/// Serialize current firewall state and rules in a compact INI format for `C:\YASMIN\FIREWALL.INI`.
+#[allow(dead_code)]
+pub fn export_firewall_rules_ini() -> String {
+    let mut out = String::new();
+    out.push_str(if is_firewall_enabled() { "ENABLED=1\n" } else { "ENABLED=0\n" });
+    for r in FIREWALL_RULES.lock().iter() {
+        let dir = if r.direction == FW_INBOUND { "IN" } else { "OUT" };
+        let act = if r.allow { "ALLOW" } else { "DENY" };
+        out.push_str(&format!("RULE={}|{}|{}|{}\n", r.app, dir, r.port, act));
+    }
+    out
+}
+
+/// Restore firewall rules parsed from `C:\YASMIN\FIREWALL.INI` (malformed lines safely ignored).
+#[allow(dead_code)]
+pub fn import_firewall_rules_ini(raw: &str) {
+    for line in raw.lines() {
+        let line = line.trim();
+        if let Some(v) = line.strip_prefix("ENABLED=") {
+            set_firewall_enabled(v.trim() == "1");
+        } else if let Some(spec) = line.strip_prefix("RULE=") {
+            let mut it = spec.split('|');
+            if let (Some(app), Some(dir), Some(port_s), Some(act)) = (it.next(), it.next(), it.next(), it.next()) {
+                if let Ok(port) = port_s.trim().parse::<u16>() {
+                    let inbound = dir.trim().eq_ignore_ascii_case("IN");
+                    let allow = act.trim().eq_ignore_ascii_case("ALLOW");
+                    let _ = set_firewall_rule(app.trim(), inbound, port, allow);
+                }
+            }
+        }
+    }
+}
+
 pub fn firewall_events() -> Vec<FirewallEvent> { FIREWALL_EVENTS.lock().iter().cloned().collect() }
 
 pub fn tracked_connections() -> Vec<TrackedConnection> { CONNECTIONS.lock().clone() }

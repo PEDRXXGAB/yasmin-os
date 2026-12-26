@@ -1,4 +1,4 @@
-# Arquitetura Técnica — Yasmin OS (v1.0.0-rc.2)
+# Arquitetura Técnica — Yasmin OS (v1.0.0-rc.3)
 
 ## Camadas do Kernel Híbrido
 ```text
@@ -36,3 +36,11 @@
 ## Pilha de Rede
 - Suporta **Intel `e1000`/`e1000e`** (MMIO DMA) e **VirtIO-Net Legacy/Transitional** (`1AF4:1000`, virtqueues RX/TX split 0.9.5 em I/O BAR0).
 - Camada de seleção unificada em `net/mod.rs` (`nic_send_frame`, `nic_recv_frame`, `nic_link_up`).
+
+## Segurança e Integridade
+- Processos Ring 3 usam CR3 isolado, páginas W^X e políticas `pledge`/`unveil`.
+- Pacotes locais mantêm SHA-256 em `C:\YASMIN\PKG.INI` e bloqueiam alterações cujo conteúdo não corresponda ao hash registrado.
+- Antes de gravar uma mudança em `PKG.INI`, o kernel preserva uma cópia em `C:\YASMIN\PKG.BAK`; falhas de escrita restauram essa cópia.
+- Pacotes `.deb` passam por validação de arquitetura, metadados, path traversal e scripts de manutenção antes da instalação.
+- TLS usa certificados raiz curados e verificadores persistidos em `net/tls_verify.rs`; atualizações da trust store devem ocorrer com revisão e hash do artefato.
+- A Central de Backup restaura estado persistido em `C:\YASMIN\BACKUP.INI` para os principais arquivos de configuração do sistema.

@@ -122,6 +122,7 @@ impl Desktop {
         }
     }
     pub(super) fn draw_glass_controls(&mut self, x: usize, y: usize, w: usize) {
+        let pal = self.ui_palette();
         let width = w.saturating_sub(218);
         for (i, (label, value)) in [
             ("Transparência", self.aero.transparency as usize),
@@ -131,24 +132,24 @@ impl Desktop {
         .enumerate()
         {
             let top = y + 32 * i;
-            self.draw_text_bold(x + 18, top, label, 12, (31, 82, 133), 112);
-            self.fill_rect(x + 140, top + 6, width, 5, (187, 202, 220));
+            self.draw_text_bold(x + 18, top, label, 12, pal.text, 112);
+            self.fill_rect(x + 140, top + 6, width, 5, pal.border);
             let filled = width * value / 100;
-            self.fill_rect(x + 140, top + 6, filled, 5, (124, 78, 224));
+            self.fill_rect(x + 140, top + 6, filled, 5, pal.accent);
             self.fill_vgrad(
                 x + 135 + filled,
                 top,
                 11,
                 17,
-                (176, 134, 255),
-                (98, 52, 186),
+                pal.accent_hover,
+                pal.accent,
             );
             let text = if i == 0 {
                 format!("{}%", value)
             } else {
                 format!("{} px", value / 10)
             };
-            self.draw_text_bold(x + w - 63, top, &text, 12, (37, 76, 113), 58);
+            self.draw_text_bold(x + w - 63, top, &text, 12, pal.text, 58);
         }
     }
     pub(super) fn glass_click(
@@ -171,6 +172,7 @@ impl Desktop {
         } else {
             return false;
         };
+        self.capture_draft();
         self.aero.slider = Some((x + 140, width, blur));
         self.update_slider(mx, sh);
         true

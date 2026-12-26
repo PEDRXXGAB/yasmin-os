@@ -1,6 +1,6 @@
 use super::overlay::{ContextAction, ContextItem};
 use super::{
-    Desktop, DirEntry, ExplorerState, KeyEvent, Shell, WinMessageBox, WindowRect, fat32,
+    Desktop, DirEntry, ExplorerState, KeyEvent, Shell, WinMessageBox, WindowId, WindowRect, fat32,
     gfx, qoi,
 };
 use alloc::{format, string::String, vec, vec::Vec};
@@ -128,12 +128,12 @@ impl ExplorerState {
         }
     }
     fn filter_entries(&mut self) {
-        let q = self.view.query.to_ascii_uppercase();
+        let q = self.view.query.to_uppercase();
         let mut ids: Vec<_> = self
             .entries
             .iter()
             .enumerate()
-            .filter(|(_, e)| q.is_empty() || self.label(e).to_ascii_uppercase().contains(&q))
+            .filter(|(_, e)| q.is_empty() || self.label(e).to_uppercase().contains(&q))
             .map(|(i, _)| i)
             .collect();
         let v = &mut self.view;
@@ -152,6 +152,8 @@ impl ExplorerState {
                     .then(if v.descending { cmp.reverse() } else { cmp })
             });
         }
+        v.selected = v.selected.filter(|id| ids.contains(id));
+        v.click_tick = 0;
         v.visible = ids;
         v.hover = None;
         self.scroll_offset = 0;
@@ -173,10 +175,14 @@ impl ExplorerState {
     fn step(&mut self, delta: isize) {
         let old = self.view.current;
         let pos = old.saturating_add_signed(delta);
+        if pos == old { return; }
         if let Some(path) = self.view.history.get(pos).cloned() {
             self.view.current = pos;
             if !self.navigate(&path) {
                 self.view.current = old;
+            } else if !self.view.query.is_empty() {
+                self.view.query.clear();
+                self.filter_entries();
             }
         }
     }
@@ -213,13 +219,14 @@ struct Layout {
 }
 impl Layout {
     fn new(x: usize, y: usize, w: usize, h: usize, mode: u8) -> Self {
-        let details = if w >= 690 { 181 } else { 0 };
+        let details = if w >= 690 && h >= 285 { 181 } else { 0 };
         let nav = 162.min(w / 3);
         let list = x + nav + 2;
         let width = w.saturating_sub(nav + 19 + details);
-        let foot = y + h - if h >= 385 { 74 } else { 51 };
+        let foot = y + h.saturating_sub(if h >= 385 { 74 } else { 51 });
         let top = y + if mode == 0 { 55 } else { 34 };
-        let (cols,row)=match mode { 1=>((width/150).max(1),27),2=>((width/112).max(1),86),_=>(1,26) };
+        let (cols,mut row): (usize, usize) = match mode { 1=>((width/150).max(1),27),2=>((width/112).max(1),86),_=>(1,26) };
+        if mode == 2 { row = row.min(foot.saturating_sub(top).max(1)); }
         let rows = foot.saturating_sub(top) / row;
         Self {
             x,
@@ -265,6 +272,13 @@ impl Layout {
             h: 27,
         }
     }
+    fn tree_item(&self, i: usize) -> Option<WindowRect> {
+        let header = self.y + 247;
+        let y = header + 30 + i * 24;
+        (header + 95 < self.foot && y + 23 < self.foot).then_some(WindowRect {
+            x: self.x + 2, y, w: self.nav.saturating_sub(2), h: 24,
+        })
+    }
     fn column(&self, i: usize) -> WindowRect {
         let points = [0, self.width * 48 / 100, self.width * 78 / 100, self.width];
         WindowRect {
@@ -277,16 +291,21 @@ impl Layout {
 }
 impl Desktop {
     fn explorer_layout(&self, r: WindowRect) -> Layout {
+        let top = self.window_top_chrome_h(WindowId::Explorer);
         Layout::new(
             r.x + 8,
-            r.y + 64,
-            r.w - 16,
-            r.h - 72,
+            r.y + top,
+            r.w.saturating_sub(16),
+            r.h.saturating_sub(top + 8),
             self.explorer.view.mode,
         )
     }
     pub(super) fn select_explorer_entry(&mut self,idx:usize)->bool {
         let v=&mut self.explorer.view;
+        v.searching = false;
+        v.editing_addr = false;
+        v.addr_select_all = false;
+        v.addr_error = None;
         let now=crate::arch::idt::ticks();
         let open=v.selected==Some(idx) && v.click_tick!=0 && now.saturating_sub(v.click_tick)<=48;
         v.selected=Some(idx);
@@ -296,6 +315,7 @@ impl Desktop {
 
     pub(super) fn explorer_entry_at(&self, r: WindowRect, x: usize, y: usize) -> Option<usize> {
         let l = self.explorer_layout(r);
+        if l.w < 310 || l.foot < l.y + 119 { return None; }
         let cw = l.width / l.cols;
         if cw == 0
             || x < l.list
@@ -459,12 +479,13 @@ impl Desktop {
         let sx = r.x + r.w - 10 - 196.min(r.w / 4);
         let ax = r.x + 69;
         let avail = (sx.saturating_sub(35)).saturating_sub(ax + 26);
-        let ell_w = self.font.measure_width("...", 12) + 18;
+        let px = self.scale_px(12) as u16;
+        let ell_w = self.font.measure_width("...", px) + 18;
         let total = parts.len();
         let mut space = avail;
         let mut rows = Vec::new();
         for (name, path) in parts.into_iter().rev() {
-            let width = self.font.measure_width(&name, 12) + 20;
+            let width = self.font.measure_width(&name, px) + 20;
             if width > space && !rows.is_empty() {
                 break;
             }
@@ -482,9 +503,12 @@ impl Desktop {
             while rows.len() > 1 && rows.iter().map(|c| c.w).sum::<usize>() + ell_w > avail {
                 rows.pop();
             }
+            if let Some(last) = rows.first_mut() {
+                last.w = last.w.min(avail.saturating_sub(ell_w));
+            }
             rows.push(Crumb {
                 x: 0,
-                w: ell_w.min(avail.max(24)),
+                w: ell_w.min(avail),
                 name: String::from("..."),
                 path: self.explorer.cwd_path.clone(),
                 ellipsis: true,
@@ -498,8 +522,21 @@ impl Desktop {
         }
         rows
     }
+    // Keep the insertion point visible without splitting UTF-8 characters.
+    fn explorer_edit_tail<'a>(&mut self, text: &'a str, width: usize) -> &'a str {
+        let px = self.scale_px(12) as u16;
+        let mut used = 0;
+        let mut start = text.len();
+        for (index, ch) in text.char_indices().rev() {
+            used += self.font.get_glyph_ex(ch, px, false).advance.max(0) as usize;
+            if used > width { break; }
+            start = index;
+        }
+        &text[start..]
+    }
+
     pub(super) fn draw_explorer_navigation(&mut self, r: WindowRect) {
-        let y = r.y + if self.is_aurora() { 36 } else { 32 };
+        let y = r.y + self.window_top_chrome_h(WindowId::Explorer) - 32;
         let sx = r.x + r.w - 10 - 196.min(r.w / 4);
         let ax = r.x + 69;
         let active = self.explorer.view.searching;
@@ -589,14 +626,15 @@ impl Desktop {
             let tx = ax + 26;
             let text_col = if aurora { pal.text } else if self.dark_theme { (245, 242, 255) } else { (20, 18, 36) };
             let shown = if addr_sel {
-                let tw = self.font.measure_width(&addr_input, 12).min(max_w);
-                self.fill_rect_alpha(tx - 2, y + 3, tw + 4, 18, if aurora { pal.accent } else { (124, 78, 224) }, 170);
+                let tw = self.font.measure_width(&addr_input, self.scale_px(12) as u16).min(max_w);
+                self.fill_rect_alpha(tx - 2, y + 3, tw + 4, 18, if aurora { pal.selection() } else { (124, 78, 224) }, 255);
                 addr_input.clone()
             } else {
                 format!("{}|", addr_input)
             };
-            let draw_col = if addr_sel { (255, 255, 255) } else { text_col };
-            self.draw_text_aa(tx, y + 5, &shown, 12, draw_col, max_w);
+            let draw_col = if addr_sel && !aurora { (255, 255, 255) } else { text_col };
+            let visible = self.explorer_edit_tail(&shown, max_w);
+            self.draw_text_aa(tx, y + 5, visible, 12, draw_col, max_w);
         } else {
             let crumbs = self.crumbs(r);
             let last_idx = crumbs.len().saturating_sub(1);
@@ -657,10 +695,11 @@ impl Desktop {
         } else {
             q
         };
+        let visible = if active { self.explorer_edit_tail(&text, end - sx - 15) } else { text.as_str() };
         self.draw_text_aa(
             sx + 7,
             y + 5,
-            &text,
+            visible,
             12,
             if aurora { if active { pal.text } else { pal.text_muted } }
             else if active { (12, 37, 60) } else { (77, 102, 120) },
@@ -679,18 +718,26 @@ impl Desktop {
         let max_w = sx.saturating_sub(ax + 6);
         let ew = (self.font.measure_width(&err, 11) + 26).min(max_w);
         let ex = ax;
-        let ey = r.y + 57;
+        let ey = r.y + self.window_top_chrome_h(WindowId::Explorer) - 7;
         self.fill_rect_alpha(ex, ey, ew, 22, (192, 56, 70), 242);
         self.fill_rect_alpha(ex + 1, ey + 1, ew - 2, 20, (56, 16, 24), 246);
         self.draw_text_bold(ex + 7, ey + 4, "!", 12, (255, 192, 198), 10);
         self.draw_text_aa(ex + 18, ey + 5, &err, 11, (255, 234, 238), ew - 22);
     }
 
-    pub(super) fn explorer_navigation_click(&mut self, x: usize, r: WindowRect, sh: &Shell) {
+    pub(super) fn explorer_navigation_click(&mut self, x: usize, y: usize, r: WindowRect, sh: &Shell) {
+        let top = r.y + self.window_top_chrome_h(WindowId::Explorer) - 32;
+        if !(top - 1..top + 25).contains(&y) { return; }
+        let back = (r.x + 9..r.x + 35).contains(&x);
+        let forward = (r.x + 37..r.x + 63).contains(&x);
+        let view = &self.explorer.view;
+        if (back && view.current == 0) || (forward && view.current + 1 >= view.history.len()) {
+            return;
+        }
         let sx = r.x + r.w - 10 - 196.min(r.w / 4);
         let ax = r.x + 69;
         self.explorer.view.searching = false;
-        if x >= sx {
+        if (sx..r.x + r.w - 10).contains(&x) {
             self.explorer.view.editing_addr = false;
             self.explorer.view.addr_error = None;
             if x >= r.x + r.w - 36 && !self.explorer.view.query.is_empty() {
@@ -699,19 +746,19 @@ impl Desktop {
             } else {
                 self.explorer.view.searching = true;
             }
-        } else if x < r.x + 36 {
+        } else if back {
             self.explorer.view.editing_addr = false;
             self.explorer.view.addr_error = None;
             self.explorer.step(-1);
-        } else if x < r.x + 66 {
+        } else if forward {
             self.explorer.view.editing_addr = false;
             self.explorer.view.addr_error = None;
             self.explorer.step(1);
-        } else if x >= sx - 31 {
+        } else if (sx - 31..sx - 6).contains(&x) {
             self.explorer.view.editing_addr = false;
             self.explorer.view.addr_error = None;
             self.explorer.refresh();
-        } else if x >= ax {
+        } else if (ax..sx - 31).contains(&x) {
             if self.explorer.view.editing_addr {
                 self.explorer.view.addr_select_all = false;
             } else {
@@ -812,8 +859,10 @@ impl Desktop {
     }
     fn draw_file_preview(&mut self,e:&DirEntry,x:usize,y:usize,w:usize,h:usize)->bool {
         if e.is_dir || e.size>768*1024 || w==0 || h==0{return false;}
-        let ext=e.name.rsplit('.').next().unwrap_or_default();
-        if !matches!(ext,"QOI"|"BMP"|"PNG"){return false;}
+        let suffix = e.name.rsplit('.').next().unwrap_or_default();
+        let Some(ext) = ["QOI", "BMP", "PNG"].into_iter().find(|s| suffix.eq_ignore_ascii_case(s)) else {
+            return false;
+        };
         let dir=self.explorer.cwd_cluster;
         let index=if let Some(index)=self.file_previews.iter().position(|p|
             p.directory==dir && p.entry.name==e.name && p.entry.first_cluster==e.first_cluster
@@ -847,22 +896,28 @@ impl Desktop {
         let y=l.y+30;
         let w=l.details;
         let body=l.foot-y;
-        self.fill_vgrad(x,y,w,body,(244,250,255),(219,233,246));
-        self.fill_rect(x,y,1,body,(158,187,212));
-        self.draw_text_bold(x+12,y+9,"Prévia e detalhes",13,(19,65,112),w-24);
+        let pal = self.ui_palette();
+        let (top_bg, bottom_bg, edge, title, ink, secondary, preview) = if self.is_aurora() || self.is_hyper() {
+            (pal.sidebar, pal.sidebar, pal.border, pal.text, pal.text, pal.text_muted, pal.surface)
+        } else {
+            ((244,250,255), (219,233,246), (158,187,212), (19,65,112),
+             (31,55,80), (70,95,120), (252,254,255))
+        };
+        self.fill_vgrad(x, y, w, body, top_bg, bottom_bg);
+        self.fill_rect(x, y, 1, body, edge);
+        self.draw_text_bold(x+12, y+9, "Prévia e detalhes", 13, title, w-24);
         let Some(entry)=self.explorer.view.selected.and_then(|i|self.explorer.entries.get(i)).cloned() else {
-            self.draw_text_aa(x+12,y+47,"Selecione um item.",12,(70,95,120),w-24);
+            self.draw_text_aa(x+12,y+47,"Selecione um item.",12,secondary,w-24);
             return;
         };
         let preview_h=body.saturating_sub(149).clamp(44,115);
-        self.fill_rect(x+11,y+35,w-22,preview_h,(167,193,218));
-        self.fill_rect(x+12,y+36,w-24,preview_h-2,(252,254,255));
+        self.fill_rect(x+11,y+35,w-22,preview_h,edge);
+        self.fill_rect(x+12,y+36,w-24,preview_h-2,preview);
         if !self.draw_file_preview(&entry,x+15,y+38,w-30,preview_h-6) {
             let size=preview_h.saturating_sub(12).min(54);
             self.file_symbol(&entry,x+(w-size)/2,y+35+(preview_h-size)/2,size);
         }
         let top=y+preview_h+45;
-        let ink=(31,55,80);
         self.draw_text_bold(x+12,top,&self.explorer.label(&entry),12,ink,w-24);
         self.draw_text_aa(x+12,top+22,kind(&entry),11,ink,w-24);
         if !entry.is_dir{
@@ -884,7 +939,7 @@ impl Desktop {
         let white = if aurora { pal.surface } else { (253, 254, 255) };
         let ink = if aurora { pal.text } else { (21, 42, 65) };
         let muted = if aurora { pal.text_muted } else { (73, 101, 125) };
-        let blue = if aurora { pal.accent } else { (23, 77, 141) };
+        let blue = if aurora { pal.text } else { (23, 77, 141) };
         self.fill_rect(x + 1, y + 1, w - 2, h - 2, white);
         if aurora {
             self.fill_rect(x + 1, y + 1, w - 2, 29, pal.header);
@@ -1018,10 +1073,8 @@ impl Desktop {
                 .iter()
                 .enumerate()
             {
-                let ty = tree + 30 + i * 24;
-                if ty + 23 >= l.foot {
-                    break;
-                }
+                let Some(item) = l.tree_item(i) else { break; };
+                let ty = item.y;
                 let tx = x + 10 + i.min(2) * 13;
                 for d in 0..4 {
                     self.fill_rect(tx + d, ty + 9 + d, 7 - 2 * d, 1, muted);
@@ -1050,13 +1103,13 @@ impl Desktop {
                 top,
                 l.width + 16,
                 24,
-                (254, 255, 255),
-                (235, 243, 250),
+                if aurora { pal.header } else { (254, 255, 255) },
+                if aurora { pal.header } else { (235, 243, 250) },
             );
-            self.fill_rect(l.list, top + 24, l.width + 16, 1, (201, 216, 228));
+            self.fill_rect(l.list, top + 24, l.width + 16, 1, if aurora { pal.border } else { (201, 216, 228) });
             for (i, label) in ["Nome", "Tipo", "Tamanho"].iter().enumerate() {
                 let b = l.column(i);
-                self.fill_rect(b.x + b.w - 1, b.y + 2, 1, 20, (209, 222, 232));
+                self.fill_rect(b.x + b.w - 1, b.y + 2, 1, 20, if aurora { pal.border } else { (209, 222, 232) });
                 self.draw_text_aa(b.x + 8, b.y + 5, label, 12, muted, b.w - 10);
                 if self.explorer.view.column == i + 1 {
                     for d in 0..4 {
@@ -1106,7 +1159,14 @@ impl Desktop {
             let b = l.cell(i);
             let is_sel = self.explorer.view.selected == Some(id);
             let is_hov = self.explorer.view.hover == Some(id);
-            if is_sel || is_hov {
+            if aurora && (is_sel || is_hov) {
+                let fill = if is_sel { pal.selection() } else { pal.surface_hover() };
+                self.fill_aurora_round_rect(b.x + 2, b.y, b.w - 4, b.h - 1, fill, 255,
+                    super::aurora::metrics::CONTROL_RADIUS);
+                if is_sel {
+                    self.fill_rect(b.x + 2, b.y + 5, 3, b.h - 10, pal.accent);
+                }
+            } else if is_sel || is_hov {
                 gfx::draw_vista_selection_pill(
                     self.back_buf,
                     self.width,
@@ -1119,11 +1179,13 @@ impl Desktop {
                 );
             }
             if mode==2 {
-                if !self.draw_file_preview(&e,b.x+6,b.y+3,b.w-12,61) {
-                    self.file_symbol(&e,b.x+(b.w-54)/2,b.y+5,54);
+                let image_h = b.h.saturating_sub(25);
+                if !self.draw_file_preview(&e, b.x + 6, b.y + 3, b.w - 12, image_h) {
+                    let size = image_h.min(54);
+                    self.file_symbol(&e, b.x + (b.w - size) / 2, b.y + 3 + (image_h - size) / 2, size);
                 }
-                let tw=self.font.measure_width(&label,11).min(b.w-8);
-                self.draw_text_aa(b.x+(b.w-tw)/2,b.y+68,&label,11,ink,b.w-8);
+                let tw = self.font.measure_width(&label, self.scale_px(11) as u16).min(b.w - 8);
+                self.draw_text_aa(b.x + (b.w - tw) / 2, b.y + b.h - 18, &label, 11, ink, b.w - 8);
             } else if mode==1 {
                 self.file_symbol(&e,b.x+6,b.y+3,20);
                 self.draw_text_aa(b.x+31,b.y+6,&label,12,ink,b.w-35);
@@ -1135,7 +1197,7 @@ impl Desktop {
                 if !e.is_dir {
                     let s = l.column(2);
                     let size = format!("{} KB", e.size.div_ceil(1024));
-                    let sw = self.font.measure_width(&size, 12).min(s.w - 10);
+                    let sw = self.font.measure_width(&size, self.scale_px(12) as u16).min(s.w - 10);
                     self.draw_text_aa(s.x + s.w - sw - 7, b.y + 6, &size, 12, muted, sw + 3);
                 }
             }
@@ -1144,31 +1206,36 @@ impl Desktop {
             let ht = l.foot - l.top;
             let th = (ht * l.rows / (limit + l.rows)).max(20);
             let sy = l.top + (ht - th) * offset / limit;
-            self.fill_rect(l.list + l.width, l.top, 15, ht, (235, 241, 247));
-            self.fill_rect(l.list + l.width, sy, 15, th, (138, 168, 194));
-            self.fill_vgrad(
-                l.list + l.width + 1,
-                sy + 1,
-                13,
-                th - 2,
-                (235, 248, 255),
-                (161, 200, 230),
-            );
-            for d in 0..3 {
-                self.fill_rect(l.list + l.width + 4, sy + th / 2 + d * 2 - 2, 7, 1, muted);
+            if aurora {
+                self.fill_rect(l.list + l.width, l.top, 15, ht, pal.surface_alt);
+                self.fill_aurora_round_rect(l.list + l.width + 4, sy, 7, th, pal.text_muted, 200, 3);
+            } else {
+                self.fill_rect(l.list + l.width, l.top, 15, ht, (235, 241, 247));
+                self.fill_rect(l.list + l.width, sy, 15, th, (138, 168, 194));
+                self.fill_vgrad(
+                    l.list + l.width + 1,
+                    sy + 1,
+                    13,
+                    th - 2,
+                    (235, 248, 255),
+                    (161, 200, 230),
+                );
+                for d in 0..3 {
+                    self.fill_rect(l.list + l.width + 4, sy + th / 2 + d * 2 - 2, 7, 1, muted);
+                }
             }
         }
         if l.details>0 { self.draw_file_details(&l); }
         let fy = l.foot;
         let fh = y + h - fy;
-        self.fill_rect(x + 1, fy, w - 2, 1, (155, 188, 211));
+        self.fill_rect(x + 1, fy, w - 2, 1, if aurora { pal.border } else { (155, 188, 211) });
         self.fill_vgrad(
             x + 1,
             fy + 2,
             w - 2,
             fh - 3,
-            (235, 247, 254),
-            (180, 214, 240),
+            if aurora { pal.header } else { (235, 247, 254) },
+            if aurora { pal.header } else { (180, 214, 240) },
         );
         let sz = (fh - 8).min(58);
         let mid = fy + fh / 2;
@@ -1223,10 +1290,15 @@ impl Desktop {
     }
     pub(super) fn explorer_click(&mut self, r: WindowRect, x: usize, y: usize, sh: &Shell) {
         let l = self.explorer_layout(r);
+        if l.w < 310 || l.foot < l.y + 119 { return; }
         self.explorer.view.searching = false;
         self.explorer.view.editing_addr = false;
         self.explorer.view.addr_error = None;
         self.explorer.view.hover = None;
+        self.explorer.view.click_tick = 0;
+        if (l.list..l.list + l.width).contains(&x) && (l.top..l.foot).contains(&y) {
+            self.explorer.view.selected = None;
+        }
         for i in 0..COMMANDS.len() {
             let b = l.command(i);
             if b.x + b.w > l.x + l.w - 8 || !b.contains(x, y) {
@@ -1295,16 +1367,11 @@ impl Desktop {
                 return;
             }
         }
-        let tree = l.y + 247;
-        if x < l.list && tree + 65 < l.foot && y >= tree && y < l.foot {
-            let i = (y - tree) / 24;
-            if tree + i * 24 + 23 < l.foot {
-                match i {
-                    0 | 1 => self.explorer.go_root(),
-                    2 => self.explorer.open_root_subdir("USERS"),
-                    3 => self.explorer.open_root_subdir("YASMIN"),
-                    _ => {}
-                }
+        if let Some(i) = (0..4).find(|&i| l.tree_item(i).is_some_and(|b| b.contains(x, y))) {
+            match i {
+                0 | 1 => self.explorer.go_root(),
+                2 => self.explorer.open_root_subdir("USERS"),
+                _ => self.explorer.open_root_subdir("YASMIN"),
             }
         } else if x >= l.list + l.width && x < l.list+l.width+16 && y >= l.top && y < l.foot {
             let max = l.limit(self.explorer.view.visible.len());

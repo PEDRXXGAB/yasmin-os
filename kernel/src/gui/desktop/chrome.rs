@@ -181,15 +181,23 @@ impl Desktop {
             let addr_x = r.x + 70;
             let srch_w = 158usize.min(r.w / 4);
             let addr_w = r.w.saturating_sub(78 + srch_w + 16);
-            self.fill_rect_alpha(addr_x, nav_y + 2, addr_w, 22, (48, 86, 118), 165);
-            self.fill_rect_alpha(addr_x + 1, nav_y + 3, addr_w.saturating_sub(2), 20, (255, 255, 255), 218);
+            let modern = self.is_aurora() || self.is_hyper();
+            let pal = self.ui_palette();
+            let (bar_bd, bar_bg, bar_fg, bar_mut) = if modern {
+                (pal.border, pal.surface, pal.text, pal.text_muted)
+            } else {
+                ((48, 86, 118), (255, 255, 255), (20, 44, 72), (83, 99, 114))
+            };
+            let bar_alpha = if modern { 248 } else { 218 };
+            self.fill_rect_alpha(addr_x, nav_y + 2, addr_w, 22, bar_bd, if modern { 255 } else { 165 });
+            self.fill_rect_alpha(addr_x + 1, nav_y + 3, addr_w.saturating_sub(2), 20, bar_bg, bar_alpha);
             let breadcrumb=String::from("Sistema e Manutenção  >  Central de Boas-Vindas");
-            self.draw_text_aa(addr_x + 10, nav_y + 6, &breadcrumb, super::aurora::metrics::FONT_SMALL, (20, 44, 72), addr_w.saturating_sub(18));
+            self.draw_text_aa(addr_x + 10, nav_y + 6, &breadcrumb, super::aurora::metrics::FONT_SMALL, bar_fg, addr_w.saturating_sub(18));
 
             let sx = addr_x + addr_w + 6;
-            self.fill_rect_alpha(sx, nav_y + 2, srch_w, 22, (48, 86, 118), 165);
-            self.fill_rect_alpha(sx + 1, nav_y + 3, srch_w.saturating_sub(2), 20, (255, 255, 255), 224);
-            self.draw_text_aa(sx + 9, nav_y + 6, "Pesquisar", super::aurora::metrics::FONT_SMALL, (83, 99, 114), srch_w.saturating_sub(28));
+            self.fill_rect_alpha(sx, nav_y + 2, srch_w, 22, bar_bd, if modern { 255 } else { 165 });
+            self.fill_rect_alpha(sx + 1, nav_y + 3, srch_w.saturating_sub(2), 20, bar_bg, bar_alpha);
+            self.draw_text_aa(sx + 9, nav_y + 6, "Pesquisar", super::aurora::metrics::FONT_SMALL, bar_mut, srch_w.saturating_sub(28));
             let (lx, ly) = ((sx + srch_w - 15) as i32, (nav_y + 11) as i32);
             for d in 0..5 {
                 gfx::blend_px(self.back_buf, self.width, self.height, lx + d, ly - 4, (54, 126, 188), 240);

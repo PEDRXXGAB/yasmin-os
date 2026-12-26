@@ -170,9 +170,9 @@ struct Panel {
     footer: usize,
 }
 impl Panel {
-    fn new(x: usize, y: usize, w: usize, h: usize) -> Self {
+    fn new(x: usize, y: usize, w: usize, h: usize, aurora: bool) -> Self {
         let grid_w = (w * 45 / 100).max(156);
-        let footer = y + h - 156;
+        let footer = y + h - if aurora || h < 414 { 12 } else { 156 };
         let column_y = y + 76;
         let column_h = footer - column_y - 24;
         Self {
@@ -192,6 +192,17 @@ impl Panel {
             footer,
         }
     }
+    fn inline_glass(&self) -> bool {
+        self.footer + 156 <= self.body.y + self.body.h
+    }
+
+    fn glass_layout(&mut self) {
+        self.footer = self.body.y + 176;
+        self.preview = WindowRect {
+            x: self.body.x + 16, y: self.body.y + 71, w: self.body.w - 32, h: 96,
+        };
+    }
+
     fn card(&self, i: usize) -> WindowRect {
         let w = (self.grid.w - 12) / 3;
         let h = (self.grid.h - 12) / 3;
@@ -303,15 +314,27 @@ impl Panel {
 impl Desktop {
     pub(super) fn gallery_button(&mut self, r: WindowRect, label: &str, selected: bool) {
         let hovered = r.contains(self.cursor_x, self.cursor_y);
-        crate::gui::gfx::draw_yasmin_pill(
-            self.back_buf, self.width, self.height, r.x, r.y, r.w, r.h,
-            selected, hovered, self.dark_theme,
-        );
-        let fg = if self.dark_theme { (242, 229, 255) } else { (58, 34, 96) };
-        let tw = self.font.measure_width(label, 11).min(r.w.saturating_sub(8));
+        let fg = if self.is_aurora() {
+            let pal = self.ui_palette();
+            let pressed = hovered && self.aurora_control_pressed(r);
+            let edge = if selected || hovered { pal.accent } else { pal.border };
+            let fill = if pressed { crate::gui::gfx::lerp_rgb(pal.accent_soft, pal.accent, 65) }
+                else if selected || hovered { pal.accent_soft } else { pal.surface };
+            self.fill_aurora_round_rect(r.x, r.y, r.w, r.h, edge, 255, 6);
+            self.fill_aurora_round_rect(r.x + 1, r.y + 1, r.w.saturating_sub(2), r.h.saturating_sub(2), fill, 255, 5);
+            pal.text
+        } else {
+            crate::gui::gfx::draw_yasmin_pill(
+                self.back_buf, self.width, self.height, r.x, r.y, r.w, r.h,
+                selected, hovered, self.dark_theme,
+            );
+            if self.dark_theme { (242, 229, 255) } else { (58, 34, 96) }
+        };
+        let px = self.scale_px(11).max(8);
+        let tw = self.font.measure_width(label, px as u16).min(r.w.saturating_sub(8));
         self.draw_text_aa(
             r.x + (r.w.saturating_sub(tw)) / 2,
-            r.y + (r.h.saturating_sub(12)) / 2,
+            r.y + r.h.saturating_sub(px) / 2,
             label,
             11,
             fg,
@@ -332,10 +355,12 @@ impl Desktop {
         }
         self.fill_rect(r.x, r.y, r.w, r.h, (16, 23, 35));
         if id == 0 {
+            let pixel = if self.is_aurora() { super::aurora::aurora_wallpaper_pixel }
+                else { crate::gui::gfx::vista_aurora_pixel };
             for y in 0..r.h.min(self.height.saturating_sub(r.y)) {
                 let row = (r.y + y) * self.width + r.x;
                 for x in 0..r.w.min(self.width.saturating_sub(r.x)) {
-                    let (cr, cg, cb) = crate::gui::gfx::vista_aurora_pixel(x, y, r.w, r.h);
+                    let (cr, cg, cb) = pixel(x, y, r.w, r.h);
                     self.back_buf[row + x] = super::pack_rgb24(cr, cg, cb);
                 }
             }
@@ -394,7 +419,7 @@ impl Desktop {
         }
     }
 
-    fn capture_draft(&mut self) {
+    pub(super) fn capture_draft(&mut self) {
         if self.wallpaper_collection.draft_backup.is_none() {
             self.wallpaper_collection.draft_backup = Some((
                 self.active_wallpaper,
@@ -409,6 +434,11 @@ impl Desktop {
         }
     }
 
+    pub(super) fn finish_wallpaper_draft(&mut self) {
+        self.wallpaper_collection.selected = None;
+        self.wallpaper_collection.draft_backup = None;
+    }
+
     fn has_pending_draft(&self) -> bool {
         self.wallpaper_collection.selected.is_some()
             || self.wallpaper_collection.draft_backup.is_some()
@@ -416,7 +446,7 @@ impl Desktop {
 
     fn draw_mini_desktop_preview(&mut self, r: WindowRect, id: usize, mode: Placement) {
         self.wallpaper_swatch(id, r, mode);
-        if r.w < 80 || r.h < 60 {
+        if r.w < 84 || r.h < 66 {
             return;
         }
         // Mini Aero window inside the preview reflecting live tint, transparency, blur & dark theme
@@ -481,12 +511,24 @@ impl Desktop {
             );
             return;
         }
-        self.fill_vgrad(x, y, w, 28, (110, 68, 162), (47, 28, 78));
-        self.fill_rect_alpha(x, y, w, 1, (233, 204, 255), 185);
-        self.draw_text_shadow_bold(x + 16, y + 6, "Personalizar o Yasmin OS", 13, (252, 246, 255), w - 32);
+        let aurora = self.is_aurora();
+        let pal = self.ui_palette();
+        let accent = if aurora { pal.accent } else { (124, 78, 224) };
+        if aurora {
+            self.fill_rect(x, y, w, h, pal.window_bg);
+            self.fill_rect(x, y, w, 28, pal.surface);
+            self.fill_rect(x, y + 27, w, 1, pal.border);
+            self.draw_text_bold(x + 16, y + 6, "Personalizar o Aurora", 13, pal.text, w - 32);
+        } else {
+            self.fill_vgrad(x, y, w, 28, (110, 68, 162), (47, 28, 78));
+            self.fill_rect_alpha(x, y, w, 1, (233, 204, 255), 185);
+            self.draw_text_shadow_bold(x + 16, y + 6, "Personalizar o Yasmin OS", 13, (252, 246, 255), w - 32);
+        }
         let layout = AppearanceLayout::new(x, y, w, h);
         if layout.rail != 0 {
-            let (top, bottom, edge, ink) = if self.dark_theme {
+            let (top, bottom, edge, ink) = if aurora {
+                (pal.surface, pal.surface, pal.border, pal.text)
+            } else if self.dark_theme {
                 ((49, 37, 73), (30, 25, 47), (91, 66, 128), (235, 214, 255))
             } else {
                 ((241, 231, 252), (224, 211, 242), (186, 164, 214), (79, 44, 131))
@@ -500,7 +542,7 @@ impl Desktop {
         }
         let bounds = layout.content();
         let WindowRect { x, y, w, h } = bounds;
-        let mut p = Panel::new(x, y, w, h);
+        let mut p = Panel::new(x, y, w, h, self.is_aurora());
         match self.visual.page {
             AppearancePage::Themes => {
                 self.draw_theme_gallery(bounds, layout.rail != 0);
@@ -511,17 +553,15 @@ impl Desktop {
                 return;
             }
             AppearancePage::Glass => {
-                let ink = if self.dark_theme { (230, 212, 255) } else { (83, 42, 150) };
-                self.draw_text_bold(x + 16, y + 36, "Cor e transparência do vidro Aero", 14, ink, w - 32);
-                let prev = WindowRect {
-                    x: x + 16,
-                    y: y + 60,
-                    w: w.saturating_sub(32),
-                    h: 96,
-                };
-                self.fill_rect(prev.x.saturating_sub(1), prev.y.saturating_sub(1), prev.w + 2, prev.h + 2, (124, 78, 224));
-                self.draw_mini_desktop_preview(prev, self.active_wallpaper, self.wallpaper_collection.placement);
-                p.footer = y + 170;
+                p.glass_layout();
+                if layout.rail != 0 {
+                    self.draw_text_bold(x + 16, y + 35, "Cor e transparência", 14, pal.text, w - 32);
+                }
+                let prev = WindowRect { h: 68, ..p.preview };
+                self.fill_rect(prev.x - 1, prev.y - 1, prev.w + 2, prev.h + 2, accent);
+                let id = self.wallpaper_collection.selected.unwrap_or(self.active_wallpaper);
+                self.draw_mini_desktop_preview(prev, id, self.wallpaper_collection.pending);
+                self.draw_draft_actions(&p);
                 self.draw_personalize_glass(&p);
                 return;
             }
@@ -539,10 +579,14 @@ impl Desktop {
             let r = p.card(i);
             let idx = page_start + i;
             let id = idx + if vista { FIRST_VISTA } else { 0 };
-            let title = if vista { PHOTOS[idx].title } else { BUILTIN[idx].0 };
+            let title = if aurora && id == 0 { "Aurora" } else if vista { PHOTOS[idx].title } else { BUILTIN[idx].0 };
             let is_active = self.active_wallpaper == id;
             let is_sel = selected == id;
-            let (border, bg) = if is_sel {
+            let (border, bg) = if aurora {
+                let hovered = r.contains(self.cursor_x, self.cursor_y);
+                (if is_sel || hovered { pal.accent } else { pal.border },
+                 if is_sel { pal.accent_soft } else { pal.surface })
+            } else if is_sel {
                 ((131, 71, 217), (231, 214, 255))
             } else if is_active {
                 ((151, 111, 213), (242, 233, 255))
@@ -565,14 +609,14 @@ impl Desktop {
                 self.fill_rect_alpha(r.x + 5, r.y + 5, 42, 14, (16, 108, 162), 228);
                 self.draw_text_bold(r.x + 8, r.y + 6, "EM USO", 9, (255, 255, 255), 38);
             }
-            self.draw_text_aa(r.x + 4, r.y + r.h - 14, title, 10, TITLE, r.w - 8);
+            self.draw_text_aa(r.x + 4, r.y + r.h - 14, title, 10, if aurora { pal.text } else { TITLE }, r.w - 8);
         }
         if vista {
             let pages = PHOTOS.len().div_ceil(9);
             let cur = self.wallpaper_collection.photo_page.min(pages - 1);
             self.gallery_button(p.photo_prev(), "<", false);
             let lbl = alloc::format!("{}/{}", cur + 1, pages);
-            let fg = if self.dark_theme { (232, 218, 255) } else { TITLE };
+            let fg = if aurora { pal.text } else if self.dark_theme { (232, 218, 255) } else { TITLE };
             self.draw_text_bold(p.grid.x + 40, p.grid.y + p.grid.h + 6, &lbl, 11, fg, 36);
             self.gallery_button(p.photo_next(), ">", false);
         }
@@ -581,9 +625,10 @@ impl Desktop {
             .map(|p| p.title)
             .or_else(|| BUILTIN.get(selected).map(|p| p.0))
             .unwrap_or("Imagem personalizada");
-        let preview_ink = if self.dark_theme { (235, 220, 255) } else { TITLE };
+        let title = if aurora && selected == 0 { "Aurora" } else { title };
+        let preview_ink = if aurora { pal.text } else if self.dark_theme { (235, 220, 255) } else { TITLE };
         self.draw_text_bold(r.x, r.y, title, 14, preview_ink, r.w);
-        self.fill_rect(r.x, r.y + 23, r.w, r.h - 77, (124, 78, 224));
+        self.fill_rect(r.x, r.y + 23, r.w, r.h - 77, accent);
         self.draw_mini_desktop_preview(
             WindowRect {
                 x: r.x + 2,
@@ -599,6 +644,13 @@ impl Desktop {
                 self.gallery_button(p.mode(i), label, *m == mode);
             }
         }
+        self.draw_draft_actions(&p);
+        if p.inline_glass() {
+            self.draw_personalize_glass(&p);
+        }
+    }
+
+    fn draw_draft_actions(&mut self, p: &Panel) {
         let changed = self.has_pending_draft();
         if changed {
             self.gallery_button(p.cancel(), "Cancelar", false);
@@ -608,12 +660,13 @@ impl Desktop {
             if changed { "Aplicar" } else { "Em uso" },
             changed,
         );
-        self.draw_personalize_glass(&p);
     }
 
     fn draw_personalize_glass(&mut self, p: &Panel) {
         let WindowRect { x, w, .. } = p.body;
-        self.fill_rect(x + 16, p.footer - 6, w - 32, 1, (186, 206, 222));
+        let pal = self.ui_palette();
+        let accent = if self.is_aurora() { pal.accent } else { (124, 78, 224) };
+        self.fill_rect(x + 16, p.footer - 6, w - 32, 1, pal.border);
         self.gallery_button(p.auto(), "Cor Aero automática", self.auto_glass);
         for (i, (_, color, _)) in GLASS_PALETTES.iter().enumerate() {
             let r = p.swatch(i);
@@ -623,11 +676,7 @@ impl Desktop {
                 r.y,
                 r.w,
                 r.h,
-                if active {
-                    (124, 78, 224)
-                } else {
-                    (171, 191, 208)
-                },
+                if active { accent } else { pal.border },
             );
             self.fill_vgrad(
                 r.x + 2,
@@ -642,7 +691,7 @@ impl Desktop {
 
         // Micro rainbow hue picker bar
         let hb = p.hue_bar();
-        self.fill_rect(hb.x.saturating_sub(1), hb.y.saturating_sub(1), hb.w + 2, hb.h + 2, (124, 78, 224));
+        self.fill_rect(hb.x.saturating_sub(1), hb.y.saturating_sub(1), hb.w + 2, hb.h + 2, accent);
         for col in 0..hb.w {
             let c = hue_to_rgb(col, hb.w);
             self.fill_rect(hb.x + col, hb.y, 1, hb.h, c);
@@ -652,12 +701,11 @@ impl Desktop {
         let border = if self.hex_error {
             (196, 52, 68)
         } else if self.hex_editing {
-            (124, 78, 224)
+            accent
         } else {
-            (156, 146, 182)
+            pal.border
         };
-        let bg = if self.dark_theme { (32, 26, 46) } else { (252, 250, 255) };
-        let fg = if self.dark_theme { (246, 240, 255) } else { (32, 22, 54) };
+        let (bg, fg) = (pal.surface, pal.text);
         self.fill_rect(hx.x, hx.y, hx.w, hx.h, border);
         self.fill_rect(hx.x + 1, hx.y + 1, hx.w - 2, hx.h - 2, bg);
         let (cr, cg, cb) = self.glass_tint_colors().0;
@@ -725,6 +773,8 @@ impl Desktop {
         let layout = AppearanceLayout::new(x, y, w, h);
         for (i, &(page, _)) in TABS.iter().enumerate() {
             if layout.link(i).contains(mx, my) {
+                self.hex_editing = false;
+                self.hex_error = false;
                 self.visual.page = page;
                 self.redraw_all(sh);
                 return;
@@ -735,7 +785,7 @@ impl Desktop {
         }
         let bounds = layout.content();
         let WindowRect { x, y, w, h } = bounds;
-        let mut p = Panel::new(x, y, w, h);
+        let mut p = Panel::new(x, y, w, h, self.is_aurora());
         match self.visual.page {
             AppearancePage::Themes => {
                 self.click_theme_gallery(bounds, layout.rail != 0, mx, my, sh);
@@ -746,8 +796,10 @@ impl Desktop {
                 return;
             }
             AppearancePage::Glass => {
-                p.footer = y + 170;
-                self.click_personalize_glass(&p, mx, my, sh);
+                p.glass_layout();
+                if !self.click_draft_actions(&p, mx, my, sh) {
+                    self.click_personalize_glass(&p, mx, my, sh);
+                }
                 return;
             }
             _ => {}
@@ -792,6 +844,12 @@ impl Desktop {
                 return;
             }
         }
+        if !self.click_draft_actions(&p, mx, my, sh) && p.inline_glass() {
+            self.click_personalize_glass(&p, mx, my, sh);
+        }
+    }
+
+    fn click_draft_actions(&mut self, p: &Panel, mx: usize, my: usize, sh: &Shell) -> bool {
         if self.has_pending_draft() && p.cancel().contains(mx, my) {
             if let Some((wp, mode, auto, tint, custom, dark, trans, blur)) =
                 self.wallpaper_collection.draft_backup.take()
@@ -806,26 +864,30 @@ impl Desktop {
                 self.notepad.dark_mode = dark;
                 self.aero.transparency = trans;
                 self.aero.blur = blur;
+                let (r, g, b) = custom.unwrap_or(GLASS_PALETTES[tint].1);
+                self.hex_input = alloc::format!("#{:02X}{:02X}{:02X}", r, g, b);
+                self.save_theme_to_disk();
             }
             self.hex_editing = false;
             self.hex_error = false;
             self.wallpaper_collection.selected = None;
             self.redraw_all(sh);
-            return;
+            return true;
         }
         if p.apply().contains(mx, my) {
-            if let Some(id) = self.wallpaper_collection.selected.take() {
-                self.wallpaper_collection.draft_backup = None;
+            self.hex_editing = false;
+            self.hex_error = false;
+            if let Some(id) = self.wallpaper_collection.selected {
                 self.apply_wallpaper_preset(id, sh);
-                return;
+                return true;
             }
             if self.wallpaper_collection.draft_backup.take().is_some() {
                 self.save_theme_to_disk();
                 self.redraw_all(sh);
             }
-            return;
+            return true;
         }
-        self.click_personalize_glass(&p, mx, my, sh);
+        false
     }
 
     fn click_personalize_glass(&mut self, p: &Panel, mx: usize, my: usize, sh: &Shell) {

@@ -46,6 +46,10 @@ pub enum SnapZone {
     Left,
     Right,
     Top,
+    TopLeft,
+    TopRight,
+    BottomLeft,
+    BottomRight,
 }
 
 #[derive(Clone)]
@@ -59,14 +63,17 @@ impl Desktop {
 
     pub fn update_drag_snap(&mut self, mx: usize, my: usize) {
         let work_w = self.width.saturating_sub(self.sidebar_w);
-        let new_zone = if my <= 6 {
-            Some(SnapZone::Top)
-        } else if mx <= 8 {
-            Some(SnapZone::Left)
-        } else if mx >= work_w.saturating_sub(8) {
-            Some(SnapZone::Right)
-        } else {
-            None
+        let edge_x = if mx <= 8 { Some(false) } else if mx >= work_w.saturating_sub(8) { Some(true) } else { None };
+        let edge_y = if my <= 6 { Some(false) } else if my >= self.height.saturating_sub(8) { Some(true) } else { None };
+        let new_zone = match (edge_x, edge_y) {
+            (_, Some(false)) if edge_x.is_none() => Some(SnapZone::Top),
+            (Some(false), Some(false)) => Some(SnapZone::TopLeft),
+            (Some(true), Some(false)) => Some(SnapZone::TopRight),
+            (Some(false), Some(true)) => Some(SnapZone::BottomLeft),
+            (Some(true), Some(true)) => Some(SnapZone::BottomRight),
+            (Some(false), None) => Some(SnapZone::Left),
+            (Some(true), None) => Some(SnapZone::Right),
+            _ => None,
         };
         if new_zone != self.snap_preview {
             self.snap_preview = new_zone;
@@ -116,6 +123,19 @@ impl Desktop {
                     h: avail_h.saturating_sub(8),
                 };
             }
+            SnapZone::TopLeft | SnapZone::TopRight | SnapZone::BottomLeft | SnapZone::BottomRight => {
+                self.maximized[idx] = false;
+                let half_w = work_w / 2;
+                let half_h = avail_h / 2;
+                let right = matches!(zone, SnapZone::TopRight | SnapZone::BottomRight);
+                let bottom = matches!(zone, SnapZone::BottomLeft | SnapZone::BottomRight);
+                self.rects[idx] = WindowRect {
+                    x: if right { half_w + 2 } else { 4 },
+                    y: top_y + if bottom { half_h + 2 } else { 4 },
+                    w: if right { work_w.saturating_sub(half_w + 6) } else { half_w.saturating_sub(6) },
+                    h: if bottom { avail_h.saturating_sub(half_h + 6) } else { half_h.saturating_sub(6) },
+                };
+            }
         }
         self.redraw_all(sh);
     }
@@ -136,6 +156,16 @@ impl Desktop {
             SnapZone::Right => {
                 let half = work_w / 2;
                 (half + 3, top_y, work_w.saturating_sub(half + 9), avail_h)
+            }
+            SnapZone::TopLeft | SnapZone::TopRight | SnapZone::BottomLeft | SnapZone::BottomRight => {
+                let half_w = work_w / 2;
+                let half_h = avail_h / 2;
+                let right = matches!(zone, SnapZone::TopRight | SnapZone::BottomRight);
+                let bottom = matches!(zone, SnapZone::BottomLeft | SnapZone::BottomRight);
+                (if right { half_w + 3 } else { 6 },
+                 top_y + if bottom { half_h + 3 } else { 2 },
+                 if right { work_w.saturating_sub(half_w + 9) } else { half_w.saturating_sub(9) },
+                 if bottom { avail_h.saturating_sub(half_h + 9) } else { half_h.saturating_sub(9) })
             }
         };
         if self.is_hyper() || self.is_aurora() {
@@ -159,7 +189,7 @@ impl Desktop {
     pub(super) fn menu_apps(&self) -> Vec<InstalledApp> {
         let mut apps = self.installed_apps.clone();
         if let Ok(mask) = crate::packages::installed() {
-            for (i, (id, file, _)) in crate::packages::CATALOG.iter().enumerate() {
+            for (i, (id, file, _, _)) in crate::packages::CATALOG.iter().enumerate() {
                 if mask & (1 << i) != 0
                     && !apps.iter().any(|a| a.exe_name.eq_ignore_ascii_case(file))
                 {

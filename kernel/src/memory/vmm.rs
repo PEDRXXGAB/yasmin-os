@@ -16,7 +16,110 @@ static NEXT_MMIO_VIRT: AtomicU64 = AtomicU64::new(MMIO_VIRT_BASE);
 static HHDM_OFFSET: AtomicU64 = AtomicU64::new(0);
 static KERNEL_CR3: AtomicU64 = AtomicU64::new(0);
 static NX_SUPPORTED: AtomicBool = AtomicBool::new(false);
+static STRICT_WX: AtomicBool = AtomicBool::new(false);
+static WX_VIOLATIONS: AtomicU64 = AtomicU64::new(0);
 static VMM_LOCK: Mutex<()> = Mutex::new(());
+
+/// Enable or disable hard blocking of simultaneous `WRITABLE | EXECUTABLE` user mappings.
+#[allow(dead_code)]
+pub fn set_strict_wx(enabled: bool) {
+    STRICT_WX.store(enabled, Ordering::Release);
+}
+
+/// Number of `WRITABLE + EXECUTABLE` user protection requests observed since boot.
+#[allow(dead_code)]
+pub fn wx_violation_count() -> u64 {
+    WX_VIOLATIONS.load(Ordering::Relaxed)
+}
+
+/// Randomize a user stack top downward by up to 4 MiB (page-aligned) using the kernel CSPRNG.
+#[allow(dead_code)]
+pub fn aslr_stack_top(base_top: u64) -> u64 {
+    let mut rnd = [0u8; 4];
+    crate::rng::fill(&mut rnd);
+    let pages = (u32::from_le_bytes(rnd) as u64) & 0x3FF; // 0..1023 pages (up to 4 MiB)
+    base_top.saturating_sub(pages * PAGE_SIZE) & !0xFFF
+}
+
+/// Randomize a user mmap/heap base upward by up to 32 MiB (page-aligned) using the kernel CSPRNG.
+#[allow(dead_code)]
+pub fn aslr_mmap_base(base: u64) -> u64 {
+    let mut rnd = [0u8; 4];
+    crate::rng::fill(&mut rnd);
+    let pages = (u32::from_le_bytes(rnd) as u64) & 0x1FFF; // 0..8191 pages (up to 32 MiB)
+    let cand = base.saturating_add(pages * PAGE_SIZE) & !0xFFF;
+    if cand < USER_RANGE_LIMIT { cand } else { base & !0xFFF }
+}
+
+/// Map a user stack with an explicit unmapped 4 KiB guard page at `guard_addr`.
+/// Returns the usable stack top on success.
+#[allow(dead_code)]
+pub fn map_user_stack_with_guard(
+    cr3_phys: u64,
+    guard_addr: u64,
+    stack_pages: usize,
+) -> Result<u64, &'static str> {
+    if stack_pages == 0 || cr3_phys == 0 || cr3_phys == kernel_cr3() {
+        return Err("INVALID_STACK_PARAMS");
+    }
+    let guard_aligned = guard_addr & !0xFFF;
+    let usable_start = guard_aligned.checked_add(PAGE_SIZE).ok_or("STACK_OVERFLOW")?;
+    let usable_bytes = (stack_pages as u64).checked_mul(PAGE_SIZE).ok_or("STACK_OVERFLOW")?;
+    let stack_top = usable_start.checked_add(usable_bytes).ok_or("STACK_OVERFLOW")?;
+    if stack_top > USER_RANGE_LIMIT {
+        return Err("STACK_OUT_OF_RANGE");
+    }
+    // Leave `guard_aligned` unmapped so stack underflow traps immediately as #PF.
+    map_user_range_in_cr3(cr3_phys, usable_start, usable_bytes as usize).ok_or("OUT_OF_MEMORY")?;
+    if NX_SUPPORTED.load(Ordering::Acquire) {
+        let _ = protect_user_range(cr3_phys, usable_start, usable_bytes as usize, true, true);
+    }
+    Ok(stack_top)
+}
+
+/// Count mapped user-accessible leaf PTEs that are both writable and executable (W^X audit).
+#[allow(dead_code)]
+pub fn audit_user_wx(cr3_phys: u64) -> u64 {
+    if cr3_phys == 0 || cr3_phys == kernel_cr3() || !NX_SUPPORTED.load(Ordering::Acquire) {
+        return 0;
+    }
+    let _guard = VMM_LOCK.lock();
+    let hhdm = HHDM_OFFSET.load(Ordering::SeqCst);
+    let mut rwx_pages = 0u64;
+    let l4: &PageTable = unsafe { &*((cr3_phys + hhdm) as *const PageTable) };
+    for i4 in 0..256 {
+        let e4 = &l4[i4];
+        if !e4.flags().contains(PageTableFlags::PRESENT) || !e4.flags().contains(PageTableFlags::USER_ACCESSIBLE) {
+            continue;
+        }
+        let l3: &PageTable = unsafe { &*((e4.addr().as_u64() + hhdm) as *const PageTable) };
+        for i3 in 0..512 {
+            let e3 = &l3[i3];
+            if !e3.flags().contains(PageTableFlags::PRESENT) || !e3.flags().contains(PageTableFlags::USER_ACCESSIBLE) || e3.flags().contains(PageTableFlags::HUGE_PAGE) {
+                continue;
+            }
+            let l2: &PageTable = unsafe { &*((e3.addr().as_u64() + hhdm) as *const PageTable) };
+            for i2 in 0..512 {
+                let e2 = &l2[i2];
+                if !e2.flags().contains(PageTableFlags::PRESENT) || !e2.flags().contains(PageTableFlags::USER_ACCESSIBLE) || e2.flags().contains(PageTableFlags::HUGE_PAGE) {
+                    continue;
+                }
+                let l1: &PageTable = unsafe { &*((e2.addr().as_u64() + hhdm) as *const PageTable) };
+                for i1 in 0..512 {
+                    let f = l1[i1].flags();
+                    if f.contains(PageTableFlags::PRESENT)
+                        && f.contains(PageTableFlags::USER_ACCESSIBLE)
+                        && f.contains(PageTableFlags::WRITABLE)
+                        && !f.contains(PageTableFlags::NO_EXECUTE)
+                    {
+                        rwx_pages += 1;
+                    }
+                }
+            }
+        }
+    }
+    rwx_pages
+}
 
 pub fn init(hhdm_offset: u64) {
     HHDM_OFFSET.store(hhdm_offset, Ordering::SeqCst);
@@ -427,6 +530,13 @@ pub fn protect_user_range(
     let end_aligned = end_raw.checked_add(0xFFF).ok_or(487u32)? & !0xFFF;
     if end_raw <= addr || start_aligned < 0x1000 || end_aligned > USER_RANGE_LIMIT {
         return Err(487); // ERROR_INVALID_ADDRESS
+    }
+    if new_writable && !new_no_exec {
+        WX_VIOLATIONS.fetch_add(1, Ordering::Relaxed);
+        crate::subsystems::audit::record("WX", crate::sched::current_pid(), "Solicitacao RWX em pagina de usuario");
+        if STRICT_WX.load(Ordering::Acquire) {
+            return Err(5); // ERROR_ACCESS_DENIED (strict W^X policy)
+        }
     }
 
     let _guard = VMM_LOCK.lock();

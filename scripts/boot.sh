@@ -8,8 +8,11 @@ if [[ $# -lt 2 || $# -gt 3 ]]; then
 fi
 iso=$(realpath -e -- "$1")
 disk=$(realpath -e -- "$2")
-ram=${3:-4G}
+ram=${3:-${YASMIN_QEMU_RAM:-4G}}
 root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
+set -a
+source "$root/scripts/project.env"
+set +a
 cd "$root"
 
 cpu_args=(-cpu max)
@@ -23,7 +26,7 @@ if [[ ${disk##*/} == disk_firefox.img ]]; then
     cpus=1
     ram=${3:-6G}
 fi
-args=(-M q35 "${cpu_args[@]}" -smp "${YASMIN_CPUS:-$cpus}" -m "$ram" -boot order=d -rtc base=utc
+args=(-M q35 "${cpu_args[@]}" -smp "${YASMIN_QEMU_CPUS:-${YASMIN_CPUS:-$cpus}}" -m "$ram" -boot order=d -rtc base=utc
       -cdrom "$iso"
       -drive "id=disk_c,file=$disk,if=none,format=raw" -device ide-hd,drive=disk_c,bus=ide.0
       -netdev user,id=net0,hostfwd=tcp::8080-:80,hostfwd=tcp::2121-:21,hostfwd=tcp::2100-:2100,hostfwd=tcp::2323-:2323,hostfwd=tcp::9000-:9000

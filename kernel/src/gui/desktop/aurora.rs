@@ -273,9 +273,9 @@ pub fn aurora_wallpaper_pixel(x: usize, y: usize, w: usize, h: usize) -> (u8, u8
     let nx = (x.min(w - 1) as u32 * 1024) / w as u32;
     let ny = (y.min(h - 1) as u32 * 1024) / h as u32;
     let gradient = ((nx * 92 + ny * 118) / 1024).min(210);
-    let mut color = crate::gui::gfx::lerp_rgb((11, 17, 35), (25, 43, 72), gradient);
+    let mut color = crate::gui::gfx::lerp_rgb((10, 18, 36), (18, 42, 74), gradient);
 
-    // Broad, overlapping light fields add depth without making the icon area noisy.
+    // Broad, luminous overlapping light fields inspired by KDE Plasma 6 Next
     let glow = |cx: u32, cy: u32, radius: u32, strength: u32| {
         let dx = nx.abs_diff(cx);
         let dy = ny.abs_diff(cy);
@@ -285,32 +285,32 @@ pub fn aurora_wallpaper_pixel(x: usize, y: usize, w: usize, h: usize) -> (u8, u8
             (falloff * falloff * strength) / (radius * radius)
         }
     };
-    color = crate::gui::gfx::lerp_rgb(color, (30, 111, 161), glow(760, 430, 760, 112));
-    color = crate::gui::gfx::lerp_rgb(color, (87, 68, 151), glow(360, 690, 590, 78));
-    color = crate::gui::gfx::lerp_rgb(color, (36, 137, 133), glow(950, 880, 470, 54));
+    color = crate::gui::gfx::lerp_rgb(color, (34, 138, 198), glow(740, 380, 740, 148));
+    color = crate::gui::gfx::lerp_rgb(color, (112, 78, 186), glow(320, 680, 580, 108));
+    color = crate::gui::gfx::lerp_rgb(color, (32, 172, 162), glow(940, 820, 520, 88));
 
-    // Two soft, bowed ribbons create an aurora flow instead of hard diagonal stripes.
+    // Flowing bowed aurora ribbons with richer luminous peaks
     let centered_x = nx as i32 - 512;
-    let bow = (centered_x * centered_x / 8192) as u32;
-    let ribbon_y = 650i32 - (nx as i32 * 9 / 16) + bow as i32;
+    let bow = (centered_x * centered_x / 7200) as u32;
+    let ribbon_y = 630i32 - (nx as i32 * 9 / 16) + bow as i32;
     let ribbon_dist = (ny as i32 - ribbon_y).unsigned_abs();
-    if ribbon_dist < 142 {
-        let falloff = 142 - ribbon_dist;
-        let intensity = falloff * falloff * 92 / (142 * 142);
-        color = crate::gui::gfx::lerp_rgb(color, (92, 193, 225), intensity);
+    if ribbon_dist < 156 {
+        let falloff = 156 - ribbon_dist;
+        let intensity = falloff * falloff * 142 / (156 * 156);
+        color = crate::gui::gfx::lerp_rgb(color, (72, 206, 242), intensity);
     }
-    let second_y = ribbon_y + 116;
+    let second_y = ribbon_y + 112;
     let second_dist = (ny as i32 - second_y).unsigned_abs();
-    if second_dist < 92 {
-        let falloff = 92 - second_dist;
-        let intensity = falloff * falloff * 47 / (92 * 92);
-        color = crate::gui::gfx::lerp_rgb(color, (126, 105, 192), intensity);
+    if second_dist < 108 {
+        let falloff = 108 - second_dist;
+        let intensity = falloff * falloff * 82 / (108 * 108);
+        color = crate::gui::gfx::lerp_rgb(color, (148, 112, 218), intensity);
     }
 
-    // Gentle edge shading keeps desktop labels readable across the whole wallpaper.
+    // Gentle edge shading keeps desktop labels crisp across the whole wallpaper.
     let edge = nx.min(1024 - nx).min(ny.min(1024 - ny));
-    let shade = if edge < 150 { (150 - edge) * 30 / 150 } else { 0 };
-    crate::gui::gfx::lerp_rgb(color, (7, 11, 24), shade)
+    let shade = if edge < 150 { (150 - edge) * 32 / 150 } else { 0 };
+    crate::gui::gfx::lerp_rgb(color, (6, 10, 22), shade)
 }
 
 /// 4 Material You dynamic presets for the Hyper (Googlebook OS) shell.
@@ -342,10 +342,11 @@ pub fn hyper_wallpaper_pixel_variant(x: usize, y: usize, w: usize, h: usize, var
     let ny = (y.min(h - 1) as u32 * 1024) / h as u32;
     let mut color = crate::gui::gfx::lerp_rgb(bg_top, bg_bot, (nx * 40 + ny * 90) / 1024);
 
-    // Sweeping prismatic beam from bottom-center up to top-right
-    let beam_center = 640i32 - (ny as i32 * 240 / 1024);
+    // Sweeping prismatic beam inspired by Googlebook OS: wide luminous diagonal arc
+    let curve = ((ny as i32 - 512) * (ny as i32 - 512)) / 2200;
+    let beam_center = 690i32 - (ny as i32 * 310 / 1024) + curve;
     let dx = nx as i32 - beam_center;
-    let width = 120 + (ny as i32 * 240 / 1024);
+    let width = 165 + (ny as i32 * 290 / 1024);
     if dx.abs() < width {
         let t = ((dx + width) * 255 / (width * 2).max(1)).clamp(0, 255) as u32;
         let prism = if t < 128 {
@@ -355,9 +356,17 @@ pub fn hyper_wallpaper_pixel_variant(x: usize, y: usize, w: usize, h: usize, var
         };
         let dist = dx.unsigned_abs() as u32;
         let edge_fade = (width as u32 - dist) * 255 / (width as u32).max(1);
-        let vert_fade = (1024 - ny / 4).min(1024);
-        let strength = (edge_fade * edge_fade / 255) * vert_fade / 1024 * 220 / 255;
-        color = crate::gui::gfx::lerp_rgb(color, prism, strength.min(235));
+        let vert_fade = (1024 - ny / 5).min(1024);
+        let strength = (edge_fade * edge_fade / 255) * vert_fade / 1024 * 242 / 255;
+        color = crate::gui::gfx::lerp_rgb(color, prism, strength.min(245));
+    }
+
+    // Secondary soft warm/blue rim glow for depth behind the drawer
+    let s_center = 310i32 + (ny as i32 * 180 / 1024);
+    let sdx = (nx as i32 - s_center).unsigned_abs();
+    if sdx < 190 {
+        let fade = (190 - sdx) * 48 / 190;
+        color = crate::gui::gfx::lerp_rgb(color, rib_a, fade);
     }
 
     // Subtle soft glow behind left widget column tinted by theme
@@ -475,7 +484,7 @@ impl Desktop {
         self.power_options = false;
         self.hyper_quick_open = false;
         self.hyper_notif_open = false;
-        if shell.is_hyper() {
+        if shell.is_hyper() || shell.is_aurora() {
             self.dark_theme = true;
         }
         self.context_menu = None;

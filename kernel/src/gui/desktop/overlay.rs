@@ -686,7 +686,10 @@ impl Desktop {
                 at.selected = (at.selected + 1) % at.items.len();
             }
         } else {
-            let items: Vec<WindowId> = self.z_order.iter().rev().copied().collect();
+            let items: Vec<WindowId> = self.z_order.iter().rev().copied()
+                .filter(|id| self.win_workspace[id.index()] == self.active_workspace)
+                .collect();
+            if items.is_empty() { return; }
             let selected = if items.len() > 1 { 1 } else { 0 };
             self.alt_tab = Some(AltTabState { items, selected });
         }
@@ -756,11 +759,15 @@ impl Desktop {
 
         let start_x = px + (pw.saturating_sub(cols * tile_w)) / 2;
         let ty = py + 16;
-        for (i, &wid) in at.items.iter().take(cols).enumerate() {
+        let first = at.selected.saturating_sub(cols / 2).min(at.items.len().saturating_sub(cols));
+        for (i, &wid) in at.items.iter().skip(first).take(cols).enumerate() {
             let tx = start_x + i * tile_w + 4;
             let tw = tile_w - 8;
-            let is_sel = i == at.selected;
-            if aurora {
+            let is_sel = first + i == at.selected;
+            if self.is_hyper() {
+                self.fill_aurora_round_rect(tx, ty, tw, tile_h, if is_sel { pal.accent } else { pal.border }, 255, 14);
+                self.fill_aurora_round_rect(tx + 1, ty + 1, tw.saturating_sub(2), tile_h.saturating_sub(2), if is_sel { pal.accent_soft } else { pal.surface }, 255, 13);
+            } else if aurora {
                 self.fill_rect(tx, ty, tw, tile_h, if is_sel { pal.accent } else { pal.border });
                 self.fill_rect(tx + 1, ty + 1, tw.saturating_sub(2), tile_h.saturating_sub(2), if is_sel { pal.accent_soft } else { pal.surface });
             } else if is_sel {
@@ -791,14 +798,15 @@ impl Desktop {
             }
             let lbl = wid.taskbar_label();
             let short: String = lbl.chars().take(13).collect();
-            self.draw_text_aa(tx + 8, ty + 62, &short, 11, (16, 36, 56), tw.saturating_sub(14));
+            let label_ink = if aurora { pal.text } else { (16, 36, 56) };
+            self.draw_text_aa(tx + 8, ty + 62, &short, 11, label_ink, tw.saturating_sub(14));
         }
 
         let sel_title = at.items[at.selected].taskbar_label();
         let hdr = format!("Alternar para: {}", sel_title);
         let tw = self.font.measure_width_ex(&hdr, 13, true);
         let hx = px + pw.saturating_sub(tw) / 2;
-        self.draw_text_bold(hx, py + ph - 28, &hdr, 13, (14, 42, 72), pw.saturating_sub(24));
+        self.draw_text_bold(hx, py + ph - 28, &hdr, 13, if aurora { pal.text } else { (14, 42, 72) }, pw.saturating_sub(24));
     }
 
 }

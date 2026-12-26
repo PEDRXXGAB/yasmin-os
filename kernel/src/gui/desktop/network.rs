@@ -78,6 +78,13 @@ impl Desktop {
         self.redraw_all(sh);
     }
     pub fn handle_tray_popup_key(&mut self, key: KeyEvent, sh: &Shell) -> bool {
+        if matches!(self.tray_popup, Some(TrayPopup::QuickSettings | TrayPopup::Clock)) {
+            if matches!(key, KeyEvent::Escape) {
+                self.tray_popup = None;
+                self.redraw_all(sh);
+            }
+            return true;
+        }
         if self.av_key(key, sh) {
             return true;
         }

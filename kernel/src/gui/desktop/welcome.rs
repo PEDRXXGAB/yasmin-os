@@ -211,36 +211,47 @@ impl Desktop {
         let (x, y, w, h) = (l.x, l.y, l.w, l.banner);
         let white = (255, 255, 255);
         let strip = if h >= 165 { 38 } else { 29 };
-        for dx in 1..w - 1 {
-            let u = dx * 256 / w;
-            let glow = u.saturating_sub(126);
-            for dy in 1..h {
-                let v = dy * 256 / h;
-                let light = glow * glow / 134 * (260 - v.abs_diff(110)) / 260;
-                let shine = if dx + dy / 5 < w / 4 { 7 } else { 0 };
-                let a = light + shine;
-                let c = (
-                    (50 + a) as u8,
-                    (108 + a + u / 12) as u8,
-                    (119 + a / 3 - u / 12) as u8,
-                );
-                self.put_px(x + dx, y + dy, c.0, c.1, c.2);
-            }
-        }
-        for n in 0..8 {
-            for i in 0..w / 2 {
-                let t = i * 256 / (w / 2);
-                let dy = (t * t * (h / 2) / 65536) + t * n / 70;
-                if dy < h - strip - 8 {
-                    self.blend_px(x + w / 2 + i, y + h - 8 - dy, 218, 255, 165, 36);
+        if self.is_hyper() || self.is_aurora() {
+            let pal = self.ui_palette();
+            self.fill_rect(x + 1, y + 1, w - 2, h - 1, pal.surface);
+            self.fill_rect_alpha(x + 1, y + 1, w - 2, h - 1, pal.accent, 22);
+            self.fill_rect(x + 1, y + 1, w - 2, strip, pal.header);
+            self.fill_rect(x + 1, y + strip, w - 2, 1, pal.border);
+            self.fill_rect(x + 1, y + h - 2, w - 2, 2, pal.accent);
+        } else {
+            for dx in 1..w - 1 {
+                let u = dx * 256 / w;
+                let glow = u.saturating_sub(126);
+                for dy in 1..h {
+                    let v = dy * 256 / h;
+                    let light = glow * glow / 134 * (260 - v.abs_diff(110)) / 260;
+                    let shine = if dx + dy / 5 < w / 4 { 7 } else { 0 };
+                    let a = light + shine;
+                    let c = (
+                        (50 + a) as u8,
+                        (108 + a + u / 12) as u8,
+                        (119 + a / 3 - u / 12) as u8,
+                    );
+                    self.put_px(x + dx, y + dy, c.0, c.1, c.2);
                 }
             }
+            for n in 0..8 {
+                for i in 0..w / 2 {
+                    let t = i * 256 / (w / 2);
+                    let dy = (t * t * (h / 2) / 65536) + t * n / 70;
+                    if dy < h - strip - 8 {
+                        self.blend_px(x + w / 2 + i, y + h - 8 - dy, 218, 255, 165, 36);
+                    }
+                }
+            }
+            self.fill_rect_alpha(x + 1, y + 1, w - 2, strip, (4, 47, 77), 110);
+            self.fill_rect_alpha(x + 1, y + strip, w - 2, 1, white, 65);
         }
-        self.fill_rect_alpha(x + 1, y + 1, w - 2, strip, (4, 47, 77), 110);
-        self.fill_rect_alpha(x + 1, y + strip, w - 2, 1, white, 65);
         let avatar = strip - 8;
-        self.fill_rect(x + 6, y + 5, avatar, avatar, (183, 215, 217));
-        self.fill_rect(x + 7, y + 6, avatar - 2, avatar - 2, (18, 49, 79));
+        if !(self.is_hyper() || self.is_aurora()) {
+            self.fill_rect(x + 6, y + 5, avatar, avatar, (183, 215, 217));
+            self.fill_rect(x + 7, y + 6, avatar - 2, avatar - 2, (18, 49, 79));
+        }
         qoi::blit_fit(
             self.back_buf,
             self.width,
@@ -251,15 +262,20 @@ impl Desktop {
             avatar - 2,
             avatar - 2,
         );
+        let name_col = if self.is_hyper() || self.is_aurora() {
+            self.ui_palette().text
+        } else {
+            white
+        };
         self.draw_text_shadow(
             x + strip + 6,
             y + (strip - 17) / 2,
             &self.user_name.clone(),
             16,
-            white,
+            name_col,
             w - strip - 15,
         );
-        if w > 580 && h >= 175 {
+        if w > 580 && h >= 175 && !(self.is_hyper() || self.is_aurora()) {
             let tw = self.font.measure_width("welcome", 62);
             self.draw_text_alpha(
                 x + w - tw - 9,
@@ -397,7 +413,7 @@ impl Desktop {
                         6 => &self.theme.logo_orb,
                         7 => &self.theme.drive,
                         8 => &self.theme.console,
-                        9 => &self.theme.start_orb,
+                        9 => &self.theme.logo_orb,
                         10 => &self.theme.notepad,
                         _ => &self.theme.file,
                     };
@@ -502,6 +518,7 @@ impl Desktop {
                     }
                     self.open_start();
                     self.all_programs_open = true;
+                    self.refresh_start_rows();
                     self.menu_hover = None;
                     break;
                 }

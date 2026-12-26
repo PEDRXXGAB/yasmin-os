@@ -2712,6 +2712,14 @@ pub fn handle_syscall(regs: &mut SyscallRegs) -> i64 {
                 return EFAULT;
             };
             let cwd = sched::current_cwd();
+            let pid = sched::current_pid();
+            let canonical = vfs::components_to_unix(&vfs::normalize_components(&cwd, &path));
+            if !crate::subsystems::pledge::check_pledge(pid, crate::subsystems::pledge::flags::CPATH)
+                || !crate::subsystems::pledge::check_unveil(pid, &canonical, true)
+            {
+                crate::subsystems::audit::record("PLEDGE", pid, &canonical);
+                return -1; // EPERM: blocked by pledge/unveil
+            }
             vfs::mkdir_with_mode(&cwd, &path, mode as u16).map_or_else(|e| e, |_| 0)
         }
 
@@ -2721,6 +2729,14 @@ pub fn handle_syscall(regs: &mut SyscallRegs) -> i64 {
                 return EFAULT;
             };
             let cwd = sched::current_cwd();
+            let pid = sched::current_pid();
+            let canonical = vfs::components_to_unix(&vfs::normalize_components(&cwd, &path));
+            if !crate::subsystems::pledge::check_pledge(pid, crate::subsystems::pledge::flags::CPATH)
+                || !crate::subsystems::pledge::check_unveil(pid, &canonical, true)
+            {
+                crate::subsystems::audit::record("PLEDGE", pid, &canonical);
+                return -1; // EPERM: blocked by pledge/unveil
+            }
             vfs::rmdir(&cwd, &path).map_or_else(|e| e, |_| 0)
         }
 
@@ -2730,6 +2746,14 @@ pub fn handle_syscall(regs: &mut SyscallRegs) -> i64 {
                 return EFAULT;
             };
             let cwd = sched::current_cwd();
+            let pid = sched::current_pid();
+            let canonical = vfs::components_to_unix(&vfs::normalize_components(&cwd, &path));
+            if !crate::subsystems::pledge::check_pledge(pid, crate::subsystems::pledge::flags::CPATH)
+                || !crate::subsystems::pledge::check_unveil(pid, &canonical, true)
+            {
+                crate::subsystems::audit::record("PLEDGE", pid, &canonical);
+                return -1; // EPERM: blocked by pledge/unveil
+            }
             let key = symlink_key(&cwd, &path);
             let mut syms = RAM_SYMLINKS.lock();
             if let Some(pos) = syms.iter().position(|(k, _)| k == &key) {

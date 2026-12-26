@@ -6,7 +6,9 @@ use crate::gui::{gfx, qoi};
 use crate::serial::StackStr;
 
 impl Desktop {
-    pub(super) const TRAY_W:usize=150;
+    pub(super) fn tray_width(&self) -> usize {
+        if self.is_aurora() { 128 + self.scale_px(42) } else { 150 }
+    }
     pub(super) fn icon_metrics(&self)->(usize,usize,usize) {
         [(80,64,34),(92,78,46),(108,94,58)][self.visual.icon_size as usize]
     }
@@ -96,20 +98,20 @@ impl Desktop {
                     self.fill_aurora_round_rect(
                         r.x, r.y, r.w, r.h,
                         if is_sel { pal.accent } else { pal.accent_soft },
-                        if is_sel { 90 } else { 76 }, 9,
+                        if is_sel { 90 } else { 76 }, super::aurora::metrics::SURFACE_RADIUS,
                     );
                 } else {
                     gfx::draw_yasmin_pill(self.back_buf, self.width, self.height, r.x, r.y, r.w, r.h, is_sel, is_hov, self.dark_theme);
                 }
             }
             let (ix, iy) = if self.is_aurora() {
-                let tile = size + 8;
+                let tile = size + super::aurora::metrics::SPACE_2;
                 let tx = r.x + r.w.saturating_sub(tile) / 2;
                 let ty = r.y + 1;
                 let pal = self.ui_palette();
-                self.fill_aurora_round_rect(tx + 1, ty + 2, tile, tile, (0, 0, 0), 52, 9);
-                self.fill_aurora_round_rect(tx, ty, tile, tile, pal.border, 194, 9);
-                self.fill_aurora_round_rect(tx + 1, ty + 1, tile.saturating_sub(2), tile.saturating_sub(2), pal.surface, 226, 8);
+                self.fill_aurora_round_rect(tx + 1, ty + 2, tile, tile, (0, 0, 0), 52, super::aurora::metrics::SURFACE_RADIUS);
+                self.fill_aurora_round_rect(tx, ty, tile, tile, pal.border, 194, super::aurora::metrics::SURFACE_RADIUS);
+                self.fill_aurora_round_rect(tx + 1, ty + 1, tile.saturating_sub(2), tile.saturating_sub(2), pal.surface, 226, super::aurora::metrics::SURFACE_RADIUS);
                 (tx + 4, ty + 4)
             } else {
                 (r.x + (r.w - size) / 2, r.y + 4)
@@ -129,12 +131,12 @@ impl Desktop {
                 11 => self.draw_linux_app_badge(ix, iy, size, (238, 122, 24), (176, 62, 12), "VLC"),
                 _ => qoi::blit_fit(self.back_buf, self.width, self.height, &self.theme.browser, ix, iy, size, size),
             }
-            let tw = self.font.measure_width(label, 11);
+            let tw = self.font.measure_width(label, super::aurora::metrics::FONT_CAPTION);
             let tx = r.x + r.w.saturating_sub(tw) / 2;
             // Dual soft shadow for crisp Aero/Aurora desktop label legibility
-            self.draw_text_alpha(tx + 1, r.y + size + 8, label, 11, (4, 8, 16), 175, r.w);
-            self.draw_text_alpha(tx, r.y + size + 8, label, 11, (4, 8, 16), 115, r.w);
-            self.draw_text_shadow(tx, r.y + size + 7, label, 11, (254, 255, 255), r.w);
+            self.draw_text_alpha(tx + 1, r.y + size + 8, label, super::aurora::metrics::FONT_CAPTION, (4, 8, 16), 175, r.w);
+            self.draw_text_alpha(tx, r.y + size + 8, label, super::aurora::metrics::FONT_CAPTION, (4, 8, 16), 115, r.w);
+            self.draw_text_shadow(tx, r.y + size + 7, label, super::aurora::metrics::FONT_CAPTION, (254, 255, 255), r.w);
         }
         // Atalhos personalizados adicionados pelo usuario na Area de Trabalho (zero-alloc when empty)
         if !self.aero.custom_icons.is_empty() {
@@ -163,10 +165,10 @@ impl Desktop {
                     self.fill_aurora_round_rect(tx + 1, ty + 1, tile.saturating_sub(2), tile.saturating_sub(2), pal.surface, 226, 8);
                 }
                 qoi::blit_fit(self.back_buf, self.width, self.height, &self.theme.logo_orb, icon_x, icon_y, size, size);
-                let tw = self.font.measure_width(label, 11);
+                let tw = self.font.measure_width(label, super::aurora::metrics::FONT_CAPTION);
                 let tx = *cx + w.saturating_sub(tw) / 2;
-                self.draw_text_alpha(tx + 1, *cy + size + 8, label, 11, (8, 16, 26), 140, w);
-                self.draw_text_shadow(tx, *cy + size+7, label, 11, (254, 255, 255), w);
+                self.draw_text_alpha(tx + 1, *cy + size + 8, label, super::aurora::metrics::FONT_CAPTION, (8, 16, 26), 140, w);
+                self.draw_text_shadow(tx, *cy + size+7, label, super::aurora::metrics::FONT_CAPTION, (254, 255, 255), w);
             }
         }
         self.draw_desktop_marquee();
@@ -237,7 +239,7 @@ impl Desktop {
         self.fill_rect_alpha(x, y + split, width, 1, (4, 7, 10), 165);
         self.fill_rect_alpha(x, y + h - 1, width, 1, (28, 36, 44), 180);
         // Area da bandeja do sistema (notification area) levemente mais destacada com brilho azul-vidro
-        let tray_x = self.width.saturating_sub(Self::TRAY_W);
+        let tray_x = self.width.saturating_sub(self.tray_width());
         if end > tray_x {
             let tx = x.max(tray_x);
             let tw = end.min(self.width).saturating_sub(tx);
@@ -334,7 +336,7 @@ impl Desktop {
                 }
             }
         };
-        let size = 20usize.min(rect.h.saturating_sub(2));
+        let size = super::aurora::metrics::ICON_TASKBAR.min(rect.h.saturating_sub(2));
         let x = if rect.w < 88 { rect.x + rect.w.saturating_sub(size) / 2 } else { rect.x + 6 };
         let y = rect.y + rect.h.saturating_sub(size) / 2;
         qoi::blit_fit(self.back_buf, self.width, self.height, icon, x, y, size, size);
@@ -347,7 +349,7 @@ impl Desktop {
             6 + self.bar_h.saturating_sub(4).max(22) + 12 + super::aurora::metrics::SPACE_2
         } else { 154 };
         let workspace_reserve = if aurora && self.width < 800 { 0 } else { 52 };
-        let reserved = if aurora { Self::TRAY_W + workspace_reserve + start_x } else { Self::TRAY_W + 211 };
+        let reserved = if aurora { self.tray_width() + workspace_reserve + start_x } else { self.tray_width() + 211 };
         let max_stride = if aurora { 184 } else { 171 };
         let stride=(self.width.saturating_sub(reserved)/count).min(max_stride);
         let btn_w=stride.saturating_sub(2);
@@ -396,12 +398,14 @@ impl Desktop {
             if aurora {
                 let pressed = (is_act || hovered) && self.aurora_control_pressed(br);
                 if is_act {
-                    let fill = if pressed { gfx::lerp_rgb(pal.accent_soft, pal.accent, 92) } else { pal.accent_soft };
-                    self.fill_aurora_round_rect(br.x, br.y, br.w, br.h, fill, if self.dark_theme { 188 } else { 216 }, 7);
+                    let selected = pal.selection();
+                    let fill = if pressed { gfx::lerp_rgb(selected, pal.accent, 92) } else { selected };
+                    self.fill_aurora_round_rect(br.x, br.y, br.w, br.h, fill, if self.dark_theme { 188 } else { 216 }, super::aurora::metrics::CONTROL_RADIUS);
                     self.fill_aurora_round_rect(br.x + 8, br.y + br.h - 3, br.w.saturating_sub(16), 2, pal.accent, 240, 1);
                 } else if hovered {
-                    let fill = if pressed { gfx::lerp_rgb(pal.accent_soft, pal.accent, 92) } else { pal.accent_soft };
-                    self.fill_aurora_round_rect(br.x, br.y, br.w, br.h, fill, if pressed { 220 } else { 112 }, 7);
+                    let hover = pal.surface_hover();
+                    let fill = if pressed { gfx::lerp_rgb(hover, pal.accent, 92) } else { hover };
+                    self.fill_aurora_round_rect(br.x, br.y, br.w, br.h, fill, if pressed { 220 } else { 112 }, super::aurora::metrics::CONTROL_RADIUS);
                 } else if !is_min {
                     self.fill_aurora_round_rect(br.x + 10, br.y + br.h - 2, br.w.saturating_sub(20), 1, pal.border, 185, 1);
                 } else {
@@ -464,7 +468,7 @@ impl Desktop {
             }
         }
 
-        let ws=self.width.saturating_sub(Self::TRAY_W+52);
+        let ws=self.width.saturating_sub(self.tray_width()+52);
         for i in 0..(if aurora && self.width < 800 { 0 } else { 4 }) {
             let x=ws+i*12;
             let active_ws = self.active_workspace as usize == i;
@@ -484,7 +488,12 @@ impl Desktop {
     }
 
     pub(super) fn draw_taskbar_tray_inner(&mut self, _uptime_secs: u64, _used_kb: u64) {
-        self.draw_taskbar_glass(self.width.saturating_sub(Self::TRAY_W),self.width);
+        if self.is_aurora() && self.aurora_floating_panel && !self.has_maximized_window() {
+            // Rebuild the rounded edge instead of painting a square tray over it.
+            self.draw_taskbar_full();
+            return;
+        }
+        self.draw_taskbar_glass(self.width.saturating_sub(self.tray_width()),self.width);
         self.draw_taskbar_tray_content();
         self.last_tray_sig = self.compute_tray_sig();
     }
@@ -494,7 +503,7 @@ impl Desktop {
         let mut tray=StackStr::<8>::new();
         let _=write!(tray,"{:02}:{:02}",dt.hour,dt.minute);
         let s=tray.as_str();
-        let tray_w=Self::TRAY_W;
+        let tray_w=self.tray_width();
         let x0=self.width-tray_w;
         self.fill_rect_alpha(x0,self.bar_y+2,1,self.bar_h-2,(216,239,255),96);
 
@@ -503,6 +512,9 @@ impl Desktop {
             if self.cursor_x >= ix && self.cursor_x < ix + iw && self.cursor_y >= self.bar_y {
                 self.fill_rect_alpha(ix, self.bar_y + 3, iw, self.bar_h.saturating_sub(6), (210, 236, 255), 64);
             }
+        }
+        if self.is_aurora() && self.cursor_x >= x0 + 92 && self.cursor_x < x0 + 112 && self.cursor_y >= self.bar_y {
+            self.fill_rect_alpha(x0 + 92, self.bar_y + 3, 20, self.bar_h.saturating_sub(6), (210, 236, 255), 64);
         }
         self.fill_vgrad(bx,by,14,10,(240,250,255),(132,168,202));
         self.fill_rect(bx+14,by+3,2,4,(220,233,240));
@@ -524,10 +536,15 @@ impl Desktop {
                 gfx::draw_line_buf(self.back_buf,self.width,self.height,x+a,y,x+b,y+5,(255,86,70),255);
             }
         }
-        self.tray_notif_icon(x0 + 75, ny + 4);
-        if self.is_aurora() && self.notifications.unread_count() > 0 {
+        self.tray_notif_icon(x0 + 82, ny + 4);
+        if self.is_aurora() {
+            let qx = x0 + 96;
+            let qy = ny + 2;
             let pal = self.ui_palette();
-            self.fill_rect(x0 + 81, self.bar_y + 6, 4, 4, pal.accent);
+            for (row, knob) in [(0usize, 3usize), (4, 8), (8, 5)] {
+                self.fill_rect(qx, qy + row, 10, 1, pal.text_muted);
+                self.fill_aurora_round_rect(qx + knob, qy + row - 2, 4, 5, pal.accent, 255, 2);
+            }
         }
 
         let mut date=StackStr::<12>::new();
@@ -536,9 +553,9 @@ impl Desktop {
 
         let time_px = if self.is_aurora() { super::aurora::metrics::FONT_BODY } else { 12 };
         let date_px = if self.is_aurora() { super::aurora::metrics::FONT_TINY } else { 10 };
-        let tw = self.font.measure_width(s, time_px);
-        let dw = self.font.measure_width(ds, date_px);
-        let text_x = self.width.saturating_sub(tw.max(dw) + 18);
+        let tw = self.font.measure_width(s, self.scale_px(time_px as usize) as u16);
+        let dw = self.font.measure_width(ds, self.scale_px(date_px as usize) as u16);
+        let text_x = self.width.saturating_sub(tw.max(dw) + if self.is_aurora() { 12 } else { 18 });
         let sd_x = self.width.saturating_sub(8);
         let clk_hov = self.cursor_x >= text_x.saturating_sub(6) && self.cursor_x < sd_x && self.cursor_y >= self.bar_y;
         if clk_hov {

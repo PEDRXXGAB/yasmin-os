@@ -2,50 +2,57 @@ use crate::fs::fat32;
 use alloc::{format, string::String, vec::Vec};
 use sha2::{Digest, Sha256};
 
-pub const CATALOG: &[(&str, &str, &str)] = &[
+pub const CATALOG: &[(&str, &str, &str, &str)] = &[
     (
         "tetris",
         "TETRIS.ELF",
+        "Jogos",
         "Jogo Tetris Aero Ring 3 com audio AC'97",
     ),
     (
         "velha",
         "VELHA.ELF",
+        "Jogos",
         "Jogo da Velha 3x3 contra IA em Ring 3",
     ),
     (
         "space",
         "SPACE.ELF",
+        "Jogos",
         "Yasmin Starfighter Arcade 2D em Ring 3",
     ),
     (
         "telnetd",
         "TELNETD.ELF",
+        "Rede",
         "Servidor de Shell Remoto TCP porta 2323",
     ),
     (
         "httpd",
         "HTTPD.ELF",
+        "Rede",
         "Painel Web Admin HTTP + API JSON porta 80",
     ),
-    ("ftpd", "FTPD.ELF", "Servidor FTP (PASV/LIST/STOR) porta 21"),
-    ("msn", "MSN.ELF", "Yasmin Live Messenger TCP porta 9000"),
+    ("ftpd", "FTPD.ELF", "Rede", "Servidor FTP (PASV/LIST/STOR) porta 21"),
+    ("msn", "MSN.ELF", "Comunicacao", "Yasmin Live Messenger TCP porta 9000"),
     (
         "ray3d",
         "RAY3D.ELF",
+        "Jogos",
         "Motor Grafico Wolfenstein 3D Raycaster",
     ),
-    ("piano", "PIANO.ELF", "Piano Aero sintetizador Intel AC'97"),
+    ("piano", "PIANO.ELF", "Midia", "Piano Aero sintetizador Intel AC'97"),
     (
         "busybox",
         "BUSYBOX.ELF",
+        "Ferramentas",
         "Suite Linux glibc -static (uname/grep/id)",
     ),
-    ("chip8", "CHIP8.ELF", "Emulador CHIP-8"),
-    ("pong", "PONGWIN.EXE", "Pong Windows"),
-    ("snake", "SNAKE.ELF", "Snake Aero"),
-    ("paint", "PAINT.ELF", "Yasmin Paint"),
-    ("browser", "BROWSER.ELF", "Yasmin Explorer"),
+    ("chip8", "CHIP8.ELF", "Jogos", "Emulador CHIP-8"),
+    ("pong", "PONGWIN.EXE", "Jogos", "Pong Windows"),
+    ("snake", "SNAKE.ELF", "Jogos", "Snake Aero"),
+    ("paint", "PAINT.ELF", "Criatividade", "Yasmin Paint"),
+    ("browser", "BROWSER.ELF", "Internet", "Yasmin Explorer"),
 ];
 
 fn sha256_hex(bytes: &[u8]) -> String {
@@ -88,7 +95,7 @@ pub fn installed() -> Result<u32, &'static str> {
 
 pub fn set(index: usize, enable: bool) -> Result<(), &'static str> {
     let old = installed()?;
-    let (_, file, _) = CATALOG[index];
+    let (_, file, _, _) = CATALOG[index];
     let mut hashes: [Option<String>; CATALOG.len()] = [const { None }; CATALOG.len()];
 
     if let Ok(dir) = fat32::directory("C:/YASMIN") {
@@ -129,7 +136,7 @@ pub fn set(index: usize, enable: bool) -> Result<(), &'static str> {
     };
     if mask != old || enable {
         let mut data = String::new();
-        for (i, (id, _, _)) in CATALOG.iter().enumerate() {
+        for (i, (id, _, _, _)) in CATALOG.iter().enumerate() {
             if mask & (1 << i) != 0 {
                 data.push_str(&format!("PKG={}\n", id));
                 if let Some(ref h) = hashes[i] {
@@ -137,7 +144,20 @@ pub fn set(index: usize, enable: bool) -> Result<(), &'static str> {
                 }
             }
         }
-        fat32::save_file_exact(fat32::directory("C:/YASMIN")?, "PKG.INI", data.as_bytes())?;
+        let ydir = fat32::directory("C:/YASMIN")?;
+        if let Some(entry) = fat32::find_entry(ydir, "PKG.INI") {
+            if let Ok(old) = fat32::read_complete(&entry, 4096) {
+                let _ = fat32::save_file_exact(ydir, "PKG.BAK", &old);
+            }
+        }
+        if let Err(error) = fat32::save_file_exact(ydir, "PKG.INI", data.as_bytes()) {
+            if let Some(backup) = fat32::find_entry(ydir, "PKG.BAK") {
+                if let Ok(old) = fat32::read_complete(&backup, 4096) {
+                    let _ = fat32::save_file_exact(ydir, "PKG.INI", &old);
+                }
+            }
+            return Err(error);
+        }
     }
     Ok(())
 }

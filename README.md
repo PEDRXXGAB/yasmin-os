@@ -20,6 +20,7 @@
   <a href="#-recursos-e-arquitetura">Recursos</a> •
   <a href="#-como-compilar-e-testar">Como Testar</a> •
   <a href="docs/ARQUITETURA.md">Arquitetura</a> •
+  <a href="docs/APPS.md">Catálogo de Apps</a> •
   <a href="docs/ROADMAP.md">Roadmap</a>
 </p>
 
@@ -96,12 +97,13 @@ O **Yasmin OS** combina a estética clássica do **Windows Vista Aero** (no boot
   </tr>
 </table>
 
-### Aero × Aurora
+### Aero × Aurora × Hyper
 
 <table>
   <tr>
-    <th width="50%">Aero clássico (Windows Vista)</th>
-    <th width="50%">Aurora (KDE Plasma / Breeze)</th>
+    <th width="33%">Aero clássico (Windows Vista)</th>
+    <th width="33%">Aurora (KDE Plasma 6 / Breeze)</th>
+    <th width="33%">Hyper (Googlebook OS / Material You)</th>
   </tr>
   <tr>
     <td align="center">
@@ -110,7 +112,32 @@ O **Yasmin OS** combina a estética clássica do **Windows Vista Aero** (no boot
     </td>
     <td align="center">
       <img src="docs/screenshots/aurora-desktop.png" alt="Yasmin OS no desktop Aurora" width="100%">
-      <sub>Painel Breeze sem barra lateral, wallpaper geométrico Aurora, controles planos e relógio de 2 linhas.</sub>
+      <sub>Painel Breeze sem barra lateral, papel de parede Aurora Boreal, controles planos e tema escuro padrão.</sub>
+    </td>
+    <td align="center">
+      <img src="docs/screenshots/hyper-desktop.png" alt="Yasmin OS no desktop Hyper" width="100%">
+      <sub>Visual leve inspirado no Googlebook OS: barra superior minimalista, dock flutuante, widgets Material You e atalhos translúcidos.</sub>
+    </td>
+  </tr>
+</table>
+
+### Galeria Hyper (Googlebook OS / Material You)
+
+Capturas reais do **Yasmin OS `v1.0.0-rc.3`** rodando no QEMU (1280×800) com a interface **Hyper** redesenhada:
+
+<table>
+  <tr>
+    <td width="50%" align="center">
+      <img src="docs/screenshots/hyper-desktop.png" alt="Desktop Hyper (Googlebook OS)" width="100%">
+      <br>
+      <b>Desktop Hyper + Central de Boas-Vindas</b><br>
+      <sub>Barra superior compacta com indicador de bateria/AC, widgets dinâmicos, atalhos em squircles obsidian, dock flutuante e banner Material You.</sub>
+    </td>
+    <td width="50%" align="center">
+      <img src="docs/screenshots/hyper-drawer.png" alt="App Drawer Hyper 4x4" width="100%">
+      <br>
+      <b>App Drawer Hyper (Grade 4×4)</b><br>
+      <sub>Fundo obsidian neutro, busca integrada, chips de categoria de alto contraste, modo de edição para fixar apps no dock e botões rápidos de energia.</sub>
     </td>
   </tr>
 </table>
@@ -154,9 +181,16 @@ Capturas reais do **Yasmin OS `v1.0.0-rc.3`** rodando no QEMU (1280×800) usando
 
 ## Novidades da `v1.0.0-rc.3`
 
-- **Interface Aurora (KDE Plasma / Breeze) Completa + 10 Lotes de Polimento:**
-  - Escolha lado a lado **Aero ↔ Aurora** no **OOBE** (com opção de **Modo Tablet** no estilo Plasma Mobile) ou troca ao vivo em 1 clique nas **Configurações do Sistema**.
-  - **Painel estilo Plasma 6** (sem barra lateral, encaixe automático ao maximizar, indicador ativo de `2px`, relógio de 2 linhas, pager de áreas de trabalho e logo oficial do Yasmin OS), **4 cores de destaque** persistidas no `CONFIG.INI`, **wallpaper geométrico Aurora**, **Kickoff**, **KRunner (`Win+R`)**, **Explorador Dolphin**, **Konsole (`#232629`)**, **System Monitor** e **Tela de Bloqueio SDDM**.
+- **Interface Hyper (Googlebook OS / Material You) Redesenhada:**
+  - Barra superior compacta com relógio, overview de áreas de trabalho e pill de status com ícone de bateria/AC; dock flutuante obsidian corrigido; atalhos laterais em squircles translúcidos.
+  - **App Drawer 4×4** em obsidian neutro com busca, chips de categoria com alto contraste (`Todos`, `Sistema`, `Produtiv.`, `Mídia`, `Editar`) e badges `+`/`✓` visíveis apenas no modo de edição.
+  - Papel de parede **Prismático** renovado, 4 temas dinâmicos Material You e banner moderno na **Central de Boas-Vindas** com o novo logo **`Y`** colorido.
+- **Interface Aurora (KDE Plasma 6 / Breeze) Polida:**
+  - Tema **Breeze Dark** ativado por padrão ao alternar para Aurora, papel de parede **Aurora Boreal** mais luminoso e **Menu Kickoff** com barra lateral `pal.sidebar` arredondada, badge circular inline e campo de pesquisa arredondado.
+- **OOBE & Acessibilidade Atualizados:**
+  - Cards e botões arredondados, barra de progresso no cabeçalho, escala de texto (`100%` / `125%` / `150%`), modo de alto contraste, resumo de inicialização e **linhas clicáveis na etapa de Revisão** para voltar e editar qualquer escolha rapidamente.
+- **Segurança & Hardening do Kernel (#1–#10):**
+  - Detecção de mitigações de CPU no boot (`WP`, `SMEP`, `SMAP`, `UMIP`, `NX`), `ASLR` de pilha/mmap com página de guarda, auditoria e enforcement **W^X** na `VMM`, `pledge`/`unveil` em `mkdir`/`rmdir`/`unlink`, cofre **`YVLT` v2 Encrypt-then-MAC** (`PBKDF2-HMAC-SHA256` 120k, CTR, HMAC-SHA256, `zeroize`), log de auditoria circular (`64` entradas) e importação/exportação de regras de firewall em INI.
 - **SerenityOS Pack (1–11):** `SpaceAnalyzer` (com `%`), `CrashReporter` (`C:\YASMIN\CRASHES\LAST.TXT`), `ThemeEditor`, `Sobre & Ajuda` (`x86_64 • no_std`), `LaunchServer`, sandbox **`pledge()`/`unveil()`** aplicada nos syscalls Linux (`SYS_socket`, `SYS_connect`, `SYS_openat`), `SpiceAgent & SSHServer`, `CharacterMap`, `3D Viewer` (Cubo/Pirâmide/Octaedro) e `FontEditor 8×8`.
 - **Puter Pack (1–10):** `KV Store` persistido em `C:\YASMIN\KV.INI`, **Dev Center** (SDK & Syscalls, `whoami`, Telemetria por App e Monitor de IA), **Registro Unificado de Apps**, **File Watcher real no FAT32**, **Cache de Miniaturas** (`preview_cache_count()` / `clear_preview_cache()`), **Serviços (`serverInfo`)**, **Drop Zone** e helpers no SDK `yasmin-user`.
 - **ISO Completa All-in-One (`yasmin-os-full.iso`):** além da `yasmin-os.iso` leve, o CI gera e publica uma **ISO única com Firefox ESR embutido** (`/boot/rootfs.ext2` montado direto da memória — rode com `-m 4096M`).

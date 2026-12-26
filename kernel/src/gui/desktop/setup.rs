@@ -128,6 +128,8 @@ pub(super) struct Preferences {
     ask_login: bool,
     pub(super) desktop_shell: DesktopShell,
     pub(super) tablet_mode: bool,
+    scale: usize,
+    contrast: bool,
 }
 impl Default for Preferences {
     fn default() -> Self {
@@ -142,6 +144,8 @@ impl Default for Preferences {
             ask_login: true,
             desktop_shell: DesktopShell::Aero,
             tablet_mode: false,
+            scale: 100,
+            contrast: false,
         }
     }
 }
@@ -344,7 +348,7 @@ pub(super) fn verify_password(hash: &str, password: &str) -> bool {
 
 fn config(p: &Preferences, user: &str, hash: &str, boots: usize) -> String {
     format!(
-        "USER={user}\nHASH={hash}\nHOST={}\nLANG={}\nABNT2={}\nZONE={}\nAPPS={}\nEXTRA={}\nWELCOME={}\nLOGIN={}\nSHELL={}\nTABLET={}\nBOOTS={boots}\n",
+        "USER={user}\nHASH={hash}\nHOST={}\nLANG={}\nABNT2={}\nZONE={}\nAPPS={}\nEXTRA={}\nWELCOME={}\nLOGIN={}\nSHELL={}\nTABLET={}\nSCALE={}\nCONTRAST={}\nBOOTS={boots}\n",
         p.host,
         if p.english { "en-US" } else { "pt-BR" },
         u8::from(p.abnt2),
@@ -354,7 +358,9 @@ fn config(p: &Preferences, user: &str, hash: &str, boots: usize) -> String {
         u8::from(p.welcome),
         u8::from(p.ask_login),
         p.desktop_shell.key(),
-        u8::from(p.tablet_mode)
+        u8::from(p.tablet_mode),
+        p.scale,
+        u8::from(p.contrast)
     )
 }
 fn current_target() -> Option<u64> {
@@ -424,6 +430,8 @@ impl Desktop {
                         "LOGIN" => prefs.ask_login = value != "0",
                         "SHELL" => prefs.desktop_shell = DesktopShell::parse(value),
                         "TABLET" => prefs.tablet_mode = value == "1",
+                        "SCALE" => prefs.scale = value.parse::<usize>().unwrap_or(100).clamp(100, 150),
+                        "CONTRAST" => prefs.contrast = value == "1",
                         "BOOTS" => {
                             self.boot_count = value.parse::<usize>().unwrap_or(0).saturating_add(1)
                         }
@@ -530,6 +538,8 @@ impl Desktop {
             self.dark_theme = true;
         }
         self.tablet_mode = prefs.tablet_mode;
+        self.ui_scale_pct = prefs.scale.clamp(100, 150);
+        self.visual.contrast = prefs.contrast;
         self.sync_sidebar_width();
         self.tablet.start_open = self.tablet_mode;
         if self.custom_wallpaper.is_none() && self.active_wallpaper == 0 {
@@ -705,12 +715,12 @@ impl Desktop {
 }
 
 type Color = (u8, u8, u8);
-const INK: Color = (36, 26, 48);
-const MUTED: Color = (92, 82, 108);
-const ACCENT: Color = (116, 62, 198);
-const ACCENT_BRIGHT: Color = (158, 108, 240);
-const PAPER: Color = (252, 250, 255);
-const LINE: Color = (218, 206, 232);
+const INK: Color = (31, 38, 56);
+const MUTED: Color = (91, 104, 126);
+const ACCENT: Color = (91, 87, 214);
+const ACCENT_BRIGHT: Color = (126, 122, 242);
+const PAPER: Color = (248, 250, 253);
+const LINE: Color = (218, 224, 234);
 const WHITE: Color = (255, 255, 255);
 const ERR_FG: Color = (162, 34, 58);
 
@@ -726,7 +736,7 @@ struct Layout {
 impl Layout {
     fn new(width: usize, height: usize) -> Self {
         let w = width.min(940).saturating_sub(24);
-        let h = height.min(600).saturating_sub(24);
+        let h = height.min(700).saturating_sub(24);
         let frame = WindowRect {
             x: (width - w) / 2,
             y: (height - h) / 2,
@@ -851,8 +861,10 @@ impl Desktop {
     }
     fn setup_button(&mut self, r: WindowRect, text: &str, primary: bool, enabled: bool) {
         let hovered = enabled && r.contains(self.cursor_x, self.cursor_y);
-        let aurora = self.setup.prefs.desktop_shell.is_aurora();
-        let (acc, acc_hi, hov_bg) = if aurora {
+        let shell = self.setup.prefs.desktop_shell;
+        let aurora = shell.is_aurora();
+        let hyper = shell.is_hyper();
+        let (acc, acc_hi, hov_bg) = if hyper { ((104, 120, 235), (132, 148, 250), (234, 237, 255)) } else if aurora {
             ((61, 174, 233), (92, 194, 246), (222, 242, 252))
         } else {
             (ACCENT, ACCENT_BRIGHT, (238, 230, 252))
@@ -864,8 +876,8 @@ impl Desktop {
         } else {
             (if hovered { hov_bg } else { WHITE }, if hovered { acc } else { LINE }, INK)
         };
-        self.fill_rect(r.x, r.y, r.w, r.h, border);
-        self.fill_rect(r.x + 1, r.y + 1, r.w - 2, r.h - 2, fill);
+        self.fill_aurora_round_rect(r.x, r.y, r.w, r.h, border, 255, 10);
+        self.fill_aurora_round_rect(r.x + 1, r.y + 1, r.w.saturating_sub(2), r.h.saturating_sub(2), fill, 255, 9);
         let tw = self.font.measure_width_ex(text, 13, true);
         self.draw_text_bold(
             r.x + r.w.saturating_sub(tw) / 2,
@@ -892,10 +904,10 @@ impl Desktop {
             LINE
         };
         let fill = if selected { (240, 228, 254) } else { WHITE };
-        self.fill_rect(r.x, r.y, r.w, r.h, border);
-        self.fill_rect(r.x + 1, r.y + 1, r.w - 2, r.h - 2, fill);
+        self.fill_aurora_round_rect(r.x, r.y, r.w, r.h, border, 255, 10);
+        self.fill_aurora_round_rect(r.x + 1, r.y + 1, r.w.saturating_sub(2), r.h.saturating_sub(2), fill, 255, 9);
         if focused {
-            self.fill_rect(r.x + 1, r.y + r.h - 3, r.w - 2, 2, ACCENT);
+            self.fill_aurora_round_rect(r.x + 2, r.y + r.h - 4, r.w.saturating_sub(4), 2, ACCENT, 255, 1);
         }
         self.fill_rect(
             r.x + 12,
@@ -925,8 +937,21 @@ impl Desktop {
     }
     fn setup_field(&mut self, r: WindowRect, label: &str, value: &str, focus: bool, secret: bool) {
         self.draw_text_aa(r.x, r.y - 18, label, 12, MUTED, r.w);
-        self.fill_rect(r.x, r.y, r.w, r.h, if focus { ACCENT } else { LINE });
-        self.fill_rect(r.x + 1, r.y + 1, r.w - 2, r.h - 2, WHITE);
+        let invalid = (label.contains("Nome do computador") || label.contains("Computer name")) && !value.is_empty()
+            && (value.len() > 63
+                || !value.as_bytes()[0].is_ascii_alphanumeric()
+                || !value.as_bytes()[value.len() - 1].is_ascii_alphanumeric()
+                || !value.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-'))
+            || (label.contains("Usuário") || label.contains("Username")) && !value.is_empty()
+                && (value.len() > 8
+                    || !value.as_bytes()[0].is_ascii_alphabetic()
+                    || value.eq_ignore_ascii_case("Convidado")
+                    || !value.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-'))
+            || (label.contains("Senha") || label.contains("Password")) && !value.is_empty() && value.chars().count() < 8
+            || (label.contains("Confirmar") || label.contains("Confirm")) && !value.is_empty() && value != self.setup.password;
+        let edge = if invalid { ERR_FG } else if focus { ACCENT } else { LINE };
+        self.fill_aurora_round_rect(r.x, r.y, r.w, r.h, edge, 255, 9);
+        self.fill_aurora_round_rect(r.x + 1, r.y + 1, r.w.saturating_sub(2), r.h.saturating_sub(2), WHITE, 255, 8);
         let text = if secret {
             "*".repeat(value.chars().count())
         } else {
@@ -974,19 +999,21 @@ impl Desktop {
         let busy = self.setup.busy;
         let status = self.setup.status.clone();
 
-        // Outer translucent Aero glass frame + soft shadow
+        // Quiet, shell-aware backdrop with a clean setup surface.
         gfx::draw_soft_shadow(
             self.back_buf, self.width, self.height,
             f.x as i32, f.y as i32, f.w as i32, f.h as i32,
             self.height, true,
         );
-        self.fill_rect_alpha(f.x.saturating_sub(4), f.y.saturating_sub(4), f.w + 8, f.h + 8, (132, 86, 224), 120);
-        self.fill_rect(f.x, f.y, f.w, f.h, (182, 146, 242));
-        self.fill_rect(f.x + 1, f.y + 1, f.w - 2, f.h - 2, PAPER);
+        let shell_accent = if self.setup.prefs.desktop_shell.is_hyper() { (104, 120, 235) }
+            else if self.setup.prefs.desktop_shell.is_aurora() { (40, 151, 210) } else { ACCENT };
+        self.fill_aurora_round_rect(f.x.saturating_sub(3), f.y.saturating_sub(3), f.w + 6, f.h + 6, shell_accent, 72, 20);
+        self.fill_aurora_round_rect(f.x, f.y, f.w, f.h, (210, 216, 228), 255, 18);
+        self.fill_aurora_round_rect(f.x + 1, f.y + 1, f.w.saturating_sub(2), f.h.saturating_sub(2), PAPER, 255, 17);
 
         // Left step rail on wider screens
         if l.rail > 0 {
-            self.fill_vgrad(f.x + 1, f.y + 1, l.rail - 1, f.h - 2, (52, 28, 82), (88, 50, 134));
+            self.fill_vgrad(f.x + 1, f.y + 1, l.rail - 1, f.h - 2, (24, 31, 54), (37, 43, 72));
             qoi::blit_rgba(
                 self.back_buf, self.width, self.height,
                 &self.theme.logo_mini, (f.x + 20) as i32, (f.y + 22) as i32,
@@ -996,8 +1023,8 @@ impl Desktop {
             for (i, &st) in seq.iter().enumerate() {
                 let py = f.y + 68 + i * 34;
                 if i == step_idx {
-                    self.fill_rect_alpha(f.x + 10, py - 5, l.rail - 20, 28, (206, 174, 255), 76);
-                    self.fill_rect(f.x + 10, py - 5, 3, 28, ACCENT_BRIGHT);
+                    self.fill_aurora_round_rect(f.x + 10, py - 5, l.rail - 20, 28, (108, 119, 213), 90, 9);
+                    self.fill_aurora_round_rect(f.x + 10, py - 5, 3, 28, shell_accent, 255, 1);
                 }
                 let done_mark = i < step_idx;
                 let col = if i == step_idx {
@@ -1007,9 +1034,10 @@ impl Desktop {
                 } else {
                     (178, 158, 204)
                 };
-                let prefix = if done_mark { "* " } else { "" };
-                let lbl = format!("{}{}", prefix, step_label(st, english));
-                self.draw_text_aa(f.x + 22, py + 1, &lbl, 12, col, l.rail - 32);
+                let lbl = step_label(st, english);
+                self.fill_aurora_round_rect(f.x + 20, py + 1, 18, 18, if done_mark { (69, 177, 139) } else if i == step_idx { shell_accent } else { (75, 83, 112) }, 255, 9);
+                self.draw_text_bold(f.x + 25, py + 5, if done_mark { "✓" } else { if i == step_idx { "•" } else { "·" } }, 10, WHITE, 10);
+                self.draw_text_aa(f.x + 46, py + 1, lbl, 12, col, l.rail - 56);
             }
         }
 
@@ -1030,7 +1058,9 @@ impl Desktop {
             INK,
             w,
         );
-        self.fill_rect(x, f.y + 67, w, 1, LINE);
+        self.fill_aurora_round_rect(x, f.y + 66, w, 3, LINE, 255, 2);
+        let progress_w = w.saturating_mul(step_idx + 1) / step_total.max(1);
+        self.fill_aurora_round_rect(x, f.y + 66, progress_w, 3, shell_accent, 255, 2);
 
         match step {
             Step::ModeSelect => {
@@ -1078,10 +1108,12 @@ impl Desktop {
                     } else {
                         WHITE
                     };
-                    self.fill_rect(r.x, r.y, r.w, r.h, border);
-                    self.fill_rect(r.x + 1, r.y + 1, r.w - 2, r.h - 2, fill);
+                    self.fill_aurora_round_rect(r.x, r.y, r.w, r.h, border, 255, 14);
+                    self.fill_aurora_round_rect(r.x + 1, r.y + 1, r.w.saturating_sub(2), r.h.saturating_sub(2), fill, 255, 13);
                     if selected {
-                        self.fill_rect(r.x + 1, r.y + r.h - 4, r.w - 2, 3, ACCENT);
+                        let active_accent = if self.setup.prefs.desktop_shell.is_hyper() { (104, 120, 235) }
+                            else if self.setup.prefs.desktop_shell.is_aurora() { (40, 151, 210) } else { ACCENT };
+                        self.fill_aurora_round_rect(r.x + 10, r.y + r.h - 5, r.w.saturating_sub(20), 3, active_accent, 255, 2);
                     }
                     if r.h >= 120 {
                         let icon_ref = match m {
@@ -1137,6 +1169,9 @@ impl Desktop {
                     focus == 4,
                     false,
                 );
+                let scale_label = format!("{} · {}%", tr("Tamanho do texto", "Text size"), self.setup.prefs.scale);
+                self.setup_row(WindowRect { x, y: y + 270, w, h: 32 }, &scale_label, self.setup.prefs.scale > 100, focus == 5, true);
+                self.setup_row(WindowRect { x, y: y + 308, w, h: 32 }, tr("Contraste reforçado", "High contrast"), self.setup.prefs.contrast, focus == 6, true);
             }
             Step::TimeZone => {
                 let zone = self.setup.prefs.zone;
@@ -1164,7 +1199,24 @@ impl Desktop {
                 .iter()
                 .enumerate()
                 {
-                    self.setup_field(l.account(i), label, value, focus == i, i >= 2);
+                    let field = l.account(i);
+                    let invalid = match i {
+                        0 => !value.is_empty() && (value.len() > 63 || !value.as_bytes()[0].is_ascii_alphanumeric() || !value.as_bytes()[value.len() - 1].is_ascii_alphanumeric() || !value.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')),
+                        1 => !value.is_empty() && (value.len() > 8 || !value.as_bytes()[0].is_ascii_alphabetic() || value.eq_ignore_ascii_case("Convidado") || !value.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')),
+                        2 => !value.is_empty() && value.chars().count() < 8,
+                        3 => !value.is_empty() && *value != self.setup.password,
+                        _ => false,
+                    };
+                    self.setup_field(field, label, value, focus == i, i >= 2);
+                    if invalid {
+                        let hint = match i {
+                            0 => tr("Use letras, números e hífens.", "Use letters, numbers and hyphens."),
+                            1 => tr("Até 8 caracteres, começando com letra.", "Up to 8 characters, starting with a letter."),
+                            2 => tr("Use ao menos 8 caracteres.", "Use at least 8 characters."),
+                            _ => tr("As senhas ainda não coincidem.", "Passwords do not match yet."),
+                        };
+                        self.draw_text_aa(field.x + 2, field.y + field.h + 3, hint, 10, ERR_FG, field.w - 4);
+                    }
                 }
                 self.setup_row(
                     WindowRect { x, y: y + 206, w, h: 32 },
@@ -1226,8 +1278,8 @@ impl Desktop {
                         (240, 228, 255)
                     };
                     let border = if focus == i { ACCENT_BRIGHT } else if sel { sel_accent } else { LINE };
-                    self.fill_rect(r.x, r.y, r.w, r.h, border);
-                    self.fill_rect(r.x + 1, r.y + 1, r.w - 2, r.h - 2, if sel { sel_bg } else { WHITE });
+                    self.fill_aurora_round_rect(r.x, r.y, r.w, r.h, border, 255, 12);
+                    self.fill_aurora_round_rect(r.x + 1, r.y + 1, r.w.saturating_sub(2), r.h.saturating_sub(2), if sel { sel_bg } else { WHITE }, 255, 11);
                     // Miniature preview graphic
                     let (px, py, pw, ph) = (r.x + 10, r.y + 10, r.w - 20, 88);
                     if is_hyper {
@@ -1300,7 +1352,7 @@ impl Desktop {
                 );
             }
             Step::Partitions => {
-                self.setup_text(x, y + 6, w.saturating_sub(132), tr("Selecione destinos GPT/FAT32 distintos.", "Select distinct GPT/FAT32 destinations."), MUTED);
+                self.setup_text(x, y + 6, w.saturating_sub(132), tr("Selecione destinos GPT/FAT32 distintos. A cópia costuma levar alguns minutos.", "Choose separate GPT/FAT32 targets. Copying usually takes a few minutes."), MUTED);
                 self.setup_button(l.rescan_btn(), tr("Atualizar", "Rescan"), false, true);
                 for (i, label) in [
                     tr("Sistema Yasmin (C:)", "Yasmin System (C:)"),
@@ -1340,8 +1392,8 @@ impl Desktop {
                 self.draw_text_aa(x, y + 236, &summary, 11, MUTED, w);
             }
             Step::Review => {
-                self.fill_rect(x, y + 6, w, 240, LINE);
-                self.fill_rect(x + 1, y + 7, w - 2, 238, WHITE);
+                self.fill_aurora_round_rect(x, y + 6, w, 240, LINE, 255, 14);
+                self.fill_aurora_round_rect(x + 1, y + 7, w.saturating_sub(2), 238, WHITE, 255, 13);
                 let title = if mode == Mode::Install {
                     tr("Confirme antes de gravar no disco", "Confirm before writing to disk")
                 } else {
@@ -1363,26 +1415,36 @@ impl Desktop {
                     if self.setup.prefs.tablet_mode { " + Tablet" } else { "" }
                 );
                 self.draw_text_aa(x + 14, y + 72, &pref_line, 12, MUTED, w - 28);
+                let startup_line = format!(
+                    "{}: {} {}  ·  {}: {}%  ·  {}: {}",
+                    tr("Inicialização", "Startup"),
+                    self.setup.prefs.apps.count_ones() + u32::from(self.setup.prefs.welcome),
+                    tr("itens", "items"),
+                    tr("Texto", "Text"), self.setup.prefs.scale,
+                    tr("Contraste", "Contrast"), if self.setup.prefs.contrast { tr("alto", "high") } else { tr("padrão", "standard") }
+                );
+                self.draw_text_aa(x + 14, y + 96, &startup_line, 11, MUTED, w - 28);
+                self.draw_text_aa(x + 14, y + 220, tr("Clique em uma linha para voltar e editar essa escolha.", "Click a line to go back and edit that choice."), 10, ACCENT, w - 28);
                 if mode == Mode::Install {
                     for (i, prefix) in [tr("Sistema Yasmin", "Yasmin System"), tr("Inicialização EFI", "EFI Boot")].iter().enumerate() {
                         let txt = self.setup.part(i == 1)
                             .map(|p| format!("{}: GPT #{} ({}) · {} MiB FAT32", prefix, p.index, p.name, p.size_mb()))
                             .unwrap_or_else(|| format!("{}: —", prefix));
-                        self.draw_text_bold(x + 14, y + 108 + i * 26, &txt, 12, ACCENT, w - 28);
+                        self.draw_text_bold(x + 14, y + 120 + i * 22, &txt, 12, ACCENT, w - 28);
                     }
                     self.draw_text_aa(
-                        x + 14, y + 172,
+                        x + 14, y + 174,
                         tr("Arquivos gravados: kernel, bootloader Limine, OOBE.CFG e estrutura C:\\.", "Files written: kernel, Limine bootloader, OOBE.CFG & C:\\ layout."),
                         11, MUTED, w - 28,
                     );
                     self.draw_text_aa(
-                        x + 14, y + 194,
+                        x + 14, y + 196,
                         tr("Sua senha é protegida por hash SHA-256 (PBKDF2) e não é exibida.", "Your password is hashed with PBKDF2-SHA256 and never shown."),
                         11, MUTED, w - 28,
                     );
                 } else {
                     self.draw_text_aa(
-                        x + 14, y + 114,
+                        x + 14, y + 126,
                         tr("As preferências serão salvas em C:\\YASMIN\\OOBE.CFG.", "Preferences will be saved to C:\\YASMIN\\OOBE.CFG."),
                         12, MUTED, w - 28,
                     );
@@ -1397,8 +1459,8 @@ impl Desktop {
                     let msg = err.message;
                     let partial = err.partial_write;
                     let retryable = err.retryable;
-                    self.fill_rect(x, y + 20, w, 178, (196, 56, 72));
-                    self.fill_rect(x + 1, y + 21, w - 2, 176, (255, 244, 246));
+                    self.fill_aurora_round_rect(x, y + 20, w, 178, (196, 56, 72), 255, 14);
+                    self.fill_aurora_round_rect(x + 1, y + 21, w.saturating_sub(2), 176, (255, 244, 246), 255, 13);
                     self.draw_text_bold(x + 14, y + 34, tr("Falha na instalação", "Installation failed"), 15, ERR_FG, w - 28);
                     self.draw_text_aa(x + 14, y + 64, &format!("{}: {}  ·  {}: {}", tr("Etapa", "Stage"), stage, tr("Destino", "Target"), target), 12, INK, w - 28);
                     self.draw_text_aa(x + 14, y + 90, msg, 12, ERR_FG, w - 28);
@@ -1426,7 +1488,7 @@ impl Desktop {
                 }
                 self.draw_text_aa(
                     x, y + 132,
-                    tr("Aguarde enquanto o Yasmin OS grava os arquivos necessários.", "Please wait while Yasmin OS writes the required files."),
+                    tr("Aguarde enquanto o Yasmin OS grava os arquivos. A cópia costuma levar alguns minutos; o tempo depende do disco.", "Please wait while Yasmin OS writes the files. Copying usually takes a few minutes; time depends on the drive."),
                     12, MUTED, w,
                 );
                 return;
@@ -1449,8 +1511,8 @@ impl Desktop {
                         tr("Reiniciar", "Restart"),
                     ),
                 };
-                self.fill_rect(x, y + 20, w, 150, ACCENT);
-                self.fill_rect(x + 1, y + 21, w - 2, 148, (242, 234, 255));
+                self.fill_aurora_round_rect(x, y + 20, w, 150, ACCENT, 255, 14);
+                self.fill_aurora_round_rect(x + 1, y + 21, w.saturating_sub(2), 148, (242, 234, 255), 255, 13);
                 self.draw_text_bold(x + 16, y + 36, title, 18, ACCENT, w - 32);
                 self.draw_text_aa(x + 16, y + 72, body, 13, INK, w - 32);
                 if mode == Mode::Install && !self.setup.installed_summary.is_empty() {
@@ -1624,7 +1686,13 @@ impl Desktop {
             }
             Step::Prefs => {
                 if tab_delta != 0 {
-                    s.focus = (s.focus as isize + tab_delta).rem_euclid(5) as usize;
+                    s.focus = (s.focus as isize + tab_delta).rem_euclid(7) as usize;
+                } else if s.focus == 5 && direction != 0 {
+                    s.prefs.scale = if s.prefs.scale >= 150 { 100 } else { s.prefs.scale + 25 };
+                    self.ui_scale_pct = s.prefs.scale;
+                } else if s.focus == 6 && direction != 0 {
+                    s.prefs.contrast = !s.prefs.contrast;
+                    self.visual.contrast = s.prefs.contrast;
                 } else if s.focus == 4 {
                     match ev {
                         KeyEvent::Char(c) if !c.is_control() && s.kb_test.len() + c.len_utf8() <= 64 => {
@@ -1723,6 +1791,28 @@ impl Desktop {
         if matches!(step, Step::Done | Step::Progress) {
             return;
         }
+        if step == Step::Review && mx >= l.x && mx < l.x + l.w {
+            let target = if my >= l.y + 42 && my < l.y + 66 {
+                Some(Step::Account)
+            } else if my >= l.y + 66 && my < l.y + 94 {
+                Some(Step::Prefs)
+            } else if my >= l.y + 94 && my < l.y + 118 {
+                Some(Step::Startup)
+            } else if self.setup.mode == Mode::Install && my >= l.y + 118 && my < l.y + 164 {
+                Some(Step::Partitions)
+            } else {
+                None
+            };
+            if let Some(target) = target {
+                if let Some(index) = steps_for(self.setup.mode).iter().position(|&item| item == target) {
+                    self.setup.step_idx = index;
+                    self.setup.focus = 0;
+                    self.setup.status.clear();
+                    self.redraw_all(sh);
+                    return;
+                }
+            }
+        }
         self.setup.status.clear();
         let s = &mut self.setup;
         match step {
@@ -1747,6 +1837,15 @@ impl Desktop {
                 else if contains(rows[2], mx, my) { s.prefs.abnt2 = true; keyboard::set_abnt2(true); s.focus = 2; }
                 else if contains(rows[3], mx, my) { s.prefs.abnt2 = false; keyboard::set_abnt2(false); s.focus = 3; }
                 else if contains(l.kb_test(), mx, my) { s.focus = 4; }
+                else if contains(WindowRect { x: l.x, y: l.y + 270, w: l.w, h: 32 }, mx, my) {
+                    s.prefs.scale = if s.prefs.scale >= 150 { 100 } else { s.prefs.scale + 25 };
+                    self.ui_scale_pct = s.prefs.scale;
+                    s.focus = 5;
+                } else if contains(WindowRect { x: l.x, y: l.y + 308, w: l.w, h: 32 }, mx, my) {
+                    s.prefs.contrast = !s.prefs.contrast;
+                    self.visual.contrast = s.prefs.contrast;
+                    s.focus = 6;
+                }
             }
             Step::TimeZone => {
                 if let Some(i) = (0..ZONES.len()).find(|&i| contains(l.zone(i), mx, my)) {

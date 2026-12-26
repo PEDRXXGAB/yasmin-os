@@ -1208,8 +1208,8 @@ impl Shell {
                         return Ok(());
                     }
                     if operation.is_empty() || operation == "list" {
-                        for (i, (id, _, desc)) in CATALOG.iter().enumerate() {
-                            self.push_line(&format!("{} [{}] {}", id, describe(i), desc));
+                        for (i, (id, _, category, desc)) in CATALOG.iter().enumerate() {
+                            self.push_line(&format!("{} [{}] [{}] {}", id, describe(i), category, desc));
                         }
                     } else {
                         let i = CATALOG.iter().position(|p| p.0.eq_ignore_ascii_case(id)).ok_or("Pacote desconhecido")?;
@@ -1222,7 +1222,7 @@ impl Shell {
                             "info" => describe(i),
                             _ => return Err("Use ypkg list | info | install | remove"),
                         };
-                        let line = format!("ypkg {} {} [{}] {}", operation, id, message, CATALOG[i].2);
+                        let line = format!("ypkg {} {} [{}] {}", operation, id, message, CATALOG[i].3);
                         crate::serial_println!("{}", line);
                         self.push_line(&line);
                     }

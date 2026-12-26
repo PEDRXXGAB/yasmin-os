@@ -3,7 +3,7 @@ use alloc::string::String;
 use alloc::vec::Vec;
 use core::fmt::Write;
 
-use super::{ClickAction, Desktop, WindowId};
+use super::{ClickAction, Desktop, WindowId, WindowRect};
 use crate::arch::idt;
 use crate::drivers::{keyboard::KeyEvent, rtc};
 use crate::fs::fat32;
@@ -20,6 +20,7 @@ pub enum TrayPopup {
     Battery,
     Bluetooth,
     Notifications,
+    QuickSettings,
 }
 
 impl Desktop {
@@ -33,6 +34,7 @@ impl Desktop {
             TrayPopup::Battery => (308usize, if self.controls.expanded {340}else{272}),
             TrayPopup::Bluetooth => (378usize, 425usize),
             TrayPopup::Notifications => (356usize, 402usize),
+            TrayPopup::QuickSettings => (326usize, 330usize.min(self.bar_y.saturating_sub(8))),
         };
         let w = w.min(self.width.saturating_sub(10));
         let x = self.width.saturating_sub(if kind==TrayPopup::Audio && !self.controls.expanded {w+38}else{w+8});
@@ -65,6 +67,97 @@ impl Desktop {
         }
     }
 
+    // Local coordinates shared by painting, hover and clicks.
+    pub(super) fn quick_layout(w: usize, h: usize) -> [WindowRect; 7] {
+        let half = w.saturating_sub(40) / 2;
+        let tile = |col: usize, row: usize| WindowRect { x: 16 + col * (half + 8), y: 48 + row * 54, w: half, h: 46 };
+        let wide = |y| WindowRect { x: 16, y, w: w.saturating_sub(32), h: 46 };
+        let (clock, notices) = if h >= 320 {
+            (wide(214), wide(266))
+        } else {
+            (tile(0, 3), tile(1, 3))
+        };
+        [tile(0, 0), tile(1, 0), tile(0, 1), tile(1, 1), clock, notices,
+         WindowRect { x: 16, y: 180, w: w.saturating_sub(32), h: 24 }]
+    }
+
+    fn quick_tile(&mut self, rect: WindowRect, label: &str, value: &str, active: bool) {
+        let WindowRect { x, y, w, h } = rect;
+        let pal = self.ui_palette();
+
+        let hover = rect.contains(self.cursor_x, self.cursor_y);
+        let fill = if active { pal.accent_soft } else if hover { pal.surface_hover() } else { pal.surface_alt };
+        self.fill_aurora_round_rect(x, y, w, h, if hover { pal.accent } else { pal.border }, 245, super::aurora::metrics::CONTROL_RADIUS);
+        self.fill_aurora_round_rect(x + 1, y + 1, w.saturating_sub(2), h - 2, fill, 250, super::aurora::metrics::CONTROL_RADIUS);
+        self.draw_text_bold(x + 12, y + 7, label, super::aurora::metrics::FONT_BODY, pal.text, w.saturating_sub(24));
+        self.draw_text_aa(x + 12, y + 28, value, super::aurora::metrics::FONT_CAPTION, if active { pal.text } else { pal.text_muted }, w.saturating_sub(24));
+    }
+
+    pub(super) fn draw_quick_settings(&mut self, x: usize, y: usize, w: usize, h: usize) {
+        let pal = self.ui_palette();
+        self.tray_glass(x, y, w, h);
+        self.draw_text_bold(x + 18, y + 13, "Configurações rápidas", super::aurora::metrics::FONT_TITLE, pal.text, w - 36);
+        let [network, audio, theme, quiet, clock, notice, slider] =
+            Self::quick_layout(w, h).map(|r| WindowRect { x: x + r.x, y: y + r.y, ..r });
+        let connected = self.network.radio.rows.iter().any(|row| row.connected);
+        let link = net::status().is_some_and(|s| s.link_up);
+        self.quick_tile(network, "Rede", if connected { "Wi-Fi conectado" } else if link { "Ethernet conectada" } else { "Sem conexão" }, link || connected);
+        let muted = crate::drivers::audio::is_muted() || crate::drivers::audio::volume() == 0;
+        self.quick_tile(audio, "Áudio", if muted { "Silenciado" } else { "Som ativo" }, !muted);
+        self.quick_tile(theme, "Tema escuro", if self.dark_theme { "Ativo" } else { "Desativado" }, self.dark_theme);
+        self.quick_tile(quiet, "Não perturbe", if self.dnd_mode { "Ativo" } else { "Desativado" }, self.dnd_mode);
+
+        self.draw_text_bold(x + 18, y + 158, "Brilho", super::aurora::metrics::FONT_BODY, pal.text, w - 70);
+        let value = self.display_brightness as usize;
+        let label = format!("{}%", value);
+        self.draw_text_aa(x + w - 56, y + 159, &label, super::aurora::metrics::FONT_CAPTION, pal.text_muted, 40);
+        let sx = slider.x + 7;
+        let sy = slider.y + 8;
+        let sw = slider.w.saturating_sub(15);
+        let fill_w = (sw * value.saturating_sub(35) + 32) / 65;
+        self.fill_aurora_round_rect(sx, sy, sw, 8, pal.border, 255, 4);
+        self.fill_aurora_round_rect(sx, sy, fill_w, 8, pal.accent, 255, 4);
+        self.fill_aurora_round_rect(sx + fill_w - 7, sy - 4, 14, 16, pal.accent, 255, 7);
+
+        self.quick_tile(clock, "Data e hora", "Ver lembrete", false);
+        self.quick_tile(notice, "Notificações", if self.notifications.unread_count() == 0 { "Sem novos avisos" } else { "Novos avisos" }, self.notifications.unread_count() > 0);
+    }
+
+    pub(super) fn click_quick_settings(&mut self, x: usize, y: usize, w: usize, h: usize, sh: &Shell) {
+        let old = self.tray_popup_rect(TrayPopup::QuickSettings);
+        let items = Self::quick_layout(w, h);
+        match items.iter().position(|r| r.contains(x, y)) {
+            Some(i @ (0 | 1)) => {
+                self.controls.expanded = false;
+                self.tray_popup = Some(if i == 0 { TrayPopup::Network } else { TrayPopup::Audio });
+            }
+            Some(2) => {
+                self.dark_theme = !self.dark_theme;
+                self.save_theme_to_disk();
+                self.redraw_all(sh);
+                return;
+            }
+            Some(3) => return self.toggle_quiet(sh),
+            Some(4) => self.tray_popup = Some(TrayPopup::Clock),
+            Some(5) => {
+                self.notifications.open();
+                self.toast = None;
+                self.tray_popup = Some(TrayPopup::Notifications);
+            }
+            Some(6) => {
+                let span = items[6].w.saturating_sub(15).max(1);
+                let pos = x.saturating_sub(items[6].x + 7).min(span);
+                self.display_brightness = (35 + (pos * 65 + span / 2) / span) as u8;
+                self.save_theme_to_disk();
+                self.redraw_all(sh);
+                return;
+            }
+            _ => return,
+        }
+        let new = self.tray_popup.map(|kind| self.tray_popup_rect(kind));
+        self.redraw_tray_transition(Some(old), new, sh);
+    }
+
     pub(super) fn draw_tray_popup(&mut self) {
         let Some(kind) = self.tray_popup else { return; };
         let (px, py, pw, ph) = self.tray_popup_rect(kind);
@@ -74,11 +167,15 @@ impl Desktop {
         if kind==TrayPopup::Battery {self.draw_power(px,py,pw,ph);return;}
         if kind==TrayPopup::Bluetooth {self.draw_bluetooth(px,py,pw,ph);return;}
         if kind==TrayPopup::Notifications {self.draw_notifications(px,py,pw,ph);return;}
+        if kind==TrayPopup::QuickSettings {self.draw_quick_settings(px,py,pw,ph);return;}
 
         match kind {
             TrayPopup::Clock => {
                 let dark = self.dark_theme;
-                let (ink, accent, muted_fg, line) = if dark {
+                let (ink, accent, muted_fg, line) = if self.is_aurora() {
+                    let pal = self.ui_palette();
+                    (pal.text, pal.accent, pal.text_muted, pal.divider())
+                } else if dark {
                     ((238, 240, 250), (168, 130, 255), (164, 168, 192), (62, 64, 88))
                 } else {
                     ((24, 26, 38), (104, 56, 212), (84, 86, 108), (204, 206, 222))
@@ -114,7 +211,7 @@ impl Desktop {
         let kind = self.tray_popup?;
         let (px, py, pw, ph) = self.tray_popup_rect(kind);
         if mx < px || mx >= px + pw || my < py || my >= py + ph {
-            if my>=self.bar_y && mx>=self.width.saturating_sub(Self::TRAY_W){
+            if my>=self.bar_y && mx>=self.width.saturating_sub(self.tray_width()){
                 self.handle_tray_icon_click(mx,sh);
                 return Some(ClickAction::None);
             }
@@ -127,6 +224,7 @@ impl Desktop {
             TrayPopup::Network => return self.click_network(mx-px,my-py,pw,ph,sh),
             TrayPopup::Bluetooth | TrayPopup::Notifications =>
                 self.click_messages(kind,mx-px,my-py,pw,ph,sh),
+            TrayPopup::QuickSettings => self.click_quick_settings(mx-px, my-py, pw, ph, sh),
             TrayPopup::Clock => {
                 if my >= py + 140 && my < py + 174 {
                     self.cycle_agenda_note();
@@ -157,7 +255,7 @@ impl Desktop {
             self.redraw_all(sh);
             return true;
         }
-        let tray_w = Self::TRAY_W;
+        let tray_w = self.tray_width();
         let x0 = self.width.saturating_sub(tray_w);
         if mx < x0 { return false; }
         let rel = mx - x0;
@@ -171,6 +269,8 @@ impl Desktop {
             TrayPopup::Audio
         } else if rel < 92 {
             TrayPopup::Notifications
+        } else if self.is_aurora() && rel < 112 {
+            TrayPopup::QuickSettings
         } else {
             TrayPopup::Clock
         };
@@ -178,7 +278,7 @@ impl Desktop {
         let had_overlay = self.menu_open || self.context_menu.is_some();
         self.controls.expanded=false;
         self.tray_popup = if self.tray_popup == Some(target) { None } else { Some(target) };
-        if self.tray_popup == Some(TrayPopup::Notifications) { self.notifications.open(); }
+        if self.tray_popup == Some(TrayPopup::Notifications) { self.notifications.open(); self.toast = None; }
         if self.tray_popup == Some(TrayPopup::Bluetooth) { self.notifications.bt_offset = 0; }
         self.menu_open = false;
         self.context_menu = None;
@@ -193,17 +293,27 @@ impl Desktop {
 
     // ---- PAINEL DE CONTROLE ESTILO WINDOWS VISTA ----
 
-    fn control_panel_card_rect(bx: usize, by: usize, bw: usize, i: usize) -> (usize, usize, usize, usize) {
-        let cy = by + 76;
-        let single_col = bw < 460;
-        if single_col {
-            (bx + 16, cy + i * 50, bw.saturating_sub(32), 46)
-        } else {
-            let cw = (bw.saturating_sub(48)) / 2;
-            let px = bx + 18 + (i % 2) * (cw + 12);
-            let py = cy + (i / 2) * 64;
-            (px, py, cw, 56)
+    fn control_panel_tools(bx: usize, by: usize, bw: usize) -> (WindowRect, WindowRect, [WindowRect; 4]) {
+        let switch = WindowRect { x: bx + bw.saturating_sub(152), y: by + 36, w: 134, h: 26 };
+        let panel = WindowRect { x: bx + bw.saturating_sub(270), y: switch.y, w: 110, h: 26 };
+        let colors = core::array::from_fn(|i| WindowRect {
+            x: bx + 18 + i * 30, y: switch.y + 1, w: 24, h: 24,
+        });
+        (switch, panel, colors)
+    }
+
+    fn control_panel_card_rect(bx: usize, by: usize, bw: usize, bh: usize, i: usize) -> Option<WindowRect> {
+        let step = (bh.saturating_sub(80) / 4).min(64);
+        if step < 36 || bw < 420 {
+            return None;
         }
+        let w = (bw - 48) / 2;
+        Some(WindowRect {
+            x: bx + 18 + (i % 2) * (w + 12),
+            y: by + 76 + (i / 2) * step,
+            w,
+            h: step - 6,
+        })
     }
 
     pub(super) fn draw_control_panel_content(&mut self, bx: usize, by: usize, bw: usize, bh: usize) {
@@ -212,86 +322,51 @@ impl Desktop {
         let dark = self.dark_theme;
         let bg = if aurora { pal.window_bg } else if dark { (20, 28, 38) } else { (255, 255, 255) };
         let heading_col = if aurora { pal.text } else if dark { (116, 214, 240) } else { (0, 102, 102) };
-        let sub_hdr_col = if aurora { pal.text_muted } else if dark { (158, 184, 206) } else { (68, 94, 114) };
         let title_col = if aurora { pal.text } else if dark { (186, 226, 252) } else { (20, 76, 134) };
         let sub_col = if aurora { pal.text_muted } else if dark { (172, 196, 218) } else { (78, 102, 122) };
         let sep_col = if aurora { pal.border } else if dark { (48, 72, 92) } else { (196, 216, 232) };
-        let content_inset = if aurora { super::aurora::metrics::SPACE_4 } else { 18 };
-
-        self.fill_rect(bx + 1, by + 27, bw.saturating_sub(2), bh.saturating_sub(28), bg);
-        self.draw_vista_command_bar(
-            bx,
-            by,
-            bw,
-            if aurora {
-                "Configurações do Sistema   •   Aurora (KDE Plasma)"
-            } else {
-                "Painel de Controle   •   Configurações do Yasmin OS"
-            },
-        );
-        self.draw_text_bold(bx + content_inset, by + 36, "Ajustar as configurações do computador", 15, heading_col, bw.saturating_sub(186));
-        self.draw_text_aa(
-            bx + content_inset,
-            by + 56,
-            "Escolha uma categoria abaixo para personalizar o sistema",
-            if aurora { super::aurora::metrics::FONT_SMALL } else { 11 },
-            sub_hdr_col,
-            bw.saturating_sub(186),
-        );
-        // Botao rapido Aero <-> Aurora no canto superior direito
-        let sw_x = bx + bw.saturating_sub(152);
-        let sw_y = by + 38;
-        let sw_hov = self.cursor_x >= sw_x && self.cursor_x < sw_x + 134 && self.cursor_y >= sw_y && self.cursor_y < sw_y + 24;
-        let sw_pressed = aurora && sw_hov && self.aurora_control_pressed(super::WindowRect { x: sw_x, y: sw_y, w: 134, h: 24 });
-        let sw_accent = if aurora { pal.accent_hover } else { (116, 68, 212) };
+        self.fill_rect(bx, by, bw, bh, bg);
+        if Self::control_panel_card_rect(bx, by, bw, bh, 0).is_none() {
+            self.draw_text_aa(bx + 12, by + 12, "Amplie a janela para ver as configurações.", 12, title_col, bw.saturating_sub(24));
+            return;
+        }
+        let (switch, panel, colors) = Self::control_panel_tools(bx, by, bw);
         if aurora {
-            let edge = if sw_pressed { gfx::lerp_rgb(pal.accent, (0, 0, 0), 58) } else if sw_hov { sw_accent } else { sep_col };
-            self.fill_aurora_round_rect(sw_x, sw_y, 134, 24, edge, 246, 6);
-            self.fill_aurora_round_rect(sw_x + 1, sw_y + 1, 132, 22, if sw_pressed { pal.accent_soft } else { pal.surface }, 250, 5);
+            self.fill_rect(bx, by, bw, 70, pal.surface);
+            self.draw_text_bold(bx + 18, by + 8, "Configurações do Sistema", 15, heading_col, bw - 36);
         } else {
-            self.fill_rect(sw_x, sw_y, 134, 24, if sw_hov { sw_accent } else { sep_col });
-            self.fill_rect(sw_x + 1, sw_y + 1, 132, 22, if sw_hov { sw_accent } else { bg });
+            self.draw_vista_command_bar(bx, by, bw, "Painel de Controle");
+            self.draw_text_bold(bx + 18, by + 40, "Configurações do Sistema", 14, heading_col, bw - 184);
         }
         let sw_label = match self.desktop_shell {
-            super::DesktopShell::Aero => "Ir p/ Aurora",
-            super::DesktopShell::Aurora => "Ir p/ Hyper",
-            super::DesktopShell::Hyper => "Ir p/ Aero",
+            super::DesktopShell::Aero => "Ir para Aurora",
+            super::DesktopShell::Aurora => "Ir para Hyper",
+            super::DesktopShell::Hyper => "Ir para Aero",
         };
-        self.draw_text_bold(sw_x + 12, sw_y + 5, sw_label, 11, if sw_hov { (255, 255, 255) } else { heading_col }, 114);
-        if aurora {
-            // Plasma 6 floating panel toggle + 4 accent color swatches
-            let fl_x = sw_x.saturating_sub(92);
-            let fl_hov = self.cursor_x >= fl_x && self.cursor_x < fl_x + 84 && self.cursor_y >= sw_y && self.cursor_y < sw_y + 24;
-            let fl_pressed = fl_hov && self.aurora_control_pressed(super::WindowRect { x: fl_x, y: sw_y, w: 84, h: 24 });
-            let fl_edge = if fl_pressed { gfx::lerp_rgb(pal.accent, (0, 0, 0), 58) } else if self.aurora_floating_panel || fl_hov { pal.accent } else { sep_col };
-            self.fill_aurora_round_rect(fl_x, sw_y, 84, 24, fl_edge, 246, 6);
-            self.fill_aurora_round_rect(fl_x + 1, sw_y + 1, 82, 22, if self.aurora_floating_panel { pal.accent } else if fl_pressed { pal.accent_soft } else { pal.surface }, 250, 5);
-            self.draw_text_bold(fl_x + 10, sw_y + 5, if self.aurora_floating_panel { "Flutuante" } else { "Fixo" }, 11, if self.aurora_floating_panel { (255, 255, 255) } else { heading_col }, 68);
-            for (ci, (_, col, _, _)) in super::aurora::AURORA_ACCENTS.iter().enumerate() {
-                let cx = fl_x.saturating_sub(24 * (4 - ci)) - 6;
-                let sel = self.aurora_accent == ci;
-                self.fill_rect(cx, sw_y + 4, 16, 16, if sel { (255, 255, 255) } else { sep_col });
-                self.fill_rect(cx + 2, sw_y + 6, 12, 12, *col);
+        self.gallery_button(switch, sw_label, false);
+        if self.is_aurora() {
+            let floating = self.aurora_floating_panel;
+            self.gallery_button(panel, if floating { "Flutuante" } else { "Painel fixo" }, floating);
+            for (i, r) in colors.iter().enumerate() {
+                let edge = if i == self.aurora_accent { pal.text }
+                    else if r.contains(self.cursor_x, self.cursor_y) { pal.accent } else { pal.border };
+                self.fill_aurora_round_rect(r.x, r.y, 24, 24, edge, 255, 12);
+                self.fill_aurora_round_rect(r.x + 2, r.y + 2, 20, 20, pal.surface, 255, 10);
+                self.fill_aurora_round_rect(r.x + 4, r.y + 4, 16, 16, super::aurora::AURORA_ACCENTS[i].1, 255, 8);
             }
         }
-        self.fill_rect(
-            bx + content_inset,
-            by + 70,
-            bw.saturating_sub(content_inset * 2),
-            1,
-            sep_col,
-        );
+        self.fill_rect(bx + 18, by + 70, bw - 36, 1, sep_col);
 
         let mode_sub = if self.tablet_mode {
             if aurora { "Ativo: Tablet (trocar p/ Desktop)" } else { "Ativo: Modo Tablet (trocar p/ Aero)" }
         } else {
-            if aurora { "Ativo: Desktop Aurora (p/ Tablet)" } else { "Ativo: Modo Aero (trocar p/ Tablet)" }
+            if self.is_hyper() { "Desktop Hyper (p/ Tablet)" } else if aurora { "Desktop Aurora (p/ Tablet)" } else { "Ativo: Modo Aero (trocar p/ Tablet)" }
         };
         let items = [
             ("Modo de Interface", mode_sub),
             ("Aparência e Temas", "Papel de parede, vidro e cor"),
             ("Yasmin Store", "Apps e jogos locais"),
-            ("Áudio, Rede e Wi-Fi", "Volume, Bluetooth e conexão"),
+            if self.is_aurora() { ("Ajustes rápidos", "Volume e conexão") } else { ("Rede e Wi-Fi", "Conexões de rede") },
             ("Yasmin Update", "Atualizações via GitHub TLS"),
             ("Teclado Virtual (OSK)", "Teclado clicável na tela"),
             ("Contas de Usuário", "Perfil e tela de login"),
@@ -299,12 +374,9 @@ impl Desktop {
         ];
         let (mx, my) = (self.cursor_x, self.cursor_y);
         for (i, (t, sub)) in items.iter().enumerate() {
-            let (px, py, cw, ch) = Self::control_panel_card_rect(bx, by, bw, i);
-            if py + ch > by + bh.saturating_sub(4) {
-                break;
-            }
-            let hov = mx >= px && mx < px + cw && my >= py && my < py + ch;
-            let card_rect = super::WindowRect { x: px, y: py, w: cw, h: ch };
+            let Some(card_rect) = Self::control_panel_card_rect(bx, by, bw, bh, i) else { break };
+            let WindowRect { x: px, y: py, w: cw, h: ch } = card_rect;
+            let hov = card_rect.contains(mx, my);
             let pressed = aurora && hov && self.aurora_control_pressed(card_rect);
             let selected = i == 0 && self.tablet_mode;
             if aurora {
@@ -343,30 +415,35 @@ impl Desktop {
             crate::gui::qoi::blit_fit(self.back_buf, self.width, self.height, icon, px + 12, icon_y, icon_sz, icon_sz);
             let tx = px + 12 + icon_sz + 10;
             let tw = cw.saturating_sub(icon_sz + 30);
-            self.draw_text_bold(tx, py + if ch < 52 { 7 } else { 11 }, t, 13, title_col, tw);
-            self.draw_text_aa(tx, py + if ch < 52 { 24 } else { 30 }, sub, 11, sub_col, tw);
+            let title_h = self.scale_px(13);
+            let line_h = title_h + self.scale_px(11) + 5;
+            if ch >= line_h + 10 {
+                let ty = py + (ch - line_h) / 2;
+                self.draw_text_bold(tx, ty, t, 13, title_col, tw);
+                self.draw_text_aa(tx, ty + title_h + 5, sub, 11, sub_col, tw);
+            } else {
+                self.draw_text_bold(tx, py + ch.saturating_sub(title_h) / 2, t, 13, title_col, tw);
+            }
         }
     }
 
-    pub(super) fn handle_control_panel_click(&mut self, mx: usize, my: usize, bx: usize, by: usize, bw: usize, sh: &Shell) {
-        let sw_x = bx + bw.saturating_sub(152);
-        let sw_y = by + 38;
-        if mx >= sw_x && mx < sw_x + 134 && my >= sw_y && my < sw_y + 24 {
+    pub(super) fn handle_control_panel_click(&mut self, mx: usize, my: usize, bx: usize, by: usize, bw: usize, bh: usize, sh: &Shell) {
+        if Self::control_panel_card_rect(bx, by, bw, bh, 0).is_none() { return; }
+        let (switch, panel, colors) = Self::control_panel_tools(bx, by, bw);
+        if switch.contains(mx, my) {
             let next = self.desktop_shell.next();
             self.set_desktop_shell(next, sh);
             return;
         }
         if self.is_aurora() {
-            let fl_x = sw_x.saturating_sub(92);
-            if mx >= fl_x && mx < fl_x + 84 && my >= sw_y && my < sw_y + 24 {
+            if panel.contains(mx, my) {
                 self.aurora_floating_panel = !self.aurora_floating_panel;
                 self.save_theme_to_disk();
                 self.redraw_all(sh);
                 return;
             }
-            for ci in 0..super::aurora::AURORA_ACCENTS.len() {
-                let cx = fl_x.saturating_sub(24 * (4 - ci)) - 6;
-                if mx >= cx && mx < cx + 16 && my >= sw_y + 4 && my < sw_y + 20 {
+            for (ci, r) in colors.iter().enumerate() {
+                if r.contains(mx, my) {
                     self.aurora_accent = ci;
                     self.save_theme_to_disk();
                     self.redraw_all(sh);
@@ -375,14 +452,14 @@ impl Desktop {
             }
         }
         for i in 0..8 {
-            let (px, py, cw, ch) = Self::control_panel_card_rect(bx, by, bw, i);
-            if mx >= px && mx < px + cw && my >= py && my < py + ch {
+            let Some(card) = Self::control_panel_card_rect(bx, by, bw, bh, i) else { break };
+            if card.contains(mx, my) {
                 match i {
                     0 => self.set_tablet_mode(!self.tablet_mode, sh),
                     1 => self.open_or_focus(WindowId::Personalize, sh),
                     2 => self.open_or_focus(WindowId::Store, sh),
                     3 => {
-                        self.tray_popup = Some(TrayPopup::Network);
+                        self.tray_popup = Some(if self.is_aurora() { TrayPopup::QuickSettings } else { TrayPopup::Network });
                         self.redraw_all(sh);
                     }
                     4 => self.open_or_focus(WindowId::Updater, sh),
@@ -498,14 +575,14 @@ impl Desktop {
     // ---- BUSCA REAL NO MENU INICIAR ----
 
     pub fn search_start_matches(&self) -> Vec<(String, String)> {
-        let q = self.start_search.to_ascii_uppercase();
+        let q = self.start_search.trim().to_uppercase();
         let mut out = Vec::new();
         if q.is_empty() { return out; }
 
         let user: String = self.user_name.chars().take(8).collect();
         let mut folders = alloc::vec![String::from("C:/YASMIN"), format!("C:/USERS/{}", user)];
         let mut seen = Vec::new();
-        while let Some(path) = folders.pop() {
+        'files: while let Some(path) = folders.pop() {
             let Ok(dir) = fat32::directory(&path) else {
                 continue;
             };
@@ -519,16 +596,14 @@ impl Desktop {
                 }
                 let target = format!("{}/{}", path, e.name);
                 if e.is_dir {
-                    if e.name.to_ascii_uppercase().contains(&q) {
+                    if e.name.to_uppercase().contains(&q) {
                         out.push((target.clone(), target.clone()));
                     }
                     folders.push(target);
-                } else if e.name.to_ascii_uppercase().contains(&q) && e.name != "CODE.DRF" {
+                } else if e.name.to_uppercase().contains(&q) && e.name != "CODE.DRF" {
                     out.push((target.clone(), target));
-                    if out.len() == 6 {
-                        return out;
-                    }
                 }
+                if out.len() >= 32 { break 'files; }
             }
         }
         let builtins = [
@@ -625,13 +700,13 @@ impl Desktop {
             ("Prompt de Comando", "@CONSOLE"),
         ];
         for (lbl, cmd) in builtins {
-            if lbl.to_ascii_uppercase().contains(&q) || cmd.contains(&q) {
+            if lbl.to_uppercase().contains(&q) || cmd.contains(&q) {
                 out.push((String::from(lbl), String::from(cmd)));
             }
         }
         for (name, exec) in crate::fs::deb::list_desktop_entries() {
             let cmd = alloc::format!("@DEB:{}", exec);
-            if name.to_ascii_uppercase().contains(&q) || exec.to_ascii_uppercase().contains(&q) {
+            if name.to_uppercase().contains(&q) || exec.to_ascii_uppercase().contains(&q) {
                 out.push((name, cmd));
             }
         }
@@ -640,7 +715,7 @@ impl Desktop {
             if let Some(d) = fat32::find_entry(root, dir_name).filter(|e| e.is_dir) {
                 if let Some(entries) = fat32::list_dir(d.first_cluster) {
                     for e in entries {
-                        if !e.is_dir && e.name.to_ascii_uppercase().contains(&q) {
+                        if !e.is_dir && e.name.to_uppercase().contains(&q) {
                             if !out.iter().any(|(_, c)| c.eq_ignore_ascii_case(&e.name)) {
                                 out.push((e.name.clone(), e.name));
                             }
@@ -649,7 +724,7 @@ impl Desktop {
                 }
             }
         }
-        out.truncate(6);
+        out.truncate(if self.is_aurora() { 128 } else { 6 });
         out
     }
 
@@ -657,20 +732,25 @@ impl Desktop {
         if !self.menu_open { return None; }
         match ev {
             KeyEvent::Char(c) if !c.is_control() => {
-                if self.start_search.len() < 24 {
+                if self.start_search.chars().count() < 24 {
                     self.start_search.push(c);
+                    if !self.is_hyper() { self.refresh_start_rows(); }
                     self.redraw_all(sh);
                 }
                 Some(ClickAction::None)
             }
             KeyEvent::Backspace => {
                 self.start_search.pop();
+                if !self.is_hyper() { self.refresh_start_rows(); }
                 self.redraw_all(sh);
                 Some(ClickAction::None)
             }
+            KeyEvent::Up | KeyEvent::Down if self.is_aurora() => {
+                self.move_start_selection(matches!(ev, KeyEvent::Down), sh);
+                Some(ClickAction::None)
+            }
             KeyEvent::Escape => {
-                self.menu_open = false;
-                self.start_search.clear();
+                self.dismiss_start();
                 self.redraw_all(sh);
                 Some(ClickAction::None)
             }
@@ -681,6 +761,12 @@ impl Desktop {
                         self.start_search.clear();
                         return Some(self.launch_hyper_app(kind, sh));
                     }
+                }
+                if !self.is_hyper() {
+                    if let Some((_, target)) = self.start_rows.get(self.start_selected) {
+                        return self.activate_start_target(target.clone(), sh);
+                    }
+                    return Some(ClickAction::None);
                 }
                 let matches = self.search_start_matches();
                 if let Some((_, target)) = matches.first() {

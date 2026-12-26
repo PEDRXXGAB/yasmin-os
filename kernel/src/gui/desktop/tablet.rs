@@ -782,6 +782,7 @@ impl Desktop {
                     let _ = write!(s, "{:02}:{:02}", dt.hour, dt.minute);
                     String::from(s.as_str())
                 }
+                TrayPopup::QuickSettings => String::from("Ajustes"),
                 TrayPopup::Bluetooth => String::from(label),
             };
             let tw = self.font.measure_width(&caption, 11);

@@ -21,6 +21,11 @@ impl Desktop {
         ]
     }
 
+    pub(super) fn tab_buttons(r: WindowRect) -> [WindowRect; 3] {
+        let start = Self::caption_rects(r)[0].x.saturating_sub(132);
+        core::array::from_fn(|i| WindowRect { x: start + i * 44, y: r.y + 3, w: 43, h: 19 })
+    }
+
     pub(super) fn caption_at(&self, x: usize, y: usize) -> Option<(WindowId, usize)> {
         let id = *self.z_order.iter().rev().find(|id| {
             self.win_workspace[id.index()] == self.active_workspace

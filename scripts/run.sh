@@ -1,6 +1,12 @@
 #!/usr/bin/env bash
 set -e
 
+root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
+set -a
+source "$root/scripts/project.env"
+set +a
+cd "$root"
+
 echo "=== [1/4] Compilando Yasmin OS 1.0.0-rc.2 + Utilitarios Ring 3 ==="
 python3 -B scripts/build_theme.py
 cargo build --release
@@ -9,7 +15,7 @@ cargo build --release
 if [[ -z ${YASMIN_FIREFOX+x} && -f disk_firefox.img ]]; then
     YASMIN_FIREFOX=1
 fi
-VM_ISO=yasmin-os.iso
+VM_ISO="${YASMIN_ISO:-yasmin-os.iso}"
 if [[ "${YASMIN_FIREFOX:-0}" == 1 ]]; then
     VM_ISO=yasmin-firefox.iso
 fi

@@ -17,7 +17,6 @@ pub const HYPER_DOCK_H: usize = 48;
 pub const HYPER_DOCK_MARGIN_B: usize = 10;
 
 /// Pinned icons on the Hyper floating dock.
-const DOCK_PINNED_COUNT: usize = 5;
 
 /// Entries shown in the centered Hyper App Drawer (label, keywords, id).
 const DRAWER_APPS: [(&str, &str, u8); 16] = [
@@ -49,6 +48,14 @@ const RIGHT_SHORTCUTS: [(&str, u8); 6] = [
     ("Config.", 3),
 ];
 
+fn drawer_category(kind: u8) -> u8 {
+    match kind {
+        0 | 1 | 2 | 3 | 5 | 6 => 1, // Sistema
+        4 | 8 | 9 | 10 | 14 => 2, // Produtividade
+        _ => 3, // Mídia e utilitários
+    }
+}
+
 fn matches_drawer_query(label: &str, keywords: &str, query: &str) -> bool {
     let q = query.trim();
     if q.is_empty() {
@@ -62,7 +69,8 @@ impl Desktop {
     /// Bounding rectangle of the floating capsule dock centered at the bottom (responsive across 800x600 .. 1920x1080).
     pub(super) fn hyper_dock_rect(&self) -> WindowRect {
         let open_count = self.taskbar_order.len().min(6);
-        let items = 1 /* launcher */ + DOCK_PINNED_COUNT + open_count + 1 /* quick settings */;
+        let pin_count = self.hyper_dock_apps.iter().take_while(|&&id| id != u8::MAX).count();
+        let items = 1 /* launcher */ + pin_count + open_count + 1 /* quick settings */;
         let step = if self.width < 800 { 38 } else if self.width >= 1600 { 48 } else { 44 };
         let divider_pad = if open_count > 0 { 10 } else { 0 };
         let w = (items * step + 28 + divider_pad).min(self.width.saturating_sub(20));
@@ -74,8 +82,8 @@ impl Desktop {
 
     /// Bounding rectangle of the centered Hyper App Drawer card (adapts gracefully to Full HD and compact screens).
     pub(super) fn hyper_drawer_rect(&self) -> WindowRect {
-        let target_w = if self.width >= 1600 { 520 } else { 456 };
-        let target_h = if self.height >= 960 { 510 } else { 472 };
+        let target_w = if self.width >= 1600 { 600 } else { 540 };
+        let target_h = if self.height >= 960 { 620 } else { 560 };
         let w = target_w.min(self.width.saturating_sub(32));
         let h = target_h.min(self.height.saturating_sub(HYPER_TOP_H + HYPER_DOCK_H + 34));
         let x = (self.width.saturating_sub(w)) / 2;
@@ -87,7 +95,7 @@ impl Desktop {
     /// Bounding rectangle of the top-right Quick Settings pill popup.
     pub(super) fn hyper_quick_rect(&self) -> WindowRect {
         let w = 296usize.min(self.width.saturating_sub(24));
-        let h = 314usize;
+        let h = 368usize.min(self.height.saturating_sub(HYPER_TOP_H + HYPER_DOCK_H + 24)).max(280);
         let x = self.width.saturating_sub(w + 12);
         let y = HYPER_TOP_H + 8;
         WindowRect { x, y, w, h }
@@ -96,7 +104,7 @@ impl Desktop {
     /// Bounding rectangle of the top-left Notification & Calendar Center popup.
     pub(super) fn hyper_notif_rect(&self) -> WindowRect {
         let w = 316usize.min(self.width.saturating_sub(24));
-        let h = 324usize;
+        let h = 324usize.min(self.height.saturating_sub(HYPER_TOP_H + HYPER_DOCK_H + 24)).max(250);
         WindowRect { x: 12, y: HYPER_TOP_H + 8, w, h }
     }
 
@@ -169,15 +177,33 @@ impl Desktop {
             (28, 31, 46)
         };
         self.fill_aurora_round_rect(pill_x, 4, pill_w, HYPER_TOP_H - 8, pill_bg, 232, 10);
-        self.draw_text_aa(pill_x + 12, 7, "Wi-Fi", 11, (226, 230, 246), 38);
+        let wifi_connected = self.network.radio.rows.iter().any(|row| row.connected);
+        let ethernet = crate::net::status().is_some_and(|status| status.link_up);
+        let (net_label, net_color) = if wifi_connected { ("Wi-Fi", (126, 224, 170)) }
+            else if ethernet { ("LAN", (126, 224, 170)) }
+            else if self.network.radio.state == crate::drivers::wifi::State::Loading { ("…", (216, 220, 236)) }
+            else if matches!(self.network.radio.state, crate::drivers::wifi::State::Unavailable | crate::drivers::wifi::State::Failed) { ("Off", (238, 164, 164)) }
+            else { ("Wi-Fi", (216, 220, 236)) };
+        self.draw_text_bold(pill_x + 9, 7, net_label, 10, net_color, 34);
         let vol_lbl = format!("{}%", audio::volume());
-        self.draw_text_aa(pill_x + 56, 7, &vol_lbl, 11, (198, 206, 232), 34);
+        self.draw_text_aa(pill_x + 48, 7, &vol_lbl, 10, (198, 206, 232), 30);
         let bat_pct = match self.network.radio.battery {
-            Battery::Reading { percent, .. } => percent as usize,
-            _ => 100,
+            Battery::Reading { percent, .. } => Some(percent as usize),
+            _ => None,
         };
-        let bat_lbl = format!("{}%", bat_pct);
-        self.draw_text_bold(pill_x + 96, 7, &bat_lbl, 11, (158, 224, 178), 32);
+        let bat_x = pill_x + 84;
+        self.fill_aurora_round_rect(bat_x, 9, 20, 10, (120, 130, 158), 210, 3);
+        self.fill_aurora_round_rect(bat_x + 1, 10, 18, 8, (22, 26, 40), 255, 2);
+        self.fill_rect_alpha(bat_x + 20, 12, 2, 4, (148, 158, 186), 210);
+        if let Some(pct) = bat_pct {
+            let bat_fill = (pct * 16 / 100).max(2);
+            let bat_col = if pct >= 50 { (116, 220, 154) } else if pct >= 20 { (238, 188, 106) } else { (238, 108, 112) };
+            self.fill_aurora_round_rect(bat_x + 2, 11, bat_fill, 6, bat_col, 255, 1);
+            self.draw_text_bold(bat_x + 25, 7, &format!("{}%", pct), 9, (226, 230, 246), 24);
+        } else {
+            self.fill_aurora_round_rect(bat_x + 2, 11, 16, 6, (124, 198, 174), 220, 1);
+            self.draw_text_bold(bat_x + 26, 7, "AC", 9, (198, 210, 234), 22);
+        }
     }
 
     /// Draw Material You desktop widget cards on the left side when no window is maximized.
@@ -190,90 +216,107 @@ impl Desktop {
         let y = HYPER_TOP_H + 22;
         let cw = 216usize;
         let dt = rtc::read_datetime();
-
-        // Card 1: Clock & Date / Next (click opens ClockApp)
         let c1_h = 122usize;
-        self.fill_aurora_round_rect(x, y, cw, c1_h, (66, 74, 108), 160, 18);
-        self.fill_aurora_round_rect(x + 1, y + 1, cw - 2, c1_h - 2, (26, 30, 48), 228, 17);
-        let time_str = format!("{:02}:{:02}", dt.hour, dt.minute);
-        let date_str = format!("{:02}/{:02}/{:04}", dt.day, dt.month, dt.year);
-        self.draw_text_bold(x + 18, y + 16, "AGORA", 10, pal.accent, 80);
-        self.draw_text_bold(x + 18, y + 34, &time_str, 26, (242, 244, 252), 140);
-        self.draw_text_aa(x + 18, y + 72, &date_str, 12, (176, 184, 212), 160);
-        // Dynamic Material You theme badge (always high contrast!)
-        let theme_name = super::aurora::HYPER_THEMES[self.aurora_accent % super::aurora::HYPER_THEMES.len()].0;
-        self.fill_aurora_round_rect(x + 18, y + 92, 134, 18, (54, 68, 122), 255, 9);
-        self.draw_text_bold(x + 28, y + 95, &format!("Hyper • {}", theme_name), 10, (240, 244, 255), 118);
-
-        // Card 2: System & Battery status (click opens TaskManager)
         let y2 = y + c1_h + 14;
         let c2_h = 104usize;
-        self.fill_aurora_round_rect(x, y2, cw, c2_h, (66, 74, 108), 160, 18);
-        self.fill_aurora_round_rect(x + 1, y2 + 1, cw - 2, c2_h - 2, (26, 30, 48), 228, 17);
-        self.draw_text_bold(x + 18, y2 + 14, "SISTEMA", 10, pal.accent, 80);
-        let bat = match self.network.radio.battery {
-            Battery::Reading { percent, .. } => percent as usize,
-            _ => 100,
-        };
-        let bat_txt = format!("Bateria: {}%", bat);
-        self.draw_text_aa(x + 18, y2 + 34, &bat_txt, 12, (234, 238, 250), 160);
-        self.fill_aurora_round_rect(x + 18, y2 + 54, cw - 36, 10, (44, 50, 72), 255, 5);
-        let fill_w = ((cw - 36) * bat.min(100)) / 100;
-        self.fill_aurora_round_rect(x + 18, y2 + 54, fill_w.max(8), 10, pal.accent, 255, 5);
-        let mode_lbl = if self.hyper_reduced_fx {
-            format!("Ultra-Leve • {}x{}", self.width, self.height)
-        } else {
-            format!("Hyper • {}x{} • {}", self.width, self.height, if self.dark_theme { "Escuro" } else { "Claro" })
-        };
-        self.draw_text_aa(x + 18, y2 + 76, &mode_lbl, 11, (168, 176, 204), 184);
-
-        // Card 3: Quick action pills
         let y3 = y2 + c2_h + 14;
         let c3_h = 112usize;
-        self.fill_aurora_round_rect(x, y3, cw, c3_h, (66, 74, 108), 160, 18);
-        self.fill_aurora_round_rect(x + 1, y3 + 1, cw - 2, c3_h - 2, (26, 30, 48), 228, 17);
-        self.draw_text_bold(x + 18, y3 + 14, "ATALHOS", 10, pal.accent, 80);
-        let pills = [("Arquivos", 0usize), ("Terminal", 1), ("Loja", 2), ("Config.", 3)];
-        for (i, (label, _)) in pills.iter().enumerate() {
-            let px = x + 14 + (i % 2) * 96;
-            let py = y3 + 36 + (i / 2) * 34;
-            let hot = self.cursor_x >= px && self.cursor_x < px + 88 && self.cursor_y >= py && self.cursor_y < py + 26;
-            self.fill_aurora_round_rect(
-                px,
-                py,
-                88,
-                26,
-                if hot { pal.accent_soft } else { (44, 50, 74) },
-                240,
-                13,
-            );
-            self.draw_text_aa(px + 14, py + 6, label, 11, (238, 240, 250), 68);
+        let y4 = y3 + c3_h + 14;
+
+        if self.hyper_widget_mask & 1 != 0 {
+            // Card 1: Clock & Date / Next (click opens ClockApp)
+            self.fill_aurora_round_rect(x, y, cw, c1_h, (66, 74, 108), 160, 18);
+            self.fill_aurora_round_rect(x + 1, y + 1, cw - 2, c1_h - 2, (26, 30, 48), 228, 17);
+            let time_str = format!("{:02}:{:02}", dt.hour, dt.minute);
+            let date_str = format!("{:02}/{:02}/{:04}", dt.day, dt.month, dt.year);
+            self.draw_text_bold(x + 18, y + 16, "AGORA", 10, pal.accent, 80);
+        self.fill_aurora_round_rect(x + cw - 30, y + 8, 18, 18, (64, 48, 102), 255, 9);
+        self.draw_text_bold(x + cw - 24, y + 11, "−", 11, (240, 232, 255), 10);
+            self.draw_text_bold(x + 18, y + 34, &time_str, 26, (242, 244, 252), 140);
+            self.draw_text_aa(x + 18, y + 72, &date_str, 12, (176, 184, 212), 160);
+            // Dynamic Material You theme badge (always high contrast!)
+            let theme_name = super::aurora::HYPER_THEMES[self.aurora_accent % super::aurora::HYPER_THEMES.len()].0;
+            self.fill_aurora_round_rect(x + 18, y + 92, 134, 18, (54, 68, 122), 255, 9);
+            self.draw_text_bold(x + 28, y + 95, &format!("Hyper • {}", theme_name), 10, (240, 244, 255), 118);
+
         }
 
-        // Card 4: Interactive Media / Volume control pill bar (if height permits)
-        let y4 = y3 + c3_h + 14;
-        let c4_h = 56usize;
-        if y4 + c4_h + HYPER_DOCK_H + 18 <= self.height {
-            self.fill_aurora_round_rect(x, y4, cw, c4_h, (66, 74, 108), 160, 18);
-            self.fill_aurora_round_rect(x + 1, y4 + 1, cw - 2, c4_h - 2, (26, 30, 48), 228, 17);
-            let vol = audio::volume();
-            self.fill_aurora_round_rect(x + 12, y4 + 14, 28, 28, (46, 52, 78), 255, 14);
-            self.draw_text_bold(x + 22, y4 + 20, "-", 13, (238, 240, 252), 16);
-            self.draw_text_bold(x + 50, y4 + 21, &format!("Vol {}%", vol), 11, (234, 238, 252), 62);
-            self.fill_aurora_round_rect(x + 114, y4 + 14, 28, 28, (46, 52, 78), 255, 14);
-            self.draw_text_bold(x + 123, y4 + 20, "+", 13, (238, 240, 252), 16);
-            self.fill_aurora_round_rect(x + 150, y4 + 14, 54, 28, pal.accent, 255, 14);
-            self.draw_text_bold(x + 160, y4 + 21, "Mídia", 11, (20, 22, 36), 40);
+        if self.hyper_widget_mask & 2 != 0 {
+            // Card 2: System & Battery status (click opens TaskManager)
+            self.fill_aurora_round_rect(x, y2, cw, c2_h, (66, 74, 108), 160, 18);
+            self.fill_aurora_round_rect(x + 1, y2 + 1, cw - 2, c2_h - 2, (26, 30, 48), 228, 17);
+            self.draw_text_bold(x + 18, y2 + 14, "SISTEMA", 10, pal.accent, 80);
+        self.fill_aurora_round_rect(x + cw - 30, y2 + 8, 18, 18, (64, 48, 102), 255, 9);
+        self.draw_text_bold(x + cw - 24, y2 + 11, "−", 11, (240, 232, 255), 10);
+            let bat = match self.network.radio.battery {
+                Battery::Reading { percent, .. } => percent as usize,
+                _ => 100,
+            };
+            let cpu = crate::arch::cpu_meter::current_percent();
+            let mem = crate::memory::pmm::current_stats();
+            let (used_mb, total_mb, mem_pct) = mem.map_or((0, 0, 0), |m| {
+                let total = m.total_usable_bytes / (1024 * 1024);
+                let used = m.total_usable_bytes.saturating_sub(m.free_bytes) / (1024 * 1024);
+                (used, total, if total == 0 { 0 } else { (used * 100 / total).min(100) })
+            });
+            self.draw_text_aa(x + 18, y2 + 34, &format!("CPU {}%   RAM {}/{} MB", cpu, used_mb, total_mb), 11, (234, 238, 250), 184);
+            self.fill_aurora_round_rect(x + 18, y2 + 52, cw - 36, 8, (44, 50, 72), 255, 4);
+            self.fill_aurora_round_rect(x + 18, y2 + 52, ((cw - 36) * mem_pct as usize / 100).max(6), 8, pal.accent, 255, 4);
+            let status = format!("Bateria {}%  •  Disco {}", bat, if crate::drivers::has_storage() { "conectado" } else { "indisponível" });
+            self.draw_text_aa(x + 18, y2 + 70, &status, 10, (168, 176, 204), 184);
+
         }
+
+        if self.hyper_widget_mask & 4 != 0 {
+            // Card 3: Quick action pills
+            self.fill_aurora_round_rect(x, y3, cw, c3_h, (66, 74, 108), 160, 18);
+            self.fill_aurora_round_rect(x + 1, y3 + 1, cw - 2, c3_h - 2, (26, 30, 48), 228, 17);
+            self.draw_text_bold(x + 18, y3 + 14, "ATALHOS", 10, pal.accent, 80);
+        self.fill_aurora_round_rect(x + cw - 30, y3 + 8, 18, 18, (64, 48, 102), 255, 9);
+        self.draw_text_bold(x + cw - 24, y3 + 11, "−", 11, (240, 232, 255), 10);
+            let pills = [("Arquivos", 0usize), ("Terminal", 1), ("Loja", 2), ("Config.", 3)];
+            for (i, (label, _)) in pills.iter().enumerate() {
+                let px = x + 14 + (i % 2) * 96;
+                let py = y3 + 36 + (i / 2) * 34;
+                let hot = self.cursor_x >= px && self.cursor_x < px + 88 && self.cursor_y >= py && self.cursor_y < py + 26;
+                self.fill_aurora_round_rect(
+                    px,
+                    py,
+                    88,
+                    26,
+                    if hot { pal.accent_soft } else { (44, 50, 74) },
+                    240,
+                    13,
+                );
+                self.draw_text_aa(px + 14, py + 6, label, 11, (238, 240, 250), 68);
+            }
+
+        }
+
+        if self.hyper_widget_mask & 8 != 0 {
+            // Card 4: Interactive Media / Volume control pill bar (if height permits)
+            let c4_h = 56usize;
+            if y4 + c4_h + HYPER_DOCK_H + 18 <= self.height {
+                self.fill_aurora_round_rect(x, y4, cw, c4_h, (66, 74, 108), 160, 18);
+                self.fill_aurora_round_rect(x + 1, y4 + 1, cw - 2, c4_h - 2, (26, 30, 48), 228, 17);
+                let vol = audio::volume();
+                self.fill_aurora_round_rect(x + 12, y4 + 14, 28, 28, (46, 52, 78), 255, 14);
+                self.draw_text_bold(x + 22, y4 + 20, "-", 13, (238, 240, 252), 16);
+                self.draw_text_bold(x + 50, y4 + 21, &format!("Vol {}%", vol), 11, (234, 238, 252), 62);
+                self.fill_aurora_round_rect(x + 114, y4 + 14, 28, 28, (46, 52, 78), 255, 14);
+                self.draw_text_bold(x + 123, y4 + 20, "+", 13, (238, 240, 252), 16);
+                self.fill_aurora_round_rect(x + 150, y4 + 14, 54, 28, pal.accent, 255, 14);
+                self.draw_text_bold(x + 160, y4 + 21, "Mídia", 11, (20, 22, 36), 40);
+            }        }
     }
 
     /// Draw the sleek centered Googlebook OS-inspired floating capsule dock.
     pub(super) fn draw_hyper_dock(&mut self) {
         self.sync_taskbar_order();
         let d = self.hyper_dock_rect();
-        self.hyper_shadow(d, 3, 92, 22);
-        self.fill_aurora_round_rect(d.x, d.y, d.w, d.h, (22, 24, 36), 232, 22);
-        self.fill_aurora_round_rect(d.x + 1, d.y + 1, d.w - 2, d.h - 2, (30, 33, 48), 220, 21);
+        self.hyper_shadow(d, 4, 110, 24);
+        self.fill_aurora_round_rect(d.x, d.y, d.w, d.h, (72, 78, 106), 110, 24);
+        self.fill_aurora_round_rect(d.x + 1, d.y + 1, d.w - 2, d.h - 2, (20, 22, 32), 232, 23);
 
         let mut cx = d.x + 12;
         let iy = d.y + 8;
@@ -292,18 +335,21 @@ impl Desktop {
         qoi::blit_fit(self.back_buf, self.width, self.height, &self.theme.logo_orb, cx + 6, d.y + 12, 24, 24);
         cx += 44;
 
-        // 1..=5. Pinned quick apps
-        for i in 0..DOCK_PINNED_COUNT {
+        // Pinned applications. Edit mode marks each icon and lets clicks rotate the order.
+        let pinned_copy = self.hyper_dock_apps;
+        for &kind in pinned_copy.iter().take_while(|&&id| id != u8::MAX) {
             let hot = self.cursor_x >= cx && self.cursor_x < cx + 36 && self.cursor_y >= d.y && self.cursor_y < d.y + d.h;
-            if hot {
-                self.fill_aurora_round_rect(cx, d.y + 6, 36, 36, (56, 62, 92), 210, 12);
+            if hot || self.hyper_dock_edit {
+                self.fill_aurora_round_rect(cx, d.y + 6, 36, 36, if self.hyper_dock_edit { (92, 76, 132) } else { (56, 62, 92) }, 220, 12);
             }
-            let icon = match i {
+            let icon = match kind {
                 0 => &self.theme.folder,
                 1 => &self.theme.browser,
                 2 => &self.theme.console,
-                3 => &self.theme.file,
-                _ => &self.theme.control,
+                3 => &self.theme.control,
+                4 | 8 | 9 => &self.theme.file,
+                5 => &self.theme.logo_orb,
+                _ => &self.theme.computer,
             };
             qoi::blit_fit(self.back_buf, self.width, self.height, icon, cx + 4, iy, 28, 28);
             cx += 44;
@@ -370,58 +416,79 @@ impl Desktop {
 
     /// Draw the centered rounded Googlebook OS-inspired App Drawer.
     pub(super) fn draw_hyper_drawer(&mut self) {
-        let r = self.hyper_drawer_rect();
-        self.hyper_shadow(r, 4, 110, 24);
-        self.fill_aurora_round_rect(r.x, r.y, r.w, r.h, (26, 28, 42), 244, 24);
-        self.fill_aurora_round_rect(r.x + 1, r.y + 1, r.w - 2, r.h - 2, (32, 35, 52), 240, 23);
+        let mut r = self.hyper_drawer_rect();
+        let (slide, opacity) = self.start_animation();
+        r.y = r.y.saturating_add(slide);
+        self.hyper_shadow(r, 6, 130, 26);
+        let pal = self.ui_palette();
+        self.fill_aurora_round_rect(r.x, r.y, r.w, r.h, (72, 78, 106), (130u16 * opacity as u16 / 255) as u8, 26);
+        self.fill_aurora_round_rect(r.x + 1, r.y + 1, r.w - 2, r.h - 2, (22, 24, 34), opacity.max(236), 25);
 
         // Capsule search bar with clear button when active
-        let sb_x = r.x + 20;
+        let sb_x = r.x + 22;
         let sb_y = r.y + 18;
-        let sb_w = r.w - 40;
-        self.fill_aurora_round_rect(sb_x, sb_y, sb_w, 38, (46, 50, 74), 255, 19);
+        let sb_w = r.w - 44;
+        self.fill_aurora_round_rect(sb_x, sb_y, sb_w, 38, (36, 40, 56), 255, 19);
         let search_txt = if self.start_search.is_empty() {
             alloc::string::String::from("Pesquisar apps e mais...")
         } else {
             format!("{}|", self.start_search)
         };
-        let search_col = if self.start_search.is_empty() { (168, 176, 204) } else { (242, 244, 252) };
+        let search_col = if self.start_search.is_empty() { (166, 174, 200) } else { (244, 246, 255) };
         self.draw_text_aa(sb_x + 18, sb_y + 11, &search_txt, 13, search_col, sb_w - 64);
         if !self.start_search.is_empty() {
             let cx = sb_x + sb_w - 30;
-            self.fill_aurora_round_rect(cx, sb_y + 7, 24, 24, (72, 78, 112), 255, 12);
+            self.fill_aurora_round_rect(cx, sb_y + 7, 24, 24, (64, 70, 96), 255, 12);
             self.draw_text_bold(cx + 8, sb_y + 11, "x", 12, (240, 242, 252), 14);
         }
 
-        // 4 x 4 circular app grid filtered live by `self.start_search`
-        let cols = 4usize;
-        let cell_w = (r.w - 36) / cols;
-        let cell_h = 80usize;
-        let start_y = sb_y + 52;
+        // Category filters sit directly below search with crisp high-contrast labels.
+        let categories = [("Todos", 0u8), ("Sistema", 1), ("Produtiv.", 2), ("Mídia", 3)];
+        let cat_w = (sb_w / 5).max(1);
+        for (i, (label, id)) in categories.iter().enumerate() {
+            let cx = sb_x + i * cat_w;
+            let selected = self.hyper_drawer_category == *id;
+            let bg = if selected { pal.accent } else { (38, 42, 58) };
+            let fg = if selected { (18, 20, 30) } else { (222, 228, 244) };
+            self.fill_aurora_round_rect(cx, sb_y + 46, cat_w.saturating_sub(6), 24, bg, 255, 12);
+            self.draw_text_bold(cx + 12, sb_y + 52, label, 10, fg, cat_w.saturating_sub(18));
+        }
+        let edit_x = sb_x + cat_w * 4;
+        let edit_bg = if self.hyper_dock_edit { pal.accent } else { (38, 42, 58) };
+        let edit_fg = if self.hyper_dock_edit { (18, 20, 30) } else { (214, 220, 238) };
+        self.fill_aurora_round_rect(edit_x, sb_y + 46, cat_w.saturating_sub(4), 24, edit_bg, 255, 12);
+        self.draw_text_bold(edit_x + 12, sb_y + 52, if self.hyper_dock_edit { "Concluir" } else { "Editar" }, 10, edit_fg, cat_w.saturating_sub(18));
+
+        // Balanced 4-column Googlebook OS app grid (4x4 = 16 apps fills the drawer cleanly).
+        let cols = if r.w >= 380 { 4usize } else { 3 };
+        let cell_w = (r.w - 40) / cols;
+        let cell_h = 84usize;
+        let start_y = sb_y + 84;
         let mut shown = 0usize;
         for &(label, keywords, kind) in DRAWER_APPS.iter() {
-            if !matches_drawer_query(label, keywords, &self.start_search) {
+            if !matches_drawer_query(label, keywords, &self.start_search)
+                || (self.hyper_drawer_category != 0 && drawer_category(kind) != self.hyper_drawer_category) {
                 continue;
             }
             let col = shown % cols;
             let row = shown / cols;
-            let ax = r.x + 18 + col * cell_w;
+            let ax = r.x + 20 + col * cell_w;
             let ay = start_y + row * cell_h;
-            if ay + cell_h > r.y + r.h - 52 {
+            if ay + cell_h > r.y + r.h - 54 {
                 break;
             }
             let hot = self.cursor_x >= ax && self.cursor_x < ax + cell_w && self.cursor_y >= ay && self.cursor_y < ay + cell_h;
             if hot {
-                self.fill_aurora_round_rect(ax + 4, ay + 2, cell_w - 8, cell_h - 8, (54, 60, 88), 220, 14);
+                self.fill_aurora_round_rect(ax + 6, ay + 2, cell_w - 12, cell_h - 6, (56, 62, 86), 190, 16);
             }
-            let cx = ax + (cell_w - 44) / 2;
+            let cx = ax + (cell_w - 48) / 2;
             let badge_col = match kind {
                 0 => (58, 118, 224),   // Arquivos (blue)
                 1 => (48, 158, 198),   // Internet (cyan)
                 2 => (54, 68, 92),     // Terminal (slate)
-                3 => (92, 108, 184),   // Config (indigo)
+                3 => (82, 98, 172),    // Config (indigo)
                 4 => (218, 158, 48),   // Notas (amber)
-                5 => (124, 78, 212),   // Loja (violet)
+                5 => (116, 74, 206),   // Loja (violet)
                 6 => (42, 148, 132),   // Sistema (teal)
                 7 => (218, 78, 92),    // Mídia (coral)
                 8 => (42, 156, 92),    // Planilha (emerald)
@@ -433,7 +500,7 @@ impl Desktop {
                 14 => (48, 148, 126),  // Tarefas (teal)
                 _ => (188, 72, 128),   // Notícias (rose)
             };
-            self.fill_aurora_round_rect(cx, ay + 6, 44, 44, badge_col, 245, 22);
+            self.fill_aurora_round_rect(cx, ay + 8, 48, 48, badge_col, 248, 24);
             let short = match kind {
                 0..=6 => None,
                 7 => Some("M"),
@@ -447,8 +514,8 @@ impl Desktop {
                 _ => Some("N"),
             };
             if let Some(txt) = short {
-                let tx = cx + if txt.len() > 1 { 13 } else { 17 };
-                self.draw_text_bold(tx, ay + 20, txt, 13, (255, 255, 255), 28);
+                let tx = cx + if txt.len() > 1 { 15 } else { 19 };
+                self.draw_text_bold(tx, ay + 24, txt, 13, (255, 255, 255), 28);
             } else {
                 let icon = match kind {
                     0 => &self.theme.folder,
@@ -459,9 +526,17 @@ impl Desktop {
                     5 => &self.theme.logo_orb,
                     _ => &self.theme.computer,
                 };
-                qoi::blit_fit(self.back_buf, self.width, self.height, icon, cx + 8, ay + 14, 28, 28);
+                qoi::blit_fit(self.back_buf, self.width, self.height, icon, cx + 10, ay + 18, 28, 28);
             }
-            self.draw_text_aa(ax + 12, ay + 55, label, 11, (232, 236, 248), cell_w - 20);
+            let lw = self.font.measure_width(label, 11);
+            let lx = ax + cell_w.saturating_sub(lw) / 2;
+            self.draw_text_aa(lx.max(ax + 6), ay + 61, label, 11, (232, 236, 248), cell_w - 12);
+            if self.hyper_dock_edit {
+                let pinned = self.hyper_dock_apps.contains(&kind);
+                let pin_x = cx + 32;
+                self.fill_aurora_round_rect(pin_x, ay + 4, 20, 20, if pinned { pal.accent } else { (48, 52, 74) }, 255, 10);
+                self.draw_text_bold(pin_x + 6, ay + 8, if pinned { "✓" } else { "+" }, 10, if pinned { (18, 20, 30) } else { (246, 248, 255) }, 12);
+            }
             shown += 1;
         }
         if shown == 0 {
@@ -469,12 +544,14 @@ impl Desktop {
         }
 
         // Subtle live app/result counter above power pills
-        let count_lbl = if self.start_search.trim().is_empty() {
-            format!("{} apps  •  Hyper (Esc fecha)", shown)
+        let count_lbl = if self.hyper_dock_edit {
+            format!("Modo edição  •  clique + / ✓ para fixar no dock")
+        } else if self.start_search.trim().is_empty() {
+            format!("{} apps", shown)
         } else {
             format!("{} resultado(s)  •  Enter abre", shown)
         };
-        self.draw_text_aa(r.x + 22, r.y + r.h - 68, &count_lbl, 10, (156, 164, 194), r.w - 44);
+        self.draw_text_aa(r.x + 24, r.y + r.h - 68, &count_lbl, 10, (148, 156, 184), r.w - 48);
 
         // Bottom power pill bar
         let py = r.y + r.h - 46;
@@ -499,8 +576,9 @@ impl Desktop {
     pub(super) fn draw_hyper_quick_settings(&mut self) {
         let r = self.hyper_quick_rect();
         self.hyper_shadow(r, 4, 118, 22);
-        self.fill_aurora_round_rect(r.x, r.y, r.w, r.h, (58, 64, 96), 210, 22);
-        self.fill_aurora_round_rect(r.x + 1, r.y + 1, r.w - 2, r.h - 2, (28, 30, 44), 248, 21);
+        let pal = self.ui_palette();
+        self.fill_aurora_round_rect(r.x, r.y, r.w, r.h, pal.border, 245, 22);
+        self.fill_aurora_round_rect(r.x + 1, r.y + 1, r.w - 2, r.h - 2, pal.window_bg, 252, 21);
 
         // Top compact header: user pill + Privac. + Compat/Dev pill + settings gear + lock button
         let user = self.user_name.clone();
@@ -518,34 +596,45 @@ impl Desktop {
         self.fill_aurora_round_rect(pwr_x, r.y + 10, 28, 24, (92, 42, 54), 255, 12);
         self.draw_text_bold(pwr_x + 9, r.y + 14, "!", 12, (255, 210, 218), 14);
 
-        // Thick pill Volume slider
+        // Volume and brightness sliders use the same live settings as the system panels.
         let sx = r.x + 16;
-        let sy = r.y + 46;
         let sw = r.w - 32;
-        self.fill_aurora_round_rect(sx, sy, sw, 30, (48, 52, 76), 255, 15);
-        let vol_now = audio::volume();
-        let fill = (sw * (vol_now as usize).min(100)) / 100;
-        self.fill_aurora_round_rect(sx, sy, fill.max(24), 30, (176, 192, 255), 255, 15);
-        let vol_txt = format!("Volume: {}%", vol_now);
-        self.draw_text_bold(sx + 14, sy + 7, &vol_txt, 11, (22, 24, 38), sw - 28);
+        let vol_y = r.y + 44;
+        self.draw_text_bold(sx, vol_y, "Volume", 10, (198, 206, 232), 72);
+        let bar_x = sx + 70;
+        let bar_w = sw.saturating_sub(70);
+        self.fill_aurora_round_rect(bar_x, vol_y + 2, bar_w, 20, (48, 52, 76), 255, 10);
+        let vol_now = audio::volume() as usize;
+        self.fill_aurora_round_rect(bar_x, vol_y + 2, (bar_w * vol_now / 100).max(12), 20, (176, 192, 255), 255, 10);
+        let vol_txt = format!("{}%", vol_now);
+        self.draw_text_bold(bar_x + 8, vol_y + 6, &vol_txt, 10, (22, 24, 38), bar_w.saturating_sub(14));
 
-        // 2x3 pill toggle grid (live DND, Theme, Eco/Reduced FX, Capture, Tablet, Settings)
+        let bri_y = r.y + 72;
+        self.draw_text_bold(sx, bri_y, "Brilho", 10, (198, 206, 232), 72);
+        self.fill_aurora_round_rect(bar_x, bri_y + 2, bar_w, 20, (48, 52, 76), 255, 10);
+        let brightness = self.display_brightness.saturating_sub(35) as usize;
+        let bright_w = bar_w * brightness / 65;
+        self.fill_aurora_round_rect(bar_x, bri_y + 2, bright_w.max(12), 20, (176, 192, 255), 255, 10);
+        let bri_txt = format!("{}%", self.display_brightness);
+        self.draw_text_bold(bar_x + 8, bri_y + 6, &bri_txt, 10, (22, 24, 38), bar_w.saturating_sub(14));
+
+        // Tiles open the real network panel and toggle notification, theme, effects and tablet state.
         let toggles = [
-            ("Wi-Fi", true),
-            ("Não Pert.", self.dnd_mode),
-            (if self.dark_theme { "Escuro" } else { "Claro" }, self.dark_theme),
-            ("Ultra-Leve", self.hyper_reduced_fx),
-            ("Tablet", self.tablet_mode),
-            ("Config.", false),
+            ("Rede", false),
+            ("Não perturbe", self.dnd_mode),
+            (if self.dark_theme { "Tema escuro" } else { "Tema claro" }, self.dark_theme),
+            ("Reduzir efeitos", self.hyper_reduced_fx),
+            ("Modo tablet", self.tablet_mode),
+            ("Acessibilidade", false),
         ];
         let tw = (r.w - 42) / 2;
         for (i, (label, active)) in toggles.iter().enumerate() {
             let tx = r.x + 16 + (i % 2) * (tw + 10);
-            let ty = r.y + 90 + (i / 2) * 52;
+            let ty = r.y + 102 + (i / 2) * 43;
             let bg = if *active { (176, 192, 255) } else { (46, 50, 72) };
             let fg = if *active { (20, 22, 36) } else { (234, 238, 248) };
-            self.fill_aurora_round_rect(tx, ty, tw, 42, bg, 255, 21);
-            self.draw_text_bold(tx + 18, ty + 14, label, 12, fg, tw - 28);
+            self.fill_aurora_round_rect(tx, ty, tw, 36, bg, 255, 18);
+            self.draw_text_bold(tx + 12, ty + 12, label, 10, fg, tw - 22);
         }
 
         // Bottom row: dynamic Material You Theme cycler + Widgets toggle pill
@@ -583,8 +672,8 @@ impl Desktop {
         let r = self.hyper_notif_rect();
         let pal = self.ui_palette();
         self.hyper_shadow(r, 4, 118, 22);
-        self.fill_aurora_round_rect(r.x, r.y, r.w, r.h, (58, 64, 96), 210, 22);
-        self.fill_aurora_round_rect(r.x + 1, r.y + 1, r.w - 2, r.h - 2, (26, 28, 42), 248, 21);
+        self.fill_aurora_round_rect(r.x, r.y, r.w, r.h, pal.border, 245, 22);
+        self.fill_aurora_round_rect(r.x + 1, r.y + 1, r.w - 2, r.h - 2, pal.window_bg, 252, 21);
 
         let dt = rtc::read_datetime();
         let hdr = format!("{:02}/{:02}/{:04}", dt.day, dt.month, dt.year);
@@ -598,23 +687,27 @@ impl Desktop {
         self.fill_aurora_round_rect(clr_x, r.y + 10, 56, 24, (52, 56, 80), 255, 12);
         self.draw_text_bold(clr_x + 10, r.y + 15, "Limpar", 10, (226, 230, 246), 44);
 
-        // Section 1: Notifications
-        self.draw_text_bold(r.x + 16, r.y + 46, "NOTIFICAÇÕES", 10, pal.accent, 140);
-        let items = self.notifications.recent_titles(4);
+        // Recent notifications stay above file activity, with a per-item dismiss control.
+        self.draw_text_bold(r.x + 16, r.y + 46, "NOTIFICAÇÕES RECENTES", 10, pal.accent, r.w - 32);
+        let items = self.notifications.recent_titles(3);
+        let list_y = r.y + 62;
         if items.is_empty() {
-            self.fill_aurora_round_rect(r.x + 14, r.y + 64, r.w - 28, 44, (36, 40, 58), 240, 12);
-            self.draw_text_aa(r.x + 26, r.y + 79, "Tudo em dia por aqui.", 12, (176, 184, 212), r.w - 52);
+            self.fill_aurora_round_rect(r.x + 14, list_y, r.w - 28, 42, (36, 40, 58), 240, 12);
+            self.draw_text_bold(r.x + 26, list_y + 7, "Tudo em dia", 11, (238, 240, 250), r.w - 52);
+            self.draw_text_aa(r.x + 26, list_y + 23, "Novos avisos aparecem aqui.", 10, (176, 184, 212), r.w - 52);
         } else {
             for (i, (title, msg)) in items.iter().enumerate() {
-                let ny = r.y + 64 + i * 38;
+                let ny = list_y + i * 38;
                 self.fill_aurora_round_rect(r.x + 14, ny, r.w - 28, 34, (36, 40, 58), 240, 10);
-                self.draw_text_bold(r.x + 24, ny + 4, title, 11, (238, 240, 250), r.w - 48);
-                self.draw_text_aa(r.x + 24, ny + 18, msg, 10, (172, 180, 208), r.w - 48);
+                self.draw_text_bold(r.x + 24, ny + 4, title, 10, (238, 240, 250), r.w - 74);
+                self.draw_text_aa(r.x + 24, ny + 18, msg, 9, (172, 180, 208), r.w - 74);
+                self.fill_aurora_round_rect(r.x + r.w - 42, ny + 7, 22, 20, (52, 56, 80), 255, 10);
+                self.draw_text_bold(r.x + r.w - 35, ny + 11, "x", 10, (226, 230, 246), 10);
             }
         }
 
         // Section 2: Recent FAT32 File Watcher events + Quick Share button
-        let fy_hdr = r.y + 206;
+        let fy_hdr = r.y + 62 + items.len().min(3) * 38 + 8;
         self.draw_text_bold(r.x + 16, fy_hdr, "ATIVIDADE DE ARQUIVOS", 10, pal.accent, 180);
         let qs_x = r.x + r.w - 98;
         self.fill_aurora_round_rect(qs_x, fy_hdr - 4, 84, 20, pal.accent_soft, 255, 10);
@@ -652,7 +745,7 @@ impl Desktop {
 
         // 1. Top status bar
         if my < HYPER_TOP_H {
-            if mx < 138 {
+            if mx >= 8 && mx < 132 {
                 self.hyper_notif_open = !self.hyper_notif_open;
                 if self.hyper_notif_open {
                     self.notifications.open();
@@ -662,7 +755,7 @@ impl Desktop {
                 self.redraw_all(sh);
                 return Some(ClickAction::None);
             }
-            if mx >= self.width.saturating_sub(148) {
+            if mx >= self.width.saturating_sub(142) && mx < self.width.saturating_sub(10) {
                 self.hyper_quick_open = !self.hyper_quick_open;
                 self.hyper_notif_open = false;
                 self.menu_open = false;
@@ -703,8 +796,19 @@ impl Desktop {
                         return Some(ClickAction::None);
                     }
                 }
+                // Dismiss an individual recent notification using the matching rendered row.
+                let items = self.notifications.recent_titles(3);
+                let list_y = r.y + 62;
+                for i in 0..items.len() {
+                    let ny = list_y + i * 38;
+                    if mx >= r.x + r.w - 46 && mx < r.x + r.w - 14 && my >= ny && my < ny + 34 {
+                        self.notifications.remove_recent(i);
+                        self.redraw_all(sh);
+                        return Some(ClickAction::None);
+                    }
+                }
                 // Quick Share / Drop Zone pill
-                let fy_hdr = r.y + 206;
+                let fy_hdr = r.y + 62 + items.len().min(3) * 38 + 8;
                 let qs_x = r.x + r.w - 98;
                 if my >= fy_hdr - 4 && my < fy_hdr + 18 && mx >= qs_x && mx < qs_x + 84 {
                     self.hyper_notif_open = false;
@@ -773,10 +877,11 @@ impl Desktop {
                 }
                 // Volume slider
                 let sx = r.x + 16;
-                let sy = r.y + 46;
-                let sw = r.w - 32;
-                if my >= sy && my < sy + 30 && mx >= sx && mx < sx + sw {
-                    let pct = ((mx - sx) * 100 / sw.max(1)).min(100) as u8;
+                let sy = r.y + 44;
+                let bar_x = sx + 70;
+                let bar_w = (r.w - 32).saturating_sub(70);
+                if my >= sy && my < sy + 24 && mx >= bar_x && mx < bar_x + bar_w {
+                    let pct = ((mx - bar_x) * 100 / bar_w.max(1)).min(100) as u8;
                     audio::set_volume(pct);
                     // Dirty-rect fast path: only repaint Quick Settings + Top Bar!
                     self.draw_hyper_quick_settings();
@@ -784,15 +889,30 @@ impl Desktop {
                     self.redraw_hyper_top_bar_only();
                     return Some(ClickAction::None);
                 }
+                // Brightness slider, kept in sync with the global display setting.
+                let bri_y = r.y + 72;
+                let sx = r.x + 16;
+                let bar_x = sx + 70;
+                let bar_w = (r.w - 32).saturating_sub(70);
+                if my >= bri_y && my < bri_y + 24 && mx >= bar_x && mx < bar_x + bar_w {
+                    let span = bar_w.max(1);
+                    self.display_brightness = (35 + (mx - bar_x).min(span) * 65 / span) as u8;
+                    self.save_theme_to_disk();
+                    self.redraw_all(sh);
+                    return Some(ClickAction::None);
+                }
                 // 2x3 pill grid
                 let tw = (r.w - 42) / 2;
                 for i in 0..6 {
                     let tx = r.x + 16 + (i % 2) * (tw + 10);
-                    let ty = r.y + 90 + (i / 2) * 52;
-                    if mx >= tx && mx < tx + tw && my >= ty && my < ty + 42 {
+                    let ty = r.y + 102 + (i / 2) * 43;
+                    if mx >= tx && mx < tx + tw && my >= ty && my < ty + 36 {
                         self.hyper_quick_open = false;
                         match i {
-                            0 => self.open_or_focus(WindowId::ControlPanel, sh),
+                            0 => {
+                                self.tray_popup = Some(super::TrayPopup::Network);
+                                self.redraw_all(sh);
+                            },
                             1 => {
                                 self.dnd_mode = !self.dnd_mode;
                                 self.redraw_all(sh);
@@ -807,7 +927,10 @@ impl Desktop {
                                 self.redraw_all(sh);
                             }
                             4 => self.set_tablet_mode(!self.tablet_mode, sh),
-                            _ => self.open_or_focus(WindowId::ControlPanel, sh),
+                            _ => {
+                                self.visual.page = super::visual::AppearancePage::Options;
+                                self.open_or_focus(WindowId::Personalize, sh);
+                            },
                         }
                         return Some(ClickAction::None);
                     }
@@ -828,6 +951,7 @@ impl Desktop {
                     let b2x = r.x + 24 + half;
                     if mx >= b2x && mx < b2x + half {
                         self.hyper_widgets_hidden = !self.hyper_widgets_hidden;
+                        if !self.hyper_widgets_hidden { self.hyper_widget_mask = 0x0F; self.save_theme_to_disk(); }
                         self.redraw_all(sh);
                         return Some(ClickAction::None);
                     }
@@ -842,7 +966,9 @@ impl Desktop {
 
         // 3. Centered App Drawer
         if self.menu_open {
-            let r = self.hyper_drawer_rect();
+            let mut r = self.hyper_drawer_rect();
+            let (slide, _) = self.start_animation();
+            r.y = r.y.saturating_add(slide);
             if mx >= r.x && mx < r.x + r.w && my >= r.y && my < r.y + r.h {
                 // Clear search [x] button
                 if !self.start_search.is_empty() {
@@ -856,21 +982,49 @@ impl Desktop {
                         return Some(ClickAction::None);
                     }
                 }
-                let cols = 4usize;
-                let cell_w = (r.w - 36) / cols;
-                let cell_h = 80usize;
-                let start_y = r.y + 70;
+                let sb_x = r.x + 22;
+                let sb_y = r.y + 18;
+                let sb_w = r.w - 44;
+                let cat_w = (sb_w / 5).max(1);
+                if my >= sb_y + 46 && my < sb_y + 70 {
+                    let tab = mx.saturating_sub(sb_x) / cat_w;
+                    if tab >= 4 {
+                        self.hyper_dock_edit = !self.hyper_dock_edit;
+                    } else {
+                        self.hyper_drawer_category = tab as u8;
+                    }
+                    self.redraw_all(sh);
+                    return Some(ClickAction::None);
+                }
+                let cols = if r.w >= 380 { 4usize } else { 3 };
+                let cell_w = (r.w - 40) / cols;
+                let cell_h = 84usize;
+                let start_y = sb_y + 84;
                 let mut shown = 0usize;
                 for &(label, keywords, kind) in DRAWER_APPS.iter() {
-                    if !matches_drawer_query(label, keywords, &self.start_search) {
+                    if !matches_drawer_query(label, keywords, &self.start_search)
+                        || (self.hyper_drawer_category != 0 && drawer_category(kind) != self.hyper_drawer_category) {
                         continue;
                     }
-                    let ax = r.x + 18 + (shown % cols) * cell_w;
+                    let ax = r.x + 20 + (shown % cols) * cell_w;
                     let ay = start_y + (shown / cols) * cell_h;
-                    if ay + cell_h > r.y + r.h - 52 {
+                    if ay + cell_h > r.y + r.h - 54 {
                         break;
                     }
                     if mx >= ax && mx < ax + cell_w && my >= ay && my < ay + cell_h {
+                        if self.hyper_dock_edit {
+                            if let Some(pos) = self.hyper_dock_apps.iter().position(|&id| id == kind) {
+                                for j in pos..self.hyper_dock_apps.len() - 1 { self.hyper_dock_apps[j] = self.hyper_dock_apps[j + 1]; }
+                                self.hyper_dock_apps[4] = u8::MAX;
+                            } else if let Some(slot) = self.hyper_dock_apps.iter_mut().find(|id| **id == u8::MAX) {
+                                *slot = kind;
+                            } else {
+                                self.hyper_dock_apps[4] = kind;
+                            }
+                            self.save_theme_to_disk();
+                            self.redraw_all(sh);
+                            return Some(ClickAction::None);
+                        }
                         self.menu_open = false;
                         self.start_search.clear();
                         return Some(self.launch_hyper_app(kind, sh));
@@ -916,21 +1070,25 @@ impl Desktop {
             // Launcher pill
             if mx >= cx && mx < cx + 38 {
                 self.menu_open = !self.menu_open;
+                self.start_open_tick = if self.menu_open && !self.visual.reduce_motion { Some(crate::arch::idt::ticks()) } else { None };
                 self.hyper_quick_open = false;
                 self.hyper_notif_open = false;
                 self.redraw_all(sh);
                 return Some(ClickAction::None);
             }
             cx += 44;
-            // 5 pinned apps
-            for p_idx in 0..DOCK_PINNED_COUNT {
+            // User-pinned apps. In edit mode, clicking rotates an app to the end of the order.
+            for p_idx in 0..self.hyper_dock_apps.iter().take_while(|&&id| id != u8::MAX).count() {
                 if mx >= cx && mx < cx + 38 {
-                    match p_idx {
-                        0 => { self.explorer.refresh(); self.open_or_focus(WindowId::Explorer, sh); }
-                        1 => return Some(self.launch_internet(sh)),
-                        2 => self.open_or_focus(WindowId::Console, sh),
-                        3 => self.open_or_focus(WindowId::Notepad, sh),
-                        _ => self.open_or_focus(WindowId::ControlPanel, sh),
+                    let kind = self.hyper_dock_apps[p_idx];
+                    if self.hyper_dock_edit {
+                        let count = self.hyper_dock_apps.iter().take_while(|&&id| id != u8::MAX).count();
+                        for j in p_idx..count.saturating_sub(1) { self.hyper_dock_apps[j] = self.hyper_dock_apps[j + 1]; }
+                        self.hyper_dock_apps[count - 1] = kind;
+                        self.save_theme_to_disk();
+                        self.redraw_all(sh);
+                    } else {
+                        return Some(self.launch_hyper_app(kind, sh));
                     }
                     return Some(ClickAction::None);
                 }
@@ -972,18 +1130,21 @@ impl Desktop {
                 let y = HYPER_TOP_H + 22;
                 let cw = 216usize;
                 // Card 1: Clock -> ClockApp
-                if mx >= x && mx < x + cw && my >= y && my < y + 122 {
+                if mx >= x && mx < x + cw && my >= y && my < y + 122 && self.hyper_widget_mask & 1 != 0 {
+                    if mx >= x + cw - 34 && my < y + 30 { self.hyper_widget_mask &= !1; self.save_theme_to_disk(); self.redraw_all(sh); return Some(ClickAction::None); }
                     self.open_or_focus(WindowId::ClockApp, sh);
                     return Some(ClickAction::None);
                 }
                 // Card 2: System -> TaskManager
                 let y2 = y + 122 + 14;
-                if mx >= x && mx < x + cw && my >= y2 && my < y2 + 104 {
+                if mx >= x && mx < x + cw && my >= y2 && my < y2 + 104 && self.hyper_widget_mask & 2 != 0 {
+                    if mx >= x + cw - 34 && my < y2 + 30 { self.hyper_widget_mask &= !2; self.save_theme_to_disk(); self.redraw_all(sh); return Some(ClickAction::None); }
                     self.open_or_focus(WindowId::TaskManager, sh);
                     return Some(ClickAction::None);
                 }
                 // Card 3: Quick action pills
                 let y3 = y2 + 104 + 14;
+                if self.hyper_widget_mask & 4 != 0 && mx >= x + cw - 34 && my >= y3 && my < y3 + 30 { self.hyper_widget_mask &= !4; self.save_theme_to_disk(); self.redraw_all(sh); return Some(ClickAction::None); }
                 for i in 0..4 {
                     let px = x + 14 + (i % 2) * 96;
                     let py = y3 + 36 + (i / 2) * 34;
@@ -999,7 +1160,9 @@ impl Desktop {
                 }
                 // Card 4: Media / Volume bar (-, +, Mídia)
                 let y4 = y3 + 112 + 14;
-                if y4 + 56 + HYPER_DOCK_H + 18 <= self.height && my >= y4 + 14 && my < y4 + 42 {
+                if self.hyper_widget_mask & 8 != 0 && y4 + 56 + HYPER_DOCK_H + 18 <= self.height && my >= y4 && my < y4 + 56 {
+                    if mx >= x + cw - 30 && my < y4 + 24 { self.hyper_widget_mask &= !8; self.save_theme_to_disk(); self.redraw_all(sh); return Some(ClickAction::None); }
+                    if my < y4 + 14 || my >= y4 + 42 { return Some(ClickAction::None); }
                     if mx >= x + 12 && mx < x + 40 {
                         let v = audio::volume().saturating_sub(10);
                         audio::set_volume(v);
@@ -1061,7 +1224,8 @@ impl Desktop {
     pub(super) fn hyper_first_match(&self) -> Option<u8> {
         DRAWER_APPS
             .iter()
-            .find(|&&(label, keywords, _)| matches_drawer_query(label, keywords, &self.start_search))
+            .find(|&&(label, keywords, kind)| matches_drawer_query(label, keywords, &self.start_search)
+                && (self.hyper_drawer_category == 0 || drawer_category(kind) == self.hyper_drawer_category))
             .map(|&(_, _, kind)| kind)
     }
 
@@ -1089,7 +1253,7 @@ impl Desktop {
         ClickAction::None
     }
 
-    /// Draw Googlebook OS-style circular app shortcuts along the right edge of the desktop.
+    /// Draw Googlebook OS-style translucent squircle shortcuts along the right edge.
     pub(super) fn draw_hyper_right_icons(&mut self) {
         if self.width < 760 || self.height < 480 {
             return;
@@ -1101,11 +1265,13 @@ impl Desktop {
             let iy = ry_base + (i / 2) * 94;
             let hot = self.cursor_x >= ix && self.cursor_x < ix + 74 && self.cursor_y >= iy && self.cursor_y < iy + 80;
             if hot {
-                self.fill_aurora_round_rect(ix, iy, 74, 80, (255, 255, 255), 32, 16);
+                self.fill_aurora_round_rect(ix, iy, 74, 80, (255, 255, 255), 26, 16);
             }
             let cx = ix + 13;
-            let circle_bg = if hot { (140, 164, 248) } else { (118, 146, 232) };
-            self.fill_aurora_round_rect(cx, iy + 6, 48, 48, circle_bg, 230, 24);
+            let rim = if hot { (148, 162, 208) } else { (78, 86, 118) };
+            let sq_bg = if hot { (42, 48, 70) } else { (22, 26, 40) };
+            self.fill_aurora_round_rect(cx, iy + 6, 48, 48, rim, if hot { 180 } else { 110 }, 16);
+            self.fill_aurora_round_rect(cx + 1, iy + 7, 46, 46, sq_bg, if hot { 215 } else { 172 }, 15);
             let icon = match kind {
                 0 => &self.theme.folder,
                 1 => &self.theme.browser,
@@ -1117,7 +1283,9 @@ impl Desktop {
                 _ => &self.theme.logo_mini,
             };
             qoi::blit_fit(self.back_buf, self.width, self.height, icon, cx + 10, iy + 16, 28, 28);
-            self.draw_text_shadow(ix + 8, iy + 60, label, 11, (240, 244, 255), 60);
+            let lw = self.font.measure_width(label, 11);
+            let lx = ix + 74usize.saturating_sub(lw) / 2;
+            self.draw_text_shadow(lx.max(ix + 2), iy + 60, label, 11, (240, 244, 255), 70);
         }
     }
 }

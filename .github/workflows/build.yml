@@ -10,6 +10,10 @@ on:
 jobs:
   build:
     runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    env:
+      YASMIN_DISK: disk_c.img
+      YASMIN_ISO: yasmin-os.iso
     steps:
       - name: Checkout Yasmin OS
         uses: actions/checkout@v4
@@ -33,6 +37,10 @@ jobs:
       - name: Run Host Unit Tests
         run: |
           cargo test --manifest-path tools/host-tests/Cargo.toml --target x86_64-unknown-linux-gnu
+
+      - name: Validate Python Scripts
+        run: |
+          python3 -m compileall -q scripts tools
 
       - name: Build Yasmin OS 1.0.0-rc.2 (Kernel + Apps Ring 3 + ISO)
         run: |

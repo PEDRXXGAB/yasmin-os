@@ -934,7 +934,22 @@ impl Desktop {
             return false;
         }
         if let Some(i) = (0..4).find(|&i| self.workspace_tiles(i).contains(x, y)) {
+            let tile = self.workspace_tiles(i);
+            let canvas = WindowRect { x: tile.x + 7, y: tile.y + 27, w: tile.w - 14, h: tile.h - 35 };
+            let mut picked = None;
+            for &id in self.taskbar_order.iter().rev() {
+                if self.win_workspace[id.index()] as usize != i || self.minimized[id.index()] { continue; }
+                let win = self.rects[id.index()];
+                let preview = WindowRect {
+                    x: canvas.x + win.x * canvas.w / self.width.max(1),
+                    y: canvas.y + win.y * canvas.h / self.bar_y.max(1),
+                    w: (win.w * canvas.w / self.width.max(1)).max(1),
+                    h: (win.h * canvas.h / self.bar_y.max(1)).max(1),
+                };
+                if preview.contains(x, y) { picked = Some(id); break; }
+            }
             self.select_workspace(i as u8, sh);
+            if let Some(id) = picked { self.open_or_focus(id, sh); }
             return true;
         }
         self.visual.overview = false;

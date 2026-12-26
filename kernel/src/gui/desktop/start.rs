@@ -143,7 +143,7 @@ impl Desktop {
         }
     }
 
-    fn start_animation(&self) -> (usize,u8) {
+    pub(super) fn start_animation(&self) -> (usize,u8) {
         let elapsed=self.start_open_tick.map_or(OPEN_TICKS,|t|idt::ticks().saturating_sub(t).min(OPEN_TICKS));
         let remaining=OPEN_TICKS-elapsed;
         let eased=remaining.pow(3)*255/OPEN_TICKS.pow(3);
@@ -572,7 +572,7 @@ impl Desktop {
             for (i, (label, _)) in LEFT.iter().enumerate() {
                 let r = m.app(i);
                 if i == 2 {
-                    self.fill_rect(l.x + 9, r.y - 4, l.w - 18, 1, (214, 218, 222));
+                    self.fill_rect(l.x + 9, r.y - 4, l.w - 18, 1, if aurora { pal.border } else { (214, 218, 222) });
                 }
                 if self.menu_hover == Some((false, i)) {
                     self.start_highlight(r, true);
@@ -604,7 +604,7 @@ impl Desktop {
             }
         }
         let ap = l.y + l.h - 28;
-        self.fill_rect(l.x + 9, ap - 1, l.w - 18, 1, (213, 218, 222));
+        self.fill_rect(l.x + 9, ap - 1, l.w - 18, 1, if aurora { pal.border } else { (213, 218, 222) });
         if self.menu_hover == Some((false, 90)) {
             self.start_highlight(
                 WindowRect {
@@ -637,22 +637,23 @@ impl Desktop {
         let y = m.base;
         let search_active = !self.start_search.is_empty();
         if aurora {
-            self.fill_rect(l.x, y, l.w, 24, if search_active { pal.accent } else { pal.border });
-            self.fill_rect(l.x + 1, y + 1, l.w - 2, 22, pal.surface);
+            let rim = if search_active { pal.accent } else { pal.border };
+            self.fill_aurora_round_rect(l.x, y, l.w, 26, rim, 240, 6);
+            self.fill_aurora_round_rect(l.x + 1, y + 1, l.w - 2, 24, pal.surface, 255, 5);
             if search_active {
-                self.fill_rect(l.x + 1, y + 21, l.w - 2, 2, pal.accent);
+                self.fill_aurora_round_rect(l.x + 2, y + 23, l.w - 4, 2, pal.accent, 255, 1);
             }
             if !search_active {
                 self.draw_text_aa(
-                    l.x + 8,
-                    y + 5,
+                    l.x + 10,
+                    y + 6,
                     "Pesquisar apps (Kickoff)...",
                     super::aurora::metrics::FONT_SMALL,
                     pal.text_muted,
-                    l.w - 30,
+                    l.w - 32,
                 );
             } else {
-                self.draw_text_bold(l.x + 8, y + 5, &self.start_search.clone(), 12, pal.text, l.w - 30);
+                self.draw_text_bold(l.x + 10, y + 6, &self.start_search.clone(), 12, pal.text, l.w - 32);
             }
             let cx = l.x + l.w - 13;
             for i in 0usize..9 {
@@ -712,34 +713,16 @@ impl Desktop {
     }
     fn menu_right(&mut self, m: &Menu) {
         let r = m.right;
-        let x = r.x + (r.w - 56) / 2;
-        let y = r.y - 23;
-        if self.menu_hover == Some((true, 5)) {
-            qoi::blit_fit(
-                self.back_buf,
-                self.width,
-                self.height,
-                &self.theme.computer,
-                x - 4,
-                y - 4,
-                64,
-                64,
-            );
-        } else {
-            gfx::draw_soft_shadow(
-                self.back_buf,
-                self.width,
-                self.height,
-                x as i32,
-                y as i32,
-                56,
-                56,
-                self.bar_y,
-                true,
-            );
-            self.fill_vgrad(x, y, 56, 56, (252, 255, 255), (117, 145, 158));
-            self.fill_vgrad(x + 2, y + 2, 52, 52, (129, 158, 176), (237, 249, 255));
-            self.fill_vgrad(x + 4, y + 4, 48, 48, (43, 93, 134), (12, 28, 48));
+        let aurora = self.is_aurora();
+        let pal = self.ui_palette();
+        if aurora {
+            // Clean KDE Plasma 6 Kickoff right sidebar surface + inline circular badge
+            self.fill_aurora_round_rect(r.x.saturating_sub(2), r.y + 4, r.w + 4, self.menu_h.saturating_sub(14), pal.sidebar, 210, 8);
+            self.fill_rect(r.x.saturating_sub(2), r.y + 8, 1, self.menu_h.saturating_sub(22), pal.border);
+            let ax = r.x + 10;
+            let ay = r.y + 8;
+            let badge_sz = 26usize;
+            self.fill_aurora_round_rect(ax, ay, badge_sz, badge_sz, pal.accent_soft, 240, 13);
             let icon = match self.menu_hover {
                 Some((true, 1)) => &self.theme.folder,
                 Some((true, 5)) => &self.theme.computer,
@@ -747,21 +730,57 @@ impl Desktop {
                 Some((true, 8 | 9)) => &self.theme.control,
                 _ => &self.theme.logo_orb,
             };
-            qoi::blit_fit(
-                self.back_buf,
-                self.width,
-                self.height,
-                icon,
-                x + 5,
-                y + 5,
-                46,
-                46,
-            );
-            self.fill_rect_alpha(x + 4, y + 4, 48, 20, (255, 255, 255), 28);
+            qoi::blit_fit(self.back_buf, self.width, self.height, icon, ax + 3, ay + 3, badge_sz - 6, badge_sz - 6);
+        } else {
+            let x = r.x + (r.w - 56) / 2;
+            let y = r.y - 23;
+            if self.menu_hover == Some((true, 5)) {
+                qoi::blit_fit(
+                    self.back_buf,
+                    self.width,
+                    self.height,
+                    &self.theme.computer,
+                    x - 4,
+                    y - 4,
+                    64,
+                    64,
+                );
+            } else {
+                gfx::draw_soft_shadow(
+                    self.back_buf,
+                    self.width,
+                    self.height,
+                    x as i32,
+                    y as i32,
+                    56,
+                    56,
+                    self.bar_y,
+                    true,
+                );
+                self.fill_vgrad(x, y, 56, 56, (252, 255, 255), (117, 145, 158));
+                self.fill_vgrad(x + 2, y + 2, 52, 52, (129, 158, 176), (237, 249, 255));
+                self.fill_vgrad(x + 4, y + 4, 48, 48, (43, 93, 134), (12, 28, 48));
+                let icon = match self.menu_hover {
+                    Some((true, 1)) => &self.theme.folder,
+                    Some((true, 5)) => &self.theme.computer,
+                    Some((true, 6 | 7)) => &self.theme.browser,
+                    Some((true, 8 | 9)) => &self.theme.control,
+                    _ => &self.theme.logo_orb,
+                };
+                qoi::blit_fit(
+                    self.back_buf,
+                    self.width,
+                    self.height,
+                    icon,
+                    x + 5,
+                    y + 5,
+                    46,
+                    46,
+                );
+                self.fill_rect_alpha(x + 4, y + 4, 48, 20, (255, 255, 255), 28);
+            }
         }
         let user = self.user_name.clone();
-        let aurora = self.is_aurora();
-        let pal = self.ui_palette();
         for (i, (name, _)) in RIGHT.iter().enumerate() {
             let b = m.link(i);
             if i == 4 || i == 8 {

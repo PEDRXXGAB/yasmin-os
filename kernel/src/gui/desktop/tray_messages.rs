@@ -25,6 +25,8 @@ struct Notice {
     title: String,
     message: String,
     time: rtc::DateTime,
+    second: u64,
+    count: usize,
 }
 
 #[derive(Default)]
@@ -48,6 +50,21 @@ impl Messages {
         self.history.clear();
         self.unread = 0;
         self.offset = 0;
+    }
+
+    pub(super) fn remove(&mut self, index: usize) {
+        if index < self.history.len() {
+            self.history.remove(index);
+            self.offset = self.offset.min(self.history.len().saturating_sub(NOTIF_ROWS));
+            self.unread = self.unread.min(self.history.len());
+        }
+    }
+
+    pub(super) fn remove_recent(&mut self, recent_index: usize) {
+        let index = self.history.len().checked_sub(recent_index + 1);
+        if let Some(index) = index {
+            self.remove(index);
+        }
     }
 
     pub(super) fn recent_titles(&self, max: usize) -> Vec<(String, String)> {
@@ -112,18 +129,19 @@ impl Desktop {
     pub(super) fn notify(&mut self, title: &str, msg: &str, sound: SystemSound) {
         let panel_open = self.tray_popup == Some(TrayPopup::Notifications);
         let panel = &mut self.notifications;
-        panel.history.insert(
-            0,
-            Notice {
-                title: title.into(),
-                message: msg.into(),
-                time: rtc::read_datetime(),
-            },
-        );
-        panel.history.truncate(32);
-        if !panel_open {
-            panel.unread = (panel.unread + 1).min(32);
+        let now = idt::uptime_seconds();
+        let datetime = rtc::read_datetime();
+        if let Some(last) = panel.history.first_mut().filter(|n| n.title == title && n.message == msg && now.saturating_sub(n.second) <= 60) {
+            last.count = last.count.saturating_add(1);
+            last.time = datetime;
+            last.second = now;
+            if !panel_open { panel.unread = panel.unread.max(1); }
+        } else {
+            panel.history.insert(0, Notice { title: title.into(), message: msg.into(), time: datetime, second: now, count: 1 });
+            if !panel_open { panel.unread = (panel.unread + 1).min(32); }
         }
+        panel.history.truncate(32);
+
         panel.dirty = true;
         if self.dnd_mode
             || self.screen_mode != ScreenMode::Desktop
@@ -233,6 +251,17 @@ impl Desktop {
         subtitle: &str,
     ) {
         self.tray_glass(x, y, w, h);
+        if self.is_aurora() {
+            let pal = self.ui_palette();
+            self.fill_aurora_round_rect(x + 7, y + 7, w - 14, 52, pal.header, 248, super::aurora::metrics::SURFACE_RADIUS);
+            self.fill_aurora_round_rect(x + 7, y + 7, 3, 52, pal.accent, 255, 1);
+            if kind == TrayPopup::Bluetooth { self.bt_rune(x + 34, y + 33, 11, pal.accent); }
+            else { self.bell(x + 28, y + 27, pal.accent); }
+            let title = if kind == TrayPopup::Bluetooth { "Dispositivos Bluetooth" } else { "Central de Notificações" };
+            self.draw_text_bold(x + 58, y + 15, title, super::aurora::metrics::FONT_TITLE, pal.text, w - 70);
+            self.draw_text_aa(x + 59, y + 37, subtitle, super::aurora::metrics::FONT_CAPTION, pal.text_muted, w - 70);
+            return;
+        }
         self.fill_vgrad(x + 7, y + 7, w - 14, 26, (118, 86, 198), (74, 44, 148));
         self.fill_vgrad(x + 7, y + 33, w - 14, 26, (54, 32, 112), (82, 48, 156));
         self.fill_rect_alpha(x + 7, y + 7, w - 14, 1, (226, 212, 255), 185);
@@ -262,6 +291,15 @@ impl Desktop {
 
     fn messages_button(&mut self, x: usize, y: usize, w: usize, label: &str, enabled: bool) {
         let hovered = enabled && self.cursor_x >= x && self.cursor_x < x + w && self.cursor_y >= y && self.cursor_y < y + 24;
+        if self.is_aurora() {
+            let pal = self.ui_palette();
+            let fill = if !enabled { pal.surface_alt } else if hovered { pal.surface_hover() } else { pal.surface };
+            self.fill_aurora_round_rect(x, y, w, 24, fill, 250, super::aurora::metrics::CONTROL_RADIUS);
+            let fg = if enabled { pal.text } else { pal.text_muted };
+            let len = self.font.measure_width_ex(label, self.scale_px(super::aurora::metrics::FONT_CAPTION as usize) as u16, true).min(w.saturating_sub(8));
+            self.draw_text_bold(x + (w - len) / 2, y + 6, label, super::aurora::metrics::FONT_CAPTION, fg, len + 1);
+            return;
+        }
         gfx::draw_yasmin_pill(self.back_buf, self.width, self.height, x, y, w, 24, false, hovered, self.dark_theme);
         let fg = if !enabled {
             if self.dark_theme { (124, 126, 152) } else { (132, 134, 156) }
@@ -276,7 +314,10 @@ impl Desktop {
 
     fn messages_footer(&mut self, x: usize, y: usize, w: usize, h: usize, rows: usize) {
         let band = y + h - 7 - rows * 32;
-        let (sep, top, bot) = if self.dark_theme {
+        let (sep, top, bot) = if self.is_aurora() {
+            let pal = self.ui_palette();
+            (pal.border, pal.header, pal.header)
+        } else if self.dark_theme {
             ((58, 74, 94), (28, 36, 48), (20, 26, 36))
         } else {
             (EDGE, (250, 253, 255), (224, 238, 250))
@@ -454,7 +495,8 @@ impl Desktop {
             (offset + visible).min(total),
             total
         );
-        self.draw_text_aa(x + 16, y + row + 5, &label, 11, MUTED, w - 100);
+        let ink = if self.is_aurora() { self.ui_palette().text_muted } else { MUTED };
+        self.draw_text_aa(x + 16, y + row + 5, &label, 11, ink, w - 100);
         if total > visible {
             self.messages_button(x + w - 77, y + row, 29, "‹", offset > 0);
             self.messages_button(x + w - 43, y + row, 29, "›", offset + visible < total);
@@ -471,7 +513,10 @@ impl Desktop {
             TrayPopup::Notifications,
             "Histórico de avisos do sistema",
         );
-        let (hdr_t, hdr_b, txt_fg, mut_fg, sep_col, row_a, row_b) = if self.dark_theme {
+        let (hdr_t, hdr_b, txt_fg, mut_fg, sep_col, row_a, row_b) = if self.is_aurora() {
+            let pal = self.ui_palette();
+            (pal.header, pal.surface_alt, pal.text, pal.text_muted, pal.divider(), pal.surface, pal.surface_alt)
+        } else if self.dark_theme {
             ((40, 36, 62), (28, 26, 44), (238, 240, 250), (164, 168, 192), (62, 64, 88), (30, 32, 46), (24, 26, 36))
         } else {
             ((248, 244, 255), (232, 224, 252), (24, 26, 38), (84, 86, 108), (204, 206, 222), (248, 246, 252), WHITE)
@@ -538,10 +583,17 @@ impl Desktop {
                 if i % 2 == 0 { row_a } else { row_b },
             );
             self.bell(x + 16, row + 9, (71, 128, 181));
-            self.draw_text_bold(x + 36, row + 4, &entry.title, 12, txt_fg, w - 109);
+            let title = if entry.count > 1 { format!("{}  x{}", entry.title, entry.count) } else { entry.title.clone() };
+            self.draw_text_bold(x + 36, row + 4, &title, 12, txt_fg, w - 118);
             let ts = format!("{:02}:{:02}", entry.time.hour, entry.time.minute);
-            self.draw_text_aa(x + w - 52, row + 5, &ts, 11, mut_fg, 39);
-            self.draw_text_aa(x + 36, row + 23, &entry.message, 11, mut_fg, w - 51);
+            self.draw_text_aa(x + w - 78, row + 5, &ts, 11, mut_fg, 45);
+            self.draw_text_aa(x + 36, row + 23, &entry.message, 11, mut_fg, w - 72);
+            let close_x = x + w - 29;
+            let close_y = row + 12;
+            let hov = self.cursor_x >= close_x && self.cursor_x < close_x + 18 && self.cursor_y >= close_y && self.cursor_y < close_y + 18;
+            let close_bg = if self.is_aurora() { self.ui_palette().border } else if self.dark_theme { (62, 64, 88) } else { (204, 206, 222) };
+            self.fill_aurora_round_rect(close_x, close_y, 18, 18, if hov { (218, 68, 83) } else { close_bg }, 220, 5);
+            self.draw_text_bold(close_x + 5, close_y + 3, "x", 11, if hov { WHITE } else { txt_fg }, 10);
         }
         self.panel_pages(x, y, w, 295, offset, count, NOTIF_ROWS);
         self.messages_footer(x, y, w, h, 2);
@@ -659,10 +711,19 @@ impl Desktop {
         } else if (60..111).contains(&y) && (7..w - 7).contains(&x) {
             self.toggle_quiet(sh);
             return;
+        } else if (118..118 + NOTIF_ROWS * 43).contains(&y) && (w - 29..w - 11).contains(&x)
+            && (12..30).contains(&((y - 118) % 43))
+        {
+            let row_idx = (y - 118) / 43;
+            let offset = self.notifications.offset.min(self.notifications.history.len().saturating_sub(NOTIF_ROWS));
+            if offset + row_idx == 0 { self.toast = None; }
+            self.notifications.remove(offset + row_idx);
+            self.redraw_all(sh);
+            return;
         } else if (h - 67..h - 43).contains(&y) {
             let half = (w - 38) / 2;
             if (13..13 + half).contains(&x) {
-                self.notifications.history.clear();
+                self.notifications.clear_all();
                 self.notifications.open();
                 self.toast = None;
             }

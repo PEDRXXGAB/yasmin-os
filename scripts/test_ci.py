@@ -9,7 +9,9 @@ Valida:
 """
 import os, socket, subprocess, sys, time, urllib.request
 
-WORKDIR = "/tmp/yasmin_ci_test"
+WORKDIR = os.environ.get("YASMIN_CI_WORKDIR", "/tmp/yasmin_ci_test")
+DISK = os.environ.get("YASMIN_DISK", "disk_c.img")
+ISO = os.environ.get("YASMIN_ISO", "yasmin-os.iso")
 os.makedirs(WORKDIR, exist_ok=True)
 
 OVMF_CODE = "/usr/share/OVMF/OVMF_CODE_4M.fd"
@@ -19,12 +21,12 @@ if not os.path.exists(OVMF_CODE):
     OVMF_VARS_SRC = "/usr/share/OVMF/OVMF_VARS.fd"
 
 OVMF_VARS = f"{WORKDIR}/ovmf_vars.fd"
-DISK = f"{WORKDIR}/disk_c.img"
+DISK = f"{WORKDIR}/{os.path.basename(DISK)}"
 SOCK = f"{WORKDIR}/qmp.sock"
 SERIAL = f"{WORKDIR}/serial.log"
 
 subprocess.run(["cp", OVMF_VARS_SRC, OVMF_VARS], check=True)
-subprocess.run(["cp", "disk_c.img", DISK], check=True)
+subprocess.run(["cp", os.environ.get("YASMIN_DISK", "disk_c.img"), DISK], check=True)
 with open(f"{WORKDIR}/oobe.ini", "w") as f:
     f.write("DONE=1\nUSER=Pedro\nPASS=\nABNT2=1\nBOOTS=2\n")
 subprocess.run(["mcopy", "-o", "-i", f"{DISK}@@35M", f"{WORKDIR}/oobe.ini", "::/YASMIN/OOBE.CFG"], check=True)
@@ -56,7 +58,7 @@ cmd = [
     "-drive", f"if=pflash,unit=0,format=raw,readonly=on,file={OVMF_CODE}",
     "-drive", f"if=pflash,unit=1,format=raw,file={OVMF_VARS}",
     "-boot", "order=d",
-    "-cdrom", "yasmin-os.iso",
+    "-cdrom", ISO,
     "-drive", f"id=disk_c,file={DISK},if=none,format=raw",
     "-device", "ide-hd,drive=disk_c,bus=ide.0",
     "-netdev", "user,id=net0,hostfwd=tcp:127.0.0.1:18080-:80,hostfwd=tcp:127.0.0.1:12121-:21",

@@ -623,8 +623,12 @@ pub struct Desktop {
     pub aurora_accent: usize,
     pub(super) hyper_quick_open: bool,
     pub(super) hyper_widgets_hidden: bool,
+    pub(super) hyper_widget_mask: u8,
     pub(super) hyper_notif_open: bool,
     pub(super) hyper_reduced_fx: bool,
+    pub(super) hyper_dock_apps: [u8; 5],
+    pub(super) hyper_drawer_category: u8,
+    pub(super) hyper_dock_edit: bool,
     serenity_tab: Option<serenity_pack::SerenityTab>,
     serenity_space: Vec<(String, u64, bool)>,
     serenity_status: String,
@@ -937,8 +941,12 @@ impl Desktop {
             aurora_accent: 0,
             hyper_quick_open: false,
             hyper_widgets_hidden: false,
+            hyper_widget_mask: 0x0F,
             hyper_notif_open: false,
             hyper_reduced_fx: false,
+            hyper_dock_apps: [0, 1, 2, 4, 3],
+            hyper_drawer_category: 0,
+            hyper_dock_edit: false,
             serenity_tab: None,
             serenity_space: Vec::new(),
             serenity_status: String::new(),
@@ -1994,6 +2002,8 @@ impl Desktop {
         let _=writeln!(cfg,"SHELL={}", self.desktop_shell.key());
         let _=writeln!(cfg,"AURORA_FLOAT={}", self.aurora_floating_panel as u8);
         let _=writeln!(cfg,"AURORA_ACCENT={}", self.aurora_accent);
+        let _=writeln!(cfg,"HYPER_WIDGETS={}", self.hyper_widget_mask & 0x0F);
+        let _=writeln!(cfg,"HYPER_DOCK={},{},{},{},{}", self.hyper_dock_apps[0], self.hyper_dock_apps[1], self.hyper_dock_apps[2], self.hyper_dock_apps[3], self.hyper_dock_apps[4]);
         let _=writeln!(cfg,"TABLET={}", self.tablet_mode as u8);
         let _=writeln!(cfg,"TRANSPARENCY={}\nBLUR={}",self.aero.transparency,self.aero.blur);
         if let Some((r, g, b)) = self.custom_glass_rgb {
@@ -2017,6 +2027,12 @@ impl Desktop {
             return true;
         }
         let (w, h) = (self.width, self.height);
+        if idx == 0 && self.is_aurora() {
+            self.apply_shell_default_wallpaper();
+            self.active_wallpaper = 0;
+            self.wallpaper_collection.vista = false;
+            return true;
+        }
         if idx == 0 {
             for y in 0..h {
                 let row = y * w;
@@ -2140,6 +2156,23 @@ impl Desktop {
             if let Some(n)=l.strip_prefix("AURORA_ACCENT=").and_then(|v|v.parse::<usize>().ok()){
                 self.aurora_accent = n % aurora::AURORA_ACCENTS.len();
             }
+            if let Some(n)=l.strip_prefix("HYPER_WIDGETS=").and_then(|v|v.parse::<u8>().ok()) { self.hyper_widget_mask = n & 0x0F; }
+            if let Some(v)=l.strip_prefix("HYPER_DOCK=") {
+                let mut pins = [u8::MAX; 5];
+                let mut used = [false; 16];
+                let mut count = 0;
+                for part in v.split(',') {
+                    if count == pins.len() { break; }
+                    if let Ok(id) = part.parse::<u8>() {
+                        if (id as usize) < used.len() && !used[id as usize] {
+                            pins[count] = id;
+                            used[id as usize] = true;
+                            count += 1;
+                        }
+                    }
+                }
+                self.hyper_dock_apps = pins;
+            }
             if let Some(v)=l.strip_prefix("TABLET="){
                 self.tablet_mode = v == "1";
                 self.sync_sidebar_width();
@@ -2202,7 +2235,7 @@ impl Desktop {
             return;
         }
         self.custom_wallpaper = None;
-        self.wallpaper_collection.selected = None;
+        self.finish_wallpaper_draft();
         self.save_theme_config(idx, None, self.glass_tint);
         self.show_toast("Papel de Parede", "Papel de parede salvo no perfil");
         self.redraw_all(sh);
@@ -2273,7 +2306,7 @@ impl Desktop {
         if self.picker_scroll(delta,sh){return;}
         if self.screen_mode != ScreenMode::Desktop || delta == 0 { return; }
         if self.menu_open && self.is_aurora() {
-            self.move_start_selection(delta > 0, sh);
+            self.scroll_start_rows(delta, sh);
             return;
         }
         if self.handle_tablet_scroll(delta, sh) || self.scroll_theme_gallery(delta, sh) {
@@ -2508,7 +2541,7 @@ impl Desktop {
         let idx = id.index();
         if self.maximized[idx] { return; }
         let old = self.rects[idx];
-        let (min_w,min_h) = match id { WindowId::Personalize => (528usize,396usize), WindowId::SysMonitor => (520,470), WindowId::Explorer => (520,400), _ => (260,190) };
+        let (min_w,min_h) = match id { WindowId::Personalize => (528usize,396usize), WindowId::SysMonitor => (520,470), WindowId::Explorer => (520,400), WindowId::ControlPanel => (480,300), _ => (260,190) };
         let dx = mx as isize - start_mx as isize;
         let dy = my as isize - start_my as isize;
 
@@ -2608,6 +2641,11 @@ impl Desktop {
         if self.menu_open {
             let hover = self.hit_start_menu(mx, my);
             if hover != self.menu_hover {
+                if self.is_aurora() {
+                    if let Some((false, row @ 50..=68)) = hover {
+                        self.start_selected = self.start_offset + row - 50;
+                    }
+                }
                 self.menu_hover = hover;
                 self.redraw_region(
                     self.menu_x.saturating_sub(14),
@@ -2868,7 +2906,7 @@ impl Desktop {
             if minimize.contains(mx, my) { self.minimize_window(id, sh); return ClickAction::None; }
 
             if id==WindowId::Explorer && (r.y+30..r.y+top_h).contains(&my){
-                self.explorer_navigation_click(mx,r,sh);
+                self.explorer_navigation_click(mx, my, r, sh);
                 return ClickAction::None;
             }
 
@@ -3017,7 +3055,7 @@ impl Desktop {
             // Cliques no Painel de Controle e Yasmin Update
             if id == WindowId::ControlPanel {
                 let (bx, bby, bw) = (r.x + border, r.y + top_h, r.w.saturating_sub(border * 2));
-                self.handle_control_panel_click(mx, my, bx, bby, bw, sh);
+                self.handle_control_panel_click(mx, my, bx, bby, bw, r.h.saturating_sub(top_h + border), sh);
                 return ClickAction::None;
             }
             if id == WindowId::Updater {

@@ -338,7 +338,7 @@ impl Desktop {
         let rows = bh.saturating_sub(60) / 30;
         let offset = self.store_page * rows.max(1);
         let pill_rad = if self.is_hyper() { 10 } else if modern { 5 } else { 0 };
-        for (row, (id, _, desc)) in CATALOG.iter().skip(offset).take(rows).enumerate() {
+        for (row, (id, _, category, desc)) in CATALOG.iter().skip(offset).take(rows).enumerate() {
             let y = by + 34 + row * 30;
             if self.store_selection == offset + row {
                 if modern {
@@ -348,7 +348,7 @@ impl Desktop {
                 }
             }
             self.draw_text_bold(bx + 12, y, id, 12, id_fg, 74);
-            self.draw_text_aa(bx + 90, y, desc, 10, desc_fg, bw.saturating_sub(248));
+            self.draw_text_aa(bx + 90, y, &format!("[{}] {}", category, desc), 10, desc_fg, bw.saturating_sub(248));
             let installed = mask.is_ok_and(|m| m & (1 << (offset + row)) != 0);
             let pill_bg = if installed { (34, 124, 194) } else { (38, 146, 84) };
             if modern {
@@ -448,7 +448,7 @@ impl Desktop {
     }
     fn store_action(&mut self, index: usize, remove: bool, sh: &Shell) -> Option<ClickAction> {
         use crate::packages::{self, CATALOG};
-        let &(id, file, _) = CATALOG.get(index)?;
+        let &(id, file, _, _) = CATALOG.get(index)?;
         match packages::installed() {
             Ok(mask) => {
                 let installed = mask & (1 << index) != 0;
