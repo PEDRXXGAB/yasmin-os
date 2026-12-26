@@ -70,6 +70,8 @@ impl Desktop {
             "dev" | "devcenter" | "puter" | "kv" | "kvstore" => { self.open_dev_center(super::puter_pack::DevTab::KvStore, sh); ClickAction::None }
             "sdk" | "syscalls" => { self.open_dev_center(super::puter_pack::DevTab::SdkSyscalls, sh); ClickAction::None }
             "whoami" => { self.open_dev_center(super::puter_pack::DevTab::SessionInfo, sh); ClickAction::None }
+            "telemetry" | "telemetria" => { self.open_dev_center(super::puter_pack::DevTab::AppTelemetry, sh); ClickAction::None }
+            "ai" | "ia" | "aimodels" | "ollama-mon" => { self.open_dev_center(super::puter_pack::DevTab::AiModels, sh); ClickAction::None }
             "taskmgr" | "taskmgr.exe" => { self.open_or_focus(WindowId::TaskManager, sh); ClickAction::None }
             "resmon" | "resmon.exe" => { self.open_or_focus(WindowId::ResMon, sh); ClickAction::None }
             "cmd" | "prompt" => { self.open_or_focus(WindowId::Console, sh); ClickAction::None }

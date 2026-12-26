@@ -22,16 +22,26 @@ pub(super) enum DevTab {
     KvStore,
     SdkSyscalls,
     SessionInfo,
+    AppTelemetry,
+    AiModels,
 }
 
 impl DevTab {
-    const ALL: [Self; 3] = [Self::KvStore, Self::SdkSyscalls, Self::SessionInfo];
+    const ALL: [Self; 5] = [
+        Self::KvStore,
+        Self::SdkSyscalls,
+        Self::SessionInfo,
+        Self::AppTelemetry,
+        Self::AiModels,
+    ];
 
     const fn label(self) -> &'static str {
         match self {
-            Self::KvStore => "KV Store (kv)",
-            Self::SdkSyscalls => "SDK & Syscalls",
-            Self::SessionInfo => "Sessao & Info",
+            Self::KvStore => "KV Store",
+            Self::SdkSyscalls => "SDK",
+            Self::SessionInfo => "Sessao",
+            Self::AppTelemetry => "Telemetria",
+            Self::AiModels => "IA Monitor",
         }
     }
 
@@ -324,6 +334,61 @@ impl Desktop {
                     self.draw_text_bold(bx + 20, ry + 5, label, 11, pal.accent, 170);
                     self.draw_text_aa(bx + 200, ry + 5, val, 11, pal.text, bw - 220);
                 }
+            }
+            DevTab::AppTelemetry => {
+                self.draw_text_bold(bx + 14, by + 12, "Telemetria por App (Puter appTelemetry style)", 13, pal.text, bw - 28);
+                let open = self.z_order.clone();
+                if open.is_empty() {
+                    self.draw_text_aa(bx + 14, by + 44, "Nenhuma janela aberta no momento.", 11, pal.text_muted, bw - 28);
+                } else {
+                    for (i, &wid) in open.iter().take(9).enumerate() {
+                        let ry = by + 40 + i * 26;
+                        if i % 2 == 0 {
+                            self.fill_rect(bx + 10, ry, bw - 20, 24, pal.surface_alt);
+                        }
+                        let idx = wid.index();
+                        let state = if self.minimized[idx] {
+                            "Minimizada"
+                        } else if self.maximized[idx] {
+                            "Maximizada"
+                        } else {
+                            "Visivel"
+                        };
+                        let kind = match wid {
+                            super::WindowId::App(slot) => {
+                                if crate::gui::app_host::slot_title_and_kind(slot).1 {
+                                    "Win32 PE"
+                                } else {
+                                    "Linux ELF"
+                                }
+                            }
+                            _ => "Nativo",
+                        };
+                        let ws = self.win_workspace[idx] + 1;
+                        self.draw_text_bold(bx + 16, ry + 5, &wid.taskbar_label(), 11, pal.accent, 210);
+                        self.draw_text_aa(bx + 236, ry + 5, kind, 11, pal.text, 100);
+                        self.draw_text_aa(bx + 344, ry + 5, state, 11, pal.text_muted, 110);
+                        self.draw_text_aa(bx + 462, ry + 5, &format!("WS {ws}"), 11, pal.text_muted, 80);
+                    }
+                }
+            }
+            DevTab::AiModels => {
+                self.draw_text_bold(bx + 14, by + 12, "Monitor de Modelos de IA (Ollama / Yasmin Assistant)", 13, pal.text, bw - 28);
+                let models = [
+                    ("Yasmin Assistant (Local)", "Nativo Ring 0", "PRONTO", pal.success),
+                    ("Ollama Endpoint", "127.0.0.1:11434", "AGUARDANDO", pal.accent),
+                    ("llama3.2 / qwen2.5", "Opcional (Linux ABI)", "OFFLINE", pal.text_muted),
+                ];
+                for (i, (name, endpoint, status, col)) in models.iter().enumerate() {
+                    let ry = by + 44 + i * 58;
+                    self.fill_rect(bx + 14, ry, bw - 28, 48, pal.window_bg);
+                    self.fill_rect(bx + 14, ry, 4, 48, *col);
+                    self.draw_text_bold(bx + 28, ry + 8, name, 12, pal.text, bw - 180);
+                    self.draw_text_aa(bx + 28, ry + 26, endpoint, 11, pal.text_muted, bw - 180);
+                    self.fill_rect(bx + bw - 134, ry + 14, 106, 20, *col);
+                    self.draw_text_bold(bx + bw - 124, ry + 17, status, 10, (255, 255, 255), 90);
+                }
+                self.draw_text_aa(bx + 14, by + bh - 26, "Dica: abra o Yasmin Assistant ou Ollama pela Area de Trabalho.", 10, pal.text_muted, bw - 28);
             }
         }
 
