@@ -222,7 +222,9 @@ pub fn map_user_range_in_cr3(cr3_phys: u64, virt_start: u64, size: usize) -> Opt
     let mut pmm_guard = PMM.lock();
     let pmm = pmm_guard.as_mut()?;
 
-    let flags = PageTableFlags::PRESENT | PageTableFlags::WRITABLE | PageTableFlags::USER_ACCESSIBLE;
+    let parent_flags = PageTableFlags::PRESENT | PageTableFlags::WRITABLE | PageTableFlags::USER_ACCESSIBLE;
+    let mut flags = parent_flags;
+    flags.set(PageTableFlags::NO_EXECUTE, NX_SUPPORTED.load(Ordering::Acquire));
     let is_active_cr3 = current_cr3() == cr3_phys;
     let mut newly_mapped = 0usize;
 
@@ -231,6 +233,7 @@ pub fn map_user_range_in_cr3(cr3_phys: u64, virt_start: u64, size: usize) -> Opt
         let page = Page::<Size4KiB>::containing_address(VirtAddr::new(vaddr));
         if mapper.translate_page(page).is_err() {
             let Some(phys) = pmm.alloc_frame() else {
+                drop(mapper);
                 rollback_user_mappings(cr3_phys, hhdm, &mapped_pages, pmm, is_active_cr3);
                 prune_empty_user_tables(cr3_phys, hhdm, vaddr, pmm, is_active_cr3);
                 return None;
@@ -240,8 +243,9 @@ pub fn map_user_range_in_cr3(cr3_phys: u64, virt_start: u64, size: usize) -> Opt
             }
             let frame = PhysFrame::<Size4KiB>::containing_address(PhysAddr::new(phys));
             unsafe {
-                if mapper.map_to_with_table_flags(page, frame, flags, flags, pmm).is_err() {
+                if mapper.map_to_with_table_flags(page, frame, flags, parent_flags, pmm).is_err() {
                     pmm.free_frame(phys);
+                    drop(mapper);
                     rollback_user_mappings(cr3_phys, hhdm, &mapped_pages, pmm, is_active_cr3);
                     prune_empty_user_tables(cr3_phys, hhdm, vaddr, pmm, is_active_cr3);
                     return None;
@@ -313,25 +317,48 @@ fn prune_empty_user_tables(
     if !l4[idx[0]].flags().contains(PageTableFlags::PRESENT) { return; }
     let pdpt_phys = l4[idx[0]].addr().as_u64();
     let l3 = unsafe { &*((pdpt_phys + hhdm) as *const PageTable) };
-    if !l3[idx[1]].flags().contains(PageTableFlags::PRESENT) || l3[idx[1]].flags().contains(PageTableFlags::HUGE_PAGE) { return; }
+    if !l3[idx[1]].flags().contains(PageTableFlags::PRESENT)
+        || l3[idx[1]].flags().contains(PageTableFlags::HUGE_PAGE)
+    {
+        return;
+    }
     let pd_phys = l3[idx[1]].addr().as_u64();
     let l2 = unsafe { &*((pd_phys + hhdm) as *const PageTable) };
-    if !l2[idx[2]].flags().contains(PageTableFlags::PRESENT) || l2[idx[2]].flags().contains(PageTableFlags::HUGE_PAGE) { return; }
+    if !l2[idx[2]].flags().contains(PageTableFlags::PRESENT)
+        || l2[idx[2]].flags().contains(PageTableFlags::HUGE_PAGE)
+    {
+        return;
+    }
     let pt_phys = l2[idx[2]].addr().as_u64();
 
-    let pt_empty = unsafe { (&*((pt_phys + hhdm) as *const PageTable)).iter().all(|e| !e.flags().contains(PageTableFlags::PRESENT)) };
+    let pt_empty = unsafe {
+        (&*((pt_phys + hhdm) as *const PageTable))
+            .iter()
+            .all(|e| !e.flags().contains(PageTableFlags::PRESENT))
+    };
     if !pt_empty { return; }
-    unsafe { &mut *((pd_phys + hhdm) as *mut PageTable) }[idx[2]].set_unused();
+    let pd = unsafe { &mut *((pd_phys + hhdm) as *mut PageTable) };
+    pd[idx[2]].set_unused();
     pmm.free_frame(pt_phys);
 
-    let pd_empty = unsafe { (&*((pd_phys + hhdm) as *const PageTable)).iter().all(|e| !e.flags().contains(PageTableFlags::PRESENT)) };
+    let pd_empty = unsafe {
+        (&*((pd_phys + hhdm) as *const PageTable))
+            .iter()
+            .all(|e| !e.flags().contains(PageTableFlags::PRESENT))
+    };
     if !pd_empty { return; }
-    unsafe { &mut *((pdpt_phys + hhdm) as *mut PageTable) }[idx[1]].set_unused();
+    let pdpt = unsafe { &mut *((pdpt_phys + hhdm) as *mut PageTable) };
+    pdpt[idx[1]].set_unused();
     pmm.free_frame(pd_phys);
 
-    let pdpt_empty = unsafe { (&*((pdpt_phys + hhdm) as *const PageTable)).iter().all(|e| !e.flags().contains(PageTableFlags::PRESENT)) };
+    let pdpt_empty = unsafe {
+        (&*((pdpt_phys + hhdm) as *const PageTable))
+            .iter()
+            .all(|e| !e.flags().contains(PageTableFlags::PRESENT))
+    };
     if pdpt_empty {
-        unsafe { &mut *((cr3_phys + hhdm) as *mut PageTable) }[idx[0]].set_unused();
+        let pml4 = unsafe { &mut *((cr3_phys + hhdm) as *mut PageTable) };
+        pml4[idx[0]].set_unused();
         pmm.free_frame(pdpt_phys);
         if is_active { tlb::flush(VirtAddr::new(vaddr)); }
     }
@@ -636,6 +663,7 @@ pub fn map_shared_file(backing: &SharedMapping, dst: u64, offset: usize, size: u
     let parent = PageTableFlags::PRESENT | PageTableFlags::USER_ACCESSIBLE | PageTableFlags::WRITABLE;
     let mut flags = parent | PageTableFlags::BIT_9;
     flags.set(PageTableFlags::WRITABLE, writable);
+    flags.set(PageTableFlags::NO_EXECUTE, NX_SUPPORTED.load(Ordering::Acquire));
     let before = frames.0.len();
     while frames.0.len() < end / 4096 {
         let phys = pmm.alloc_frame()?;
