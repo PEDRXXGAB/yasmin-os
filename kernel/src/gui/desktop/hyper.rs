@@ -542,9 +542,12 @@ impl Desktop {
             }
         }
 
-        // Section 2: Recent FAT32 File Watcher events
+        // Section 2: Recent FAT32 File Watcher events + Quick Share button
         let fy_hdr = r.y + 220;
         self.draw_text_bold(r.x + 16, fy_hdr, "ATIVIDADE DE ARQUIVOS", 10, pal.accent, 180);
+        let qs_x = r.x + r.w - 98;
+        self.fill_aurora_round_rect(qs_x, fy_hdr - 4, 84, 20, pal.accent_soft, 255, 10);
+        self.draw_text_bold(qs_x + 10, fy_hdr, "Quick Share", 10, (238, 242, 255), 70);
         let events = crate::fs::fat32::recent_fs_events();
         if events.is_empty() {
             self.draw_text_aa(r.x + 18, fy_hdr + 20, "Nenhuma alteração recente em C:\\", 11, (162, 170, 198), r.w - 36);
@@ -603,6 +606,14 @@ impl Desktop {
                         self.redraw_all(sh);
                         return Some(ClickAction::None);
                     }
+                }
+                // Quick Share / Drop Zone pill
+                let fy_hdr = r.y + 220;
+                let qs_x = r.x + r.w - 98;
+                if my >= fy_hdr - 4 && my < fy_hdr + 18 && mx >= qs_x && mx < qs_x + 84 {
+                    self.hyper_notif_open = false;
+                    self.open_puter_registry(super::puter_registry::RegistryTab::ServicesDrop, sh);
+                    return Some(ClickAction::None);
                 }
                 return Some(ClickAction::None);
             }

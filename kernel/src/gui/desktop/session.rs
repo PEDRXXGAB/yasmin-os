@@ -209,7 +209,11 @@ impl Desktop {
     }
 
     fn draw_lock_focus_ring(&mut self, x: usize, y: usize, w: usize, h: usize) {
-        let c = if self.is_aurora() { (61, 174, 233) } else { (196, 158, 255) };
+        let c = if self.is_aurora() || self.is_hyper() {
+            self.ui_palette().accent
+        } else {
+            (196, 158, 255)
+        };
         self.fill_rect_alpha(x.saturating_sub(2), y.saturating_sub(2), w + 4, 2, c, 235);
         self.fill_rect_alpha(x.saturating_sub(2), y + h, w + 4, 2, c, 235);
         self.fill_rect_alpha(x.saturating_sub(2), y, 2, h, c, 235);
@@ -303,9 +307,9 @@ impl Desktop {
         if width < 320 || height < 200 {
             return;
         }
-        if self.is_aurora() {
+        if self.is_aurora() || self.is_hyper() {
             let pal = self.ui_palette();
-            // Centered SDDM / Plasma 6 lock cover
+            // Centered SDDM / Googlebook OS lock cover
             let mut clock = StackStr::<16>::new();
             let _ = write!(clock, "{:02}:{:02}", dt.hour, dt.minute);
             let cw = self.font.measure_width(clock.as_str(), 68);
@@ -394,18 +398,21 @@ impl Desktop {
         let (cw_box, ch_box) = (CARD_WIDTH, CARD_HEIGHT);
         let (cx, cy) = self.lock_card_origin();
         gfx::draw_soft_shadow(self.back_buf, self.width, self.height, cx as i32, cy as i32, cw_box as i32, ch_box as i32, self.height, true);
-        let aurora = self.is_aurora();
+        let aurora = self.is_aurora() || self.is_hyper();
+        let pal = self.ui_palette();
         let (tint, light) = self.glass_tint_colors();
         for y in 0..ch_box {
-            let shade = if aurora {
+            let shade = if self.is_hyper() {
+                gfx::lerp_rgb((28, 30, 46), (16, 18, 30), (y * 255 / ch_box) as u32)
+            } else if aurora {
                 gfx::lerp_rgb((28, 42, 62), (18, 24, 34), (y * 255 / ch_box) as u32)
             } else {
                 gfx::lerp_rgb((52, 36, 86), (20, 18, 34), (y * 255 / ch_box) as u32)
             };
             if aurora && y >= 10 && y + 10 < ch_box && cw_box > 2 {
-                self.blend_px(cx, cy + y, 61, 174, 233, 230);
-                self.fill_rect_alpha(cx + 1, cy + y, cw_box - 2, 1, shade, 226);
-                self.blend_px(cx + cw_box - 1, cy + y, 61, 174, 233, 230);
+                self.blend_px(cx, cy + y, pal.accent.0, pal.accent.1, pal.accent.2, 230);
+                self.fill_rect_alpha(cx + 1, cy + y, cw_box - 2, 1, shade, 232);
+                self.blend_px(cx + cw_box - 1, cy + y, pal.accent.0, pal.accent.1, pal.accent.2, 230);
                 continue;
             }
             for x in 0..cw_box {
