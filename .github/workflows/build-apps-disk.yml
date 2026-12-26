@@ -1,0 +1,49 @@
+name: Build Yasmin OS Firefox ESR Disk (On-Demand)
+
+on:
+  workflow_dispatch:
+
+jobs:
+  build-apps-disk:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout Yasmin OS
+        uses: actions/checkout@v4
+
+      - name: Install Dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y curl xz-utils e2fsprogs gdisk mtools dosfstools \
+            libgtk-3-0t64 libwayland-client0 libcairo2 libglib2.0-0 \
+            shared-mime-info xkb-data adwaita-icon-theme fonts-liberation
+
+      - name: Create Base GPT disk_c.img (166 MiB)
+        run: |
+          truncate -s 166M disk_c.img
+          sgdisk -Z disk_c.img
+          sgdisk -n 1:2048:69631 -t 1:ef00 -c 1:EFI_SYSTEM disk_c.img
+          sgdisk -n 2:71680:202751 -t 2:0700 -c 2:YASMIN_OS_C disk_c.img
+          sgdisk -n 3:204800:335871 -t 3:8300 -c 3:LINUX_ROOTFS disk_c.img
+          mkfs.fat -F 32 -n EFI_SYSTEM --offset=2048 disk_c.img 67584
+          mkfs.fat -F 32 -n YASMIN_C --offset=71680 disk_c.img 131072
+          mmd -i disk_c.img@@35M ::/YASMIN ::/LINUX ::/WINDOWS ::/USERS
+
+      - name: Build Firefox ESR EXT2 RootFS (512 MB)
+        run: |
+          bash ./scripts/build_firefox_rootfs.sh firefox_rootfs.img
+
+      - name: Assemble disk_firefox.img (GPT)
+        run: |
+          bash ./scripts/prepare_firefox_disk.sh firefox_rootfs.img
+
+      - name: Compress disk_firefox.img
+        run: |
+          gzip -6 -c disk_firefox.img > disk_firefox.img.gz
+          ls -lh disk_firefox.img disk_firefox.img.gz
+
+      - name: Upload yasmin-disk-firefox Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: yasmin-disk-firefox
+          path: disk_firefox.img.gz
+          retention-days: 14
