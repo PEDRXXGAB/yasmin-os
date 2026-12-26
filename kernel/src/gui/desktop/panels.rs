@@ -252,7 +252,11 @@ impl Desktop {
             self.fill_rect(sw_x, sw_y, 134, 24, if sw_hov { sw_accent } else { sep_col });
             self.fill_rect(sw_x + 1, sw_y + 1, 132, 22, if sw_hov { sw_accent } else { bg });
         }
-        let sw_label = if aurora { "Trocar p/ Aero" } else { "Trocar p/ Aurora" };
+        let sw_label = match self.desktop_shell {
+            super::DesktopShell::Aero => "Ir p/ Aurora",
+            super::DesktopShell::Aurora => "Ir p/ Hyper",
+            super::DesktopShell::Hyper => "Ir p/ Aero",
+        };
         self.draw_text_bold(sw_x + 12, sw_y + 5, sw_label, 11, if sw_hov { (255, 255, 255) } else { heading_col }, 114);
         if aurora {
             // Plasma 6 floating panel toggle + 4 accent color swatches
@@ -348,11 +352,7 @@ impl Desktop {
         let sw_x = bx + bw.saturating_sub(152);
         let sw_y = by + 38;
         if mx >= sw_x && mx < sw_x + 134 && my >= sw_y && my < sw_y + 24 {
-            let next = if self.is_aurora() {
-                super::DesktopShell::Aero
-            } else {
-                super::DesktopShell::Aurora
-            };
+            let next = self.desktop_shell.next();
             self.set_desktop_shell(next, sh);
             return;
         }

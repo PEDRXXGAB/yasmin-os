@@ -261,7 +261,7 @@ impl Desktop {
         (255-(255-base)*transparency/100) as u8
     }
 
-    fn sync_taskbar_order(&mut self) {
+    pub(super) fn sync_taskbar_order(&mut self) {
         let previous = self.taskbar_order.len();
         self.taskbar_order.retain(|id| self.z_order.contains(id));
         if self.taskbar_order.len() != previous {

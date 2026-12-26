@@ -771,8 +771,8 @@ impl Layout {
         }
     }
     fn exp_card(&self, i: usize) -> WindowRect {
-        let gap = 14usize;
-        let cw = (self.w - gap) / 2;
+        let gap = 10usize;
+        let cw = (self.w.saturating_sub(gap * 2)) / 3;
         WindowRect {
             x: self.x + i * (cw + gap),
             y: self.y + 34,
@@ -1187,13 +1187,18 @@ impl Desktop {
                 for (i, (target_shell, title, desc)) in [
                     (
                         DesktopShell::Aero,
-                        tr("Aero (Windows Vista)", "Aero (Windows Vista)"),
-                        tr("Vidro translúcido, sidebar e menu clássico.", "Translucent glass, sidebar & classic menu."),
+                        tr("Aero (Vista)", "Aero (Vista)"),
+                        tr("Vidro, sidebar e menu clássico.", "Glass, sidebar & classic menu."),
                     ),
                     (
                         DesktopShell::Aurora,
-                        tr("Aurora (KDE Plasma)", "Aurora (KDE Plasma)"),
-                        tr("Estilo Breeze, sem sidebar e menu Kickoff.", "Breeze style, no sidebar & Kickoff menu."),
+                        tr("Aurora (Plasma)", "Aurora (Plasma)"),
+                        tr("Breeze, Kickoff e Dolphin.", "Breeze, Kickoff & Dolphin."),
+                    ),
+                    (
+                        DesktopShell::Hyper,
+                        tr("Hyper (Googlebook)", "Hyper (Googlebook)"),
+                        tr("Leve, dock, widgets e gaveta.", "Fast, dock, widgets & drawer."),
                     ),
                 ]
                 .iter()
@@ -1202,48 +1207,76 @@ impl Desktop {
                     let r = l.exp_card(i);
                     let sel = shell == *target_shell;
                     let is_aurora = target_shell.is_aurora();
-                    let sel_accent = if is_aurora { (61, 174, 233) } else { ACCENT };
-                    let sel_bg = if is_aurora { (232, 246, 253) } else { (240, 228, 255) };
+                    let is_hyper = target_shell.is_hyper();
+                    let sel_accent = if is_hyper {
+                        (96, 122, 232)
+                    } else if is_aurora {
+                        (61, 174, 233)
+                    } else {
+                        ACCENT
+                    };
+                    let sel_bg = if is_hyper {
+                        (234, 238, 255)
+                    } else if is_aurora {
+                        (232, 246, 253)
+                    } else {
+                        (240, 228, 255)
+                    };
                     let border = if focus == i { ACCENT_BRIGHT } else if sel { sel_accent } else { LINE };
                     self.fill_rect(r.x, r.y, r.w, r.h, border);
                     self.fill_rect(r.x + 1, r.y + 1, r.w - 2, r.h - 2, if sel { sel_bg } else { WHITE });
                     // Miniature preview graphic
-                    let (px, py, pw, ph) = (r.x + 12, r.y + 12, r.w - 24, 92);
-                    if !is_aurora {
+                    let (px, py, pw, ph) = (r.x + 10, r.y + 10, r.w - 20, 88);
+                    if is_hyper {
+                        // Hyper (Googlebook OS) miniature: obsidian + prismatic stripe + top bar + widgets + floating pill dock
+                        self.fill_vgrad(px, py, pw, ph, (10, 14, 34), (18, 26, 58));
+                        self.fill_rect_alpha(px, py, pw, 8, (8, 10, 20), 210);
+                        self.fill_rect_alpha(px + 8, py + 16, 44, 44, (40, 48, 82), 230);
+                        self.fill_rect_alpha(px + pw / 2, py + 10, 18, ph - 22, (56, 198, 224), 140);
+                        self.fill_rect_alpha(px + pw / 2 + 12, py + 10, 14, ph - 22, (248, 198, 72), 140);
+                        // Floating bottom pill dock
+                        let dw = pw.saturating_sub(28);
+                        self.fill_rect_alpha(px + 14, py + ph - 13, dw, 10, (24, 26, 40), 240);
+                        self.fill_rect(px + 20, py + ph - 10, 6, 4, (158, 178, 255));
+                        self.fill_rect(px + 30, py + ph - 10, 6, 4, (238, 240, 248));
+                        self.fill_rect(px + 40, py + ph - 10, 6, 4, (102, 214, 152));
+                    } else if !is_aurora {
                         // Aero miniature: Vista gradient + sidebar + glass window + dark taskbar
                         self.fill_vgrad(px, py, pw, ph, (18, 72, 118), (68, 36, 128));
-                        self.fill_rect_alpha(px + pw.saturating_sub(32), py + 4, 28, ph - 18, (255, 255, 255), 60);
-                        self.fill_rect_alpha(px + 10, py + 12, pw.saturating_sub(54), 54, (250, 248, 255), 220);
-                        self.fill_rect(px + 10, py + 12, pw.saturating_sub(54), 10, ACCENT);
+                        self.fill_rect_alpha(px + pw.saturating_sub(26), py + 4, 22, ph - 18, (255, 255, 255), 60);
+                        self.fill_rect_alpha(px + 8, py + 12, pw.saturating_sub(42), 50, (250, 248, 255), 220);
+                        self.fill_rect(px + 8, py + 12, pw.saturating_sub(42), 10, ACCENT);
                         self.fill_rect(px, py + ph - 12, pw, 12, (20, 14, 32));
                         self.fill_rect(px + 4, py + ph - 10, 8, 8, ACCENT_BRIGHT);
                     } else {
                         // Aurora (KDE Plasma) miniature: Breeze blue gradient, NO sidebar, flat window & floating panel
                         self.fill_vgrad(px, py, pw, ph, (26, 46, 86), (48, 122, 178));
-                        self.fill_rect(px + 12, py + 10, pw.saturating_sub(24), 54, (239, 240, 241));
-                        self.fill_rect(px + 12, py + 10, pw.saturating_sub(24), 10, (49, 54, 59));
-                        self.fill_rect(px + pw.saturating_sub(20), py + 13, 4, 4, (218, 68, 83));
-                        self.fill_rect(px + 12, py + 20, 34, 44, (226, 230, 234));
+                        self.fill_rect(px + 10, py + 10, pw.saturating_sub(20), 50, (239, 240, 241));
+                        self.fill_rect(px + 10, py + 10, pw.saturating_sub(20), 10, (49, 54, 59));
+                        self.fill_rect(px + pw.saturating_sub(18), py + 13, 4, 4, (218, 68, 83));
+                        self.fill_rect(px + 10, py + 20, 28, 40, (226, 230, 234));
                         // Plasma floating bottom panel
                         self.fill_rect_alpha(px + 6, py + ph - 14, pw.saturating_sub(12), 11, (27, 30, 34), 228);
                         self.fill_rect(px + 10, py + ph - 11, 6, 6, (61, 174, 233));
-                        self.fill_rect(px + 22, py + ph - 11, 8, 6, (239, 240, 241));
-                        self.fill_rect(px + 34, py + ph - 11, 8, 6, (61, 174, 233));
+                        self.fill_rect(px + 20, py + ph - 11, 8, 6, (239, 240, 241));
+                        self.fill_rect(px + 32, py + ph - 11, 8, 6, (61, 174, 233));
                     }
-                    self.draw_text_bold(r.x + 12, r.y + 112, title, 13, INK, r.w - 24);
-                    self.draw_text_aa(r.x + 12, r.y + 132, desc, 10, MUTED, r.w - 24);
+                    self.draw_text_bold(r.x + 10, r.y + 108, title, 12, INK, r.w - 20);
+                    self.draw_text_aa(r.x + 10, r.y + 128, desc, 10, MUTED, r.w - 20);
                     if sel {
-                        self.fill_rect_alpha(r.x + 12, r.y + 152, 90, 18, sel_accent, 240);
-                        self.draw_text_bold(r.x + 18, r.y + 155, tr("Selecionado", "Selected"), 10, WHITE, 80);
+                        self.fill_rect_alpha(r.x + 10, r.y + 150, 82, 18, sel_accent, 240);
+                        self.draw_text_bold(r.x + 16, r.y + 153, tr("Selecionado", "Selected"), 10, WHITE, 74);
                     }
                 }
                 let tr_row = l.exp_tablet_row();
-                let label = if shell.is_aurora() {
+                let label = if shell.is_hyper() {
+                    tr("Iniciar em Modo Tablet (visual Hyper)", "Start in Tablet Mode (Hyper look)")
+                } else if shell.is_aurora() {
                     tr("Iniciar em Modo Tablet (visual Aurora / Plasma)", "Start in Tablet Mode (Aurora / Plasma look)")
                 } else {
                     tr("Iniciar em Modo Tablet (visual Aero)", "Start in Tablet Mode (Aero look)")
                 };
-                self.setup_row(tr_row, label, tablet, focus == 2, true);
+                self.setup_row(tr_row, label, tablet, focus == 3, true);
             }
             Step::Startup => {
                 let apps = self.setup.prefs.apps;
@@ -1634,17 +1667,19 @@ impl Desktop {
             }
             Step::Experience if tab_delta != 0 || direction != 0 => {
                 let d = if tab_delta != 0 { tab_delta } else { direction };
-                s.focus = (s.focus as isize + d).rem_euclid(3) as usize;
-                if s.focus == 0 {
-                    s.prefs.desktop_shell = DesktopShell::Aero;
-                } else if s.focus == 1 {
-                    s.prefs.desktop_shell = DesktopShell::Aurora;
+                s.focus = (s.focus as isize + d).rem_euclid(4) as usize;
+                match s.focus {
+                    0 => s.prefs.desktop_shell = DesktopShell::Aero,
+                    1 => s.prefs.desktop_shell = DesktopShell::Aurora,
+                    2 => s.prefs.desktop_shell = DesktopShell::Hyper,
+                    _ => {}
                 }
             }
             Step::Experience if matches!(ev, KeyEvent::Char(' ')) => {
                 match s.focus {
                     0 => s.prefs.desktop_shell = DesktopShell::Aero,
                     1 => s.prefs.desktop_shell = DesktopShell::Aurora,
+                    2 => s.prefs.desktop_shell = DesktopShell::Hyper,
                     _ => s.prefs.tablet_mode = !s.prefs.tablet_mode,
                 }
             }
@@ -1732,9 +1767,12 @@ impl Desktop {
                 } else if contains(l.exp_card(1), mx, my) {
                     s.prefs.desktop_shell = DesktopShell::Aurora;
                     s.focus = 1;
+                } else if contains(l.exp_card(2), mx, my) {
+                    s.prefs.desktop_shell = DesktopShell::Hyper;
+                    s.focus = 2;
                 } else if contains(l.exp_tablet_row(), mx, my) {
                     s.prefs.tablet_mode = !s.prefs.tablet_mode;
-                    s.focus = 2;
+                    s.focus = 3;
                 }
             }
             Step::Startup => {

@@ -1,5 +1,6 @@
 mod aero;
 mod aurora;
+mod hyper;
 mod welcome;
 mod app_window;
 mod chrome;
@@ -616,6 +617,7 @@ pub struct Desktop {
     pub desktop_shell: DesktopShell,
     pub aurora_floating_panel: bool,
     pub aurora_accent: usize,
+    pub(super) hyper_quick_open: bool,
     serenity_tab: Option<serenity_pack::SerenityTab>,
     serenity_space: Vec<(String, u64, bool)>,
     serenity_status: String,
@@ -922,6 +924,7 @@ impl Desktop {
             desktop_shell: DesktopShell::Aero,
             aurora_floating_panel: true,
             aurora_accent: 0,
+            hyper_quick_open: false,
             serenity_tab: None,
             serenity_space: Vec::new(),
             serenity_status: String::new(),
@@ -943,7 +946,7 @@ impl Desktop {
         desktop.load_oobe_and_apps_from_disk();
         crate::serial_println!("[BOOT] OOBE/Apps carregados");
         desktop.load_saved_theme_from_disk();
-        if desktop.is_aurora() && desktop.custom_wallpaper.is_none() && desktop.active_wallpaper == 0 {
+        if (desktop.is_aurora() || desktop.is_hyper()) && desktop.custom_wallpaper.is_none() && desktop.active_wallpaper == 0 {
             desktop.apply_shell_default_wallpaper();
         }
         crate::serial_println!("[BOOT] Tema carregado");
@@ -1796,7 +1799,35 @@ impl Desktop {
             self.present_rect(0, 0, self.width, self.height);
             return;
         }
-        self.restore_wallpaper_rect(0, 0, self.width, self.bar_y);
+        self.restore_wallpaper_rect(0, 0, self.width, if self.is_hyper() { self.height } else { self.bar_y });
+        if self.is_hyper() {
+            if !self.has_maximized_window() {
+                self.draw_hyper_widgets();
+            }
+            let (order, n) = self.snapshot_z_order();
+            for &id in &order[..n] {
+                if self.win_workspace[id.index()] == self.active_workspace {
+                    self.draw_window(id, sh);
+                }
+            }
+            self.draw_hyper_top_bar();
+            self.draw_hyper_dock();
+            if self.menu_open { self.draw_hyper_drawer(); }
+            if self.hyper_quick_open { self.draw_hyper_quick_settings(); }
+            self.draw_toast();
+            self.draw_context_menu();
+            self.draw_alt_tab_overlay();
+            self.draw_serenity_overlay();
+            self.draw_extra_overlay();
+            self.draw_dev_center_overlay();
+            self.draw_puter_registry_overlay();
+            self.draw_dialog_box();
+            self.draw_files_overlay();
+            self.draw_gallery();
+            self.draw_snip();
+            self.present_rect(0, 0, self.width, self.height);
+            return;
+        }
         self.draw_desktop_icons();
         if !self.has_maximized_window() && !self.tablet_mode {
             self.draw_sidebar_full();
@@ -2641,6 +2672,9 @@ impl Desktop {
             self.redraw_all(sh);
         }
 
+        if let Some(action) = self.handle_hyper_click(mx, my, sh) {
+            return action;
+        }
         if !self.tablet_mode && !self.menu_open && self.click_sidebar(mx,my,sh){return ClickAction::None;}
         if mx <= 48 && my >= self.bar_y.saturating_sub(10) {
             self.toggle_start(sh);

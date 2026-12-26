@@ -11,6 +11,8 @@ pub enum DesktopShell {
     Aero,
     /// Modern KDE Plasma-inspired Aurora shell (no sidebar, Plasma panel, Kickoff & Breeze).
     Aurora,
+    /// Ultra-light Material You / Googlebook OS-inspired Hyper shell (top status bar, dock, widgets & app drawer).
+    Hyper,
 }
 
 impl DesktopShell {
@@ -18,12 +20,16 @@ impl DesktopShell {
         match self {
             Self::Aero => "aero",
             Self::Aurora => "aurora",
+            Self::Hyper => "hyper",
         }
     }
 
     pub fn parse(raw: &str) -> Self {
-        if raw.trim().eq_ignore_ascii_case("aurora") {
+        let t = raw.trim();
+        if t.eq_ignore_ascii_case("aurora") {
             Self::Aurora
+        } else if t.eq_ignore_ascii_case("hyper") {
+            Self::Hyper
         } else {
             Self::Aero
         }
@@ -33,11 +39,24 @@ impl DesktopShell {
         match self {
             Self::Aero => "Aero",
             Self::Aurora => "Aurora",
+            Self::Hyper => "Hyper",
         }
     }
 
     pub const fn is_aurora(self) -> bool {
         matches!(self, Self::Aurora)
+    }
+
+    pub const fn is_hyper(self) -> bool {
+        matches!(self, Self::Hyper)
+    }
+
+    pub const fn next(self) -> Self {
+        match self {
+            Self::Aero => Self::Aurora,
+            Self::Aurora => Self::Hyper,
+            Self::Hyper => Self::Aero,
+        }
     }
 }
 
@@ -105,6 +124,49 @@ impl UiPalette {
                 success: (39, 174, 96),      // #27AE60
                 panel_bg: (239, 240, 241),
                 panel_alpha: 238,
+            }
+        }
+    }
+
+    /// Googlebook OS / Material You inspired Hyper palette (ultra-clean, high contrast, zero blur overhead).
+    pub const fn hyper(dark: bool) -> Self {
+        if dark {
+            Self {
+                window_bg: (20, 21, 30),      // #14151E deep obsidian
+                surface: (30, 32, 44),        // #1E202C card surface
+                surface_alt: (42, 45, 62),    // #2A2D3E pill / raised
+                header: (24, 26, 36),         // #181A24 header
+                sidebar: (20, 21, 30),
+                border: (56, 60, 82),         // #383C52 subtle hairline
+                border_focus: (158, 178, 255),// #9EB2FF Material lavender-blue
+                accent: (158, 178, 255),      // #9EB2FF
+                accent_hover: (186, 200, 255),
+                accent_soft: (56, 68, 112),   // #384470 active pill
+                text: (238, 240, 248),        // #EEF0F8
+                text_muted: (162, 168, 192),  // #A2A8C0
+                danger: (242, 112, 122),
+                success: (102, 214, 152),
+                panel_bg: (22, 24, 34),       // #161822 dock/topbar
+                panel_alpha: 238,
+            }
+        } else {
+            Self {
+                window_bg: (240, 242, 249),   // #F0F2F9 soft lavender-white
+                surface: (255, 255, 255),
+                surface_alt: (228, 232, 245),
+                header: (232, 235, 246),
+                sidebar: (240, 242, 249),
+                border: (202, 208, 226),
+                border_focus: (72, 102, 222),
+                accent: (72, 102, 222),
+                accent_hover: (92, 120, 238),
+                accent_soft: (216, 224, 252),
+                text: (26, 29, 42),
+                text_muted: (92, 98, 122),
+                danger: (218, 68, 83),
+                success: (38, 166, 98),
+                panel_bg: (28, 30, 42),       // Dock stays sleek dark even in light mode
+                panel_alpha: 232,
             }
         }
     }
@@ -226,11 +288,69 @@ pub fn aurora_wallpaper_pixel(x: usize, y: usize, w: usize, h: usize) -> (u8, u8
     crate::gui::gfx::lerp_rgb(color, (7, 11, 24), shade)
 }
 
+/// Procedural Googlebook OS-inspired Hyper wallpaper: deep midnight blue-obsidian
+/// with a luminous sweeping prismatic light wedge (integer-only, zero heap).
+#[inline]
+pub fn hyper_wallpaper_pixel(x: usize, y: usize, w: usize, h: usize) -> (u8, u8, u8) {
+    let w = w.max(1);
+    let h = h.max(1);
+    let nx = (x.min(w - 1) as u32 * 1024) / w as u32;
+    let ny = (y.min(h - 1) as u32 * 1024) / h as u32;
+    // Deep midnight base gradient
+    let mut color = crate::gui::gfx::lerp_rgb((8, 12, 28), (18, 26, 56), (nx * 40 + ny * 90) / 1024);
+
+    // Sweeping prismatic beam from bottom-left/center up to top-right
+    let beam_center = 640i32 - (ny as i32 * 240 / 1024);
+    let dx = nx as i32 - beam_center;
+    let width = 120 + (ny as i32 * 240 / 1024);
+    if dx.abs() < width {
+        let t = ((dx + width) * 255 / (width * 2).max(1)).clamp(0, 255) as u32;
+        let prism = if t < 96 {
+            crate::gui::gfx::lerp_rgb((36, 92, 232), (38, 198, 218), t * 255 / 96)
+        } else if t < 176 {
+            crate::gui::gfx::lerp_rgb((38, 198, 218), (250, 206, 68), (t - 96) * 255 / 80)
+        } else {
+            crate::gui::gfx::lerp_rgb((250, 206, 68), (238, 86, 58), (t - 176) * 255 / 80)
+        };
+        let dist = dx.unsigned_abs() as u32;
+        let edge_fade = (width as u32 - dist) * 255 / (width as u32).max(1);
+        let vert_fade = (1024 - ny / 4).min(1024);
+        let strength = (edge_fade * edge_fade / 255) * vert_fade / 1024 * 220 / 255;
+        color = crate::gui::gfx::lerp_rgb(color, prism, strength.min(235));
+    }
+
+    // Subtle soft blue glow behind left widget area
+    let gdx = nx.abs_diff(180);
+    let gdy = ny.abs_diff(340);
+    let gd = gdx + gdy;
+    if gd < 420 {
+        let k = (420 - gd) * 42 / 420;
+        color = crate::gui::gfx::lerp_rgb(color, (48, 88, 198), k);
+    }
+
+    // Soft vignette at extreme edges for high icon/widget contrast
+    let edge = nx.min(1024 - nx).min(ny.min(1024 - ny));
+    if edge < 140 {
+        let shade = (140 - edge) * 34 / 140;
+        color = crate::gui::gfx::lerp_rgb(color, (4, 6, 16), shade);
+    }
+    color
+}
+
 impl Desktop {
-    /// Apply the default wallpaper matching the active shell (Vista Aurora vs KDE Plasma Aurora).
+    /// Apply the default wallpaper matching the active shell (Vista Aurora, KDE Plasma Aurora, or Hyper).
     pub(super) fn apply_shell_default_wallpaper(&mut self) {
         let (w, h) = (self.width, self.height);
-        if self.is_aurora() {
+        if self.is_hyper() {
+            for y in 0..h {
+                let row = y * w;
+                for x in 0..w {
+                    let (r, g, b) = hyper_wallpaper_pixel(x, y, w, h);
+                    self.bg_buf[row + x] = super::pack_rgb24(r, g, b);
+                }
+            }
+            self.wallpaper_tint = (120, 148, 255);
+        } else if self.is_aurora() {
             for y in 0..h {
                 let row = y * w;
                 for x in 0..w {
@@ -255,8 +375,14 @@ impl Desktop {
         self.desktop_shell.is_aurora()
     }
 
+    pub fn is_hyper(&self) -> bool {
+        self.desktop_shell.is_hyper()
+    }
+
     pub(super) fn ui_palette(&self) -> UiPalette {
-        if self.desktop_shell.is_aurora() {
+        if self.desktop_shell.is_hyper() {
+            UiPalette::hyper(self.dark_theme)
+        } else if self.desktop_shell.is_aurora() {
             let mut pal = UiPalette::aurora(self.dark_theme);
             let (_, acc, hov, soft_dark) = AURORA_ACCENTS[self.aurora_accent % AURORA_ACCENTS.len()];
             pal.accent = acc;
@@ -273,9 +399,9 @@ impl Desktop {
         }
     }
 
-    /// Keep sidebar hidden in Aurora shell and in Tablet Mode; show it in Aero desktop mode.
+    /// Keep sidebar hidden in Aurora, Hyper, and Tablet Mode; show it in Aero desktop mode.
     pub(super) fn sync_sidebar_width(&mut self) {
-        self.sidebar_w = if self.tablet_mode || self.desktop_shell.is_aurora() {
+        self.sidebar_w = if self.tablet_mode || self.desktop_shell.is_aurora() || self.desktop_shell.is_hyper() {
             0
         } else if self.width >= 900 {
             152
@@ -289,6 +415,7 @@ impl Desktop {
         self.session_config.desktop_shell = shell;
         self.menu_open = false;
         self.power_options = false;
+        self.hyper_quick_open = false;
         self.context_menu = None;
         self.tray_popup = None;
         self.sync_sidebar_width();
