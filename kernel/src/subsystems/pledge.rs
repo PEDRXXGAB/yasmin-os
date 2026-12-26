@@ -131,7 +131,6 @@ pub fn unveil(pid: u64, prefix: &str, perms: &str) -> Result<(), &'static str> {
     Ok(())
 }
 
-#[allow(dead_code)]
 pub fn check_pledge(pid: u64, required: u32) -> bool {
     let list = POLICIES.lock();
     match list.iter().find(|p| p.pid == pid) {
@@ -140,7 +139,6 @@ pub fn check_pledge(pid: u64, required: u32) -> bool {
     }
 }
 
-#[allow(dead_code)]
 pub fn check_unveil(pid: u64, path: &str, want_write: bool) -> bool {
     let list = POLICIES.lock();
     let Some(p) = list.iter().find(|p| p.pid == pid) else {

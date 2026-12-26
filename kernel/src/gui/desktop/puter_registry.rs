@@ -187,8 +187,9 @@ impl Desktop {
                 }
             }
             RegistryTab::FileWatcher => {
-                self.draw_text_bold(bx + 14, by + 10, "Eventos recentes de disco (C:\\)", 12, pal.text, bw - 28);
-                let evs = self.puter_registry.events.clone();
+                self.draw_text_bold(bx + 14, by + 10, "Eventos reais de disco (C:\\ FAT32)", 12, pal.text, bw - 28);
+                let mut evs = crate::fs::fat32::recent_fs_events();
+                evs.extend(self.puter_registry.events.iter().cloned());
                 if evs.is_empty() {
                     self.draw_text_aa(bx + 14, by + 44, "Nenhum evento capturado ainda. Clique em 'Simular Evento' abaixo.", 11, pal.text_muted, bw - 28);
                 } else {
@@ -317,6 +318,7 @@ impl Desktop {
                     );
                     self.redraw_all(sh);
                 } else if mx >= bx + 174 && mx < bx + 294 {
+                    crate::fs::fat32::clear_fs_events();
                     self.puter_registry.events.clear();
                     self.redraw_all(sh);
                 }

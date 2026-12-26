@@ -1321,6 +1321,9 @@ pub fn handle_syscall(regs: &mut SyscallRegs) -> i64 {
         41 => {
             let domain = regs.rdi as i32;
             let sock_type = (regs.rsi as i32) & 0xF;
+            if domain == 2 && !crate::subsystems::pledge::check_pledge(sched::current_pid(), crate::subsystems::pledge::flags::INET) {
+                return -1; // EPERM: blocked by pledge()
+            }
             let handle = match (domain, sock_type) {
                 (1, _) => vfs::create_unix_socket(), // AF_UNIX (Wayland/X11 IPC)
                 (2, 2) => vfs::create_udp_socket(),  // AF_INET SOCK_DGRAM (DNS glibc!)
@@ -1335,6 +1338,9 @@ pub fn handle_syscall(regs: &mut SyscallRegs) -> i64 {
 
         // SYS_connect(fd, addr, addrlen)
         42 => {
+            if !crate::subsystems::pledge::check_pledge(sched::current_pid(), crate::subsystems::pledge::flags::INET) {
+                return -1; // EPERM: blocked by pledge()
+            }
             let Some(h) = sched::get_fd(regs.rdi as usize) else { return EBADF; };
             let addr_len = (regs.rdx as usize).clamp(2, 128);
             let Some(addr) = uaccess::read_bytes(regs.rsi, addr_len) else { return EFAULT; };
@@ -1424,11 +1430,24 @@ pub fn handle_syscall(regs: &mut SyscallRegs) -> i64 {
             let Some(h) = sched::get_fd(regs.rdi as usize) else { return EBADF; };
             let len = (regs.rdx as usize).min(32768);
             if !vmm::user_range_ok(regs.rsi, len, true) { return EFAULT; }
+            // Validate the optional sockaddr outputs before consuming a packet.
+            // sockaddr_in is 16 bytes, but Linux requires us to honor the
+            // caller-provided socklen capacity instead of blindly writing 16.
+            let addr_capacity = if regs.r8 != 0 {
+                if regs.r9 == 0 || !vmm::user_range_ok(regs.r9, 4, true) { return EFAULT; }
+                let Some(capacity) = uaccess::read_bytes(regs.r9, 4) else { return EFAULT; };
+                let capacity = u32::from_le_bytes([capacity[0], capacity[1], capacity[2], capacity[3]]) as usize;
+                let copy_len = capacity.min(16);
+                if copy_len > 0 && !vmm::user_range_ok(regs.r8, copy_len, true) { return EFAULT; }
+                Some(copy_len)
+            } else {
+                None
+            };
             let mut buf = alloc::vec![0u8; len];
             match vfs::poll_read(&h, &mut buf) {
                 ReadPoll::Ready(n) => {
                     if n > 0 && !uaccess::write_bytes(regs.rsi, &buf[..n]) { return EFAULT; }
-                    if regs.r8 != 0 {
+                    if let Some(copy_len) = addr_capacity {
                         let mut sin = [0u8; 16];
                         sin[0..2].copy_from_slice(&2u16.to_le_bytes());
                         let (ip, port) = {
@@ -1441,8 +1460,8 @@ pub fn handle_syscall(regs: &mut SyscallRegs) -> i64 {
                         };
                         sin[2..4].copy_from_slice(&port.to_be_bytes());
                         sin[4..8].copy_from_slice(&ip);
-                        let _ = uaccess::write_bytes(regs.r8, &sin);
-                        if regs.r9 != 0 { let _ = uaccess::write_u32(regs.r9, 16); }
+                        if copy_len > 0 && !uaccess::write_bytes(regs.r8, &sin[..copy_len]) { return EFAULT; }
+                        if !uaccess::write_bytes(regs.r9, &16u32.to_le_bytes()) { return EFAULT; }
                     }
                     n as i64
                 }
@@ -2822,6 +2841,18 @@ pub fn handle_syscall(regs: &mut SyscallRegs) -> i64 {
                 return EFAULT;
             };
             let flags = regs.rdx as u32;
+            let pid = sched::current_pid();
+            let want_write = (flags & 3) != 0;
+            let req_pledge = if want_write {
+                crate::subsystems::pledge::flags::WPATH
+            } else {
+                crate::subsystems::pledge::flags::RPATH
+            };
+            if !crate::subsystems::pledge::check_pledge(pid, req_pledge)
+                || !crate::subsystems::pledge::check_unveil(pid, &path, want_write)
+            {
+                return -1; // EPERM: blocked by pledge()/unveil()
+            }
             let cwd = sched::current_cwd();
             let res = match vfs::open(&cwd, &path, flags) {
                 Ok(handle) => sched::alloc_fd(handle).map_or(EMFILE, |fd| fd as i64),

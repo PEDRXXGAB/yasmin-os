@@ -799,12 +799,39 @@ pub fn save_file(dir_cluster: u32, filename: &str, data: &[u8]) -> Result<String
 }
 
 /// Gravacao exata usada pelo VFS (preserva nomes sem extensao).
+static FS_EVENTS: Mutex<Vec<(String, String)>> = Mutex::new(Vec::new());
+
+fn record_fs_event(op: &str, name: &str) {
+    if let Some(mut evs) = FS_EVENTS.try_lock() {
+        if evs.len() >= 12 {
+            evs.remove(0);
+        }
+        evs.push((String::from(op), String::from(name)));
+    }
+}
+
+pub fn recent_fs_events() -> Vec<(String, String)> {
+    FS_EVENTS.lock().clone()
+}
+
+pub fn clear_fs_events() {
+    FS_EVENTS.lock().clear();
+}
+
 pub fn save_file_exact(dir_cluster: u32, filename: &str, data: &[u8]) -> Result<String, &'static str> {
-    VOLUME_C.lock().as_ref().ok_or("UNIDADE C:\\ NAO MONTADA")?.write_file_in_dir(dir_cluster, filename, data, false)
+    let res = VOLUME_C.lock().as_ref().ok_or("UNIDADE C:\\ NAO MONTADA")?.write_file_in_dir(dir_cluster, filename, data, false);
+    if let Ok(ref saved) = res {
+        record_fs_event("SAVE", saved);
+    }
+    res
 }
 
 pub fn create_dir(parent_cluster: u32, name: &str) -> Result<String, &'static str> {
-    VOLUME_C.lock().as_ref().ok_or("UNIDADE C:\\ NAO MONTADA")?.create_dir(parent_cluster, name)
+    let res = VOLUME_C.lock().as_ref().ok_or("UNIDADE C:\\ NAO MONTADA")?.create_dir(parent_cluster, name);
+    if let Ok(ref created) = res {
+        record_fs_event("MKDIR", created);
+    }
+    res
 }
 
 pub fn remove(parent_cluster: u32, name: &str, is_dir: bool) -> Result<(), &'static str> {
