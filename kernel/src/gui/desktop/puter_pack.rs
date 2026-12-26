@@ -169,6 +169,7 @@ impl Desktop {
         self.dev_center.status.clear();
         self.serenity_tab = None;
         self.serenity_extra.tab = None;
+        self.puter_registry.tab = None;
         self.menu_open = false;
         self.context_menu = None;
         self.tray_popup = None;
@@ -337,11 +338,11 @@ impl Desktop {
             }
             DevTab::AppTelemetry => {
                 self.draw_text_bold(bx + 14, by + 12, "Telemetria por App (Puter appTelemetry style)", 13, pal.text, bw - 28);
-                let open = self.z_order.clone();
-                if open.is_empty() {
+                let (open_buf, open_len) = self.snapshot_z_order();
+                if open_len == 0 {
                     self.draw_text_aa(bx + 14, by + 44, "Nenhuma janela aberta no momento.", 11, pal.text_muted, bw - 28);
                 } else {
-                    for (i, &wid) in open.iter().take(9).enumerate() {
+                    for (i, &wid) in open_buf[..open_len].iter().take(9).enumerate() {
                         let ry = by + 40 + i * 26;
                         if i % 2 == 0 {
                             self.fill_rect(bx + 10, ry, bw - 20, 24, pal.surface_alt);

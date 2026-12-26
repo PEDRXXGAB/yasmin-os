@@ -124,6 +124,8 @@ impl Desktop {
         self.serenity_extra.tab = Some(tab);
         self.serenity_extra.status.clear();
         self.serenity_tab = None;
+        self.dev_center.tab = None;
+        self.puter_registry.tab = None;
         self.menu_open = false;
         self.context_menu = None;
         self.tray_popup = None;

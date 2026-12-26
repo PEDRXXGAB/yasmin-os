@@ -84,6 +84,9 @@ fn format_bytes_limit(limit: usize, bytes: u64) -> u64 {
 impl Desktop {
     pub(super) fn open_serenity_tool(&mut self, tab: SerenityTab, sh: &Shell) {
         self.serenity_tab = Some(tab);
+        self.serenity_extra.tab = None;
+        self.dev_center.tab = None;
+        self.puter_registry.tab = None;
         self.serenity_status.clear();
         if tab == SerenityTab::SpaceAnalyzer {
             self.scan_serenity_space();
@@ -401,6 +404,8 @@ impl Desktop {
         let cy = r.y + 7;
         if mx >= cx && mx < cx + 22 && my >= cy && my < cy + 20 {
             self.serenity_tab = None;
+            self.serenity_space.clear();
+            self.serenity_status.clear();
             self.redraw_all(sh);
             return true;
         }
@@ -475,6 +480,8 @@ impl Desktop {
         match ev {
             KeyEvent::Escape => {
                 self.serenity_tab = None;
+                self.serenity_space.clear();
+                self.serenity_status.clear();
                 self.redraw_all(sh);
             }
             KeyEvent::Tab => {

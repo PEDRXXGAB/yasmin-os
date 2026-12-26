@@ -100,20 +100,22 @@ impl Desktop {
             self.draw_text_alpha(tx, r.y + size + 8, label, 11, (4, 8, 16), 115, r.w);
             self.draw_text_shadow(tx, r.y + size + 7, label, 11, (254, 255, 255), r.w);
         }
-        // Atalhos personalizados adicionados pelo usuario na Area de Trabalho
-        let customs = self.aero.custom_icons.clone();
-        for (ci, (label, _, cx, cy)) in customs.iter().enumerate() {
-            let base_idx = DESKTOP_ICONS.len();
-            let is_sel = (self.aero.selected_icons & (1u32 << (base_idx + ci))) != 0;
-            let is_hov = self.hover_icon == Some(base_idx + ci);
-            if is_hov || is_sel {
-                gfx::draw_yasmin_pill(self.back_buf, self.width, self.height, *cx, *cy, w, h, is_sel, is_hov, self.dark_theme);
+        // Atalhos personalizados adicionados pelo usuario na Area de Trabalho (zero-alloc when empty)
+        if !self.aero.custom_icons.is_empty() {
+            let customs = self.aero.custom_icons.clone();
+            for (ci, (label, _, cx, cy)) in customs.iter().enumerate() {
+                let base_idx = DESKTOP_ICONS.len();
+                let is_sel = (self.aero.selected_icons & (1u32 << (base_idx + ci))) != 0;
+                let is_hov = self.hover_icon == Some(base_idx + ci);
+                if is_hov || is_sel {
+                    gfx::draw_yasmin_pill(self.back_buf, self.width, self.height, *cx, *cy, w, h, is_sel, is_hov, self.dark_theme);
+                }
+                qoi::blit_fit(self.back_buf, self.width, self.height, &self.theme.logo_orb, *cx+(w-size)/2, *cy+4, size, size);
+                let tw = self.font.measure_width(label, 11);
+                let tx = *cx + w.saturating_sub(tw) / 2;
+                self.draw_text_alpha(tx + 1, *cy + size + 8, label, 11, (8, 16, 26), 140, w);
+                self.draw_text_shadow(tx, *cy + size+7, label, 11, (254, 255, 255), w);
             }
-            qoi::blit_fit(self.back_buf, self.width, self.height, &self.theme.logo_orb, *cx+(w-size)/2, *cy+4, size, size);
-            let tw = self.font.measure_width(label, 11);
-            let tx = *cx + w.saturating_sub(tw) / 2;
-            self.draw_text_alpha(tx + 1, *cy + size + 8, label, 11, (8, 16, 26), 140, w);
-            self.draw_text_shadow(tx, *cy + size+7, label, 11, (254, 255, 255), w);
         }
         self.draw_desktop_marquee();
     }
@@ -131,31 +133,29 @@ impl Desktop {
             // Plasma 6 behavior: auto-dock flat when a window is maximized
             let floating = self.aurora_floating_panel && width >= self.width && !self.has_maximized_window();
             if floating {
-                // Plasma 6 floating rounded panel with soft elevation shadow & top rim
+                // Plasma 6 floating rounded panel (fast path: fill interior band without per-pixel rrect_coverage)
                 let px = 8usize;
                 let pw = self.width.saturating_sub(16);
                 let ph = h.saturating_sub(2);
                 self.fill_rect_alpha(px + 2, y.saturating_sub(2), pw.saturating_sub(4), 2, (0, 0, 0), 42);
+                let rad = 8usize;
+                if pw > rad * 2 + 2 && ph > 4 {
+                    // Fast solid interior (middle rows)
+                    self.fill_rect_alpha(px + rad, y + 2, pw - rad * 2, ph.saturating_sub(3), pal.panel_bg, pal.panel_alpha);
+                    self.fill_rect_alpha(px + rad, y, pw - rad * 2, 1, pal.border, 215);
+                    self.fill_rect_alpha(px + rad, y + ph - 1, pw - rad * 2, 1, pal.border, 215);
+                    self.fill_rect_alpha(px + rad, y + 1, pw - rad * 2, 1, (255, 255, 255), if self.dark_theme { 36 } else { 118 });
+                }
                 for j in 0..ph {
                     for i in 0..pw {
+                        if i >= rad && i + rad < pw {
+                            continue;
+                        }
                         let cov = gfx::rrect_coverage(i as i32, j as i32, pw as i32, ph as i32, 8, 8);
                         if cov == 0 { continue; }
                         let edge = i == 0 || i + 1 == pw || j == 0 || j + 1 == ph || cov < 180;
-                        let top_rim = j == 1 && i > 6 && i + 6 < pw;
-                        let c = if edge {
-                            pal.border
-                        } else if top_rim {
-                            (255, 255, 255)
-                        } else {
-                            pal.panel_bg
-                        };
-                        let a = if edge {
-                            215u32
-                        } else if top_rim {
-                            if self.dark_theme { 36u32 } else { 118u32 }
-                        } else {
-                            pal.panel_alpha as u32
-                        };
+                        let c = if edge { pal.border } else { pal.panel_bg };
+                        let a = if edge { 215u32 } else { pal.panel_alpha as u32 };
                         self.blend_px(px + i, y + j, c.0, c.1, c.2, (a * cov as u32 / 255) as u8);
                     }
                 }
@@ -256,10 +256,13 @@ impl Desktop {
 
         // Botoes de janelas abertas (Breeze no Aurora, vidro obsidian no Aero)
         let active = self.top_visible_window();
-        let open_list = self.taskbar_order.clone();
+        // Zero-alloc stack snapshot instead of cloning taskbar_order every frame
+        let mut open_buf = [WindowId::Explorer; super::TOTAL_WINDOW_SLOTS];
+        let open_len = self.taskbar_order.len().min(super::TOTAL_WINDOW_SLOTS);
+        open_buf[..open_len].copy_from_slice(&self.taskbar_order[..open_len]);
         let aurora = self.is_aurora();
         let pal = self.ui_palette();
-        for (i, id) in open_list.iter().enumerate() {
+        for (i, id) in open_buf[..open_len].iter().enumerate() {
             let br = self.taskbar_button_rect(i);
             if br.w<8 {continue;}
             let is_act = active == Some(*id) && self.win_workspace[id.index()] == self.active_workspace;
