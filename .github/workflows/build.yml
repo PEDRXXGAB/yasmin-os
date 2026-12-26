@@ -49,3 +49,26 @@ jobs:
         with:
           name: yasmin-os-iso
           path: yasmin-os.iso
+
+      - name: Build All-in-One ISO with Embedded Firefox ESR RootFS (yasmin-os-full.iso)
+        if: ${{ success() }}
+        run: |
+          sudo apt-get install -y curl xz-utils libgtk-3-0t64 shared-mime-info xkb-data adwaita-icon-theme
+          bash ./scripts/build_firefox_rootfs.sh iso_root/boot/rootfs.ext2
+          grep -q 'rootfs.ext2' iso_root/boot/limine/limine.conf || echo "    module_path: boot():/boot/rootfs.ext2" >> iso_root/boot/limine/limine.conf
+          xorriso -as mkisofs \
+            -b boot/limine/limine-bios-cd.bin \
+            -no-emul-boot -boot-load-size 4 -boot-info-table \
+            --efi-boot boot/limine/limine-uefi-cd.bin \
+            -efi-boot-part --efi-boot-image --protective-msdos-label \
+            iso_root -o yasmin-os-full.iso
+          ./limine/limine bios-install yasmin-os-full.iso
+          ls -lh yasmin-os-full.iso
+
+      - name: Upload yasmin-os-full.iso Artifact (All-in-One with Firefox ESR)
+        if: ${{ success() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: yasmin-os-full-iso
+          path: yasmin-os-full.iso
+          retention-days: 7
