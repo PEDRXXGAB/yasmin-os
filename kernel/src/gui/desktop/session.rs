@@ -80,13 +80,20 @@ impl Desktop {
             self.saved_rects[idx] = self.rects[idx];
         }
         let work_w = self.width.saturating_sub(self.sidebar_w);
+        let top_y = if self.is_hyper() { super::hyper::HYPER_TOP_H } else { 0 };
+        let bot_y = if self.is_hyper() {
+            self.height.saturating_sub(super::hyper::HYPER_DOCK_H + super::hyper::HYPER_DOCK_MARGIN_B + 4)
+        } else {
+            self.bar_y
+        };
+        let avail_h = bot_y.saturating_sub(top_y);
         match zone {
             SnapZone::Top => {
                 self.rects[idx] = WindowRect {
                     x: 0,
-                    y: 0,
+                    y: top_y,
                     w: self.width,
-                    h: self.bar_y,
+                    h: avail_h,
                 };
                 self.maximized[idx] = true;
             }
@@ -94,9 +101,9 @@ impl Desktop {
                 self.maximized[idx] = false;
                 self.rects[idx] = WindowRect {
                     x: 4,
-                    y: 4,
+                    y: top_y + 4,
                     w: (work_w / 2).saturating_sub(6),
-                    h: self.bar_y.saturating_sub(8),
+                    h: avail_h.saturating_sub(8),
                 };
             }
             SnapZone::Right => {
@@ -104,9 +111,9 @@ impl Desktop {
                 let half = work_w / 2;
                 self.rects[idx] = WindowRect {
                     x: half + 2,
-                    y: 4,
+                    y: top_y + 4,
                     w: work_w.saturating_sub(half + 6),
-                    h: self.bar_y.saturating_sub(8),
+                    h: avail_h.saturating_sub(8),
                 };
             }
         }

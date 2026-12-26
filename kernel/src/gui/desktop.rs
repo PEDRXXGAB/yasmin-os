@@ -1431,6 +1431,21 @@ impl Desktop {
         let (old_x, old_y) = (self.cursor_x, self.cursor_y);
         self.cursor_x = new_x.min(self.width.saturating_sub(1));
         self.cursor_y = new_y.min(self.height.saturating_sub(1));
+        if self.screen_mode == ScreenMode::Desktop && self.tray_popup == Some(TrayPopup::QuickSettings) {
+            let (x, y, w, h) = self.tray_popup_rect(TrayPopup::QuickSettings);
+            let tiles = Self::quick_layout(w, h);
+            let target = |px: usize, py: usize| {
+                let local = (px.checked_sub(x)?, py.checked_sub(y)?);
+                tiles[..6].iter().position(|r| r.contains(local.0, local.1))
+            };
+            if target(old_x, old_y) != target(self.cursor_x, self.cursor_y) {
+                self.present_pixels(old_x.saturating_sub(8), old_y.saturating_sub(8), CURSOR_W + 16, CURSOR_H + 16);
+                self.draw_quick_settings(x, y, w, h);
+                self.present_rect(x, y, w, h);
+                self.draw_cursor_direct();
+                return;
+            }
+        }
         if self.screen_mode == ScreenMode::Desktop && self.av_hover_changed(old_x, old_y) {
             self.present_pixels(old_x.saturating_sub(8), old_y.saturating_sub(8), CURSOR_W + 16, CURSOR_H + 16);
             if !self.redraw_av_popup_interior() {
@@ -1586,7 +1601,7 @@ impl Desktop {
 
     pub(super) fn compute_tray_sig(&self) -> u64 {
         let dt = crate::drivers::rtc::read_datetime();
-        let tray_x0 = self.width.saturating_sub(Self::TRAY_W);
+        let tray_x0 = self.width.saturating_sub(self.tray_width());
         let cursor_in_tray = self.cursor_y >= self.bar_y && self.cursor_x >= tray_x0;
         let bat_sig: u64 = match self.network.radio.battery {
             crate::drivers::wifi::Battery::Reading { percent, source } => ((percent as u64) << 4) | (source as u64 & 0xF) | 0x1000,
@@ -1595,7 +1610,7 @@ impl Desktop {
         };
         let audio_muted = (crate::drivers::audio::is_muted() || crate::drivers::audio::volume() == 0) as u64;
         let hover_bucket = if cursor_in_tray { ((self.cursor_x - tray_x0) / 16) as u64 + 1 } else { 0 };
-        let notif_bits = ((self.dnd_mode as u64) << 5) | ((self.notifications.unread_count() as u64) & 0x1F);
+        let notif_bits = ((self.dnd_mode as u64) << 6) | ((self.notifications.unread_count() as u64) & 0x3F);
         ((dt.day as u64) << 52)
             | ((dt.month as u64) << 46)
             | ((dt.hour as u64) << 40)
@@ -1618,7 +1633,7 @@ impl Desktop {
                 self.redraw_hyper_top_bar_only();
             } else {
                 self.draw_taskbar_tray_inner(uptime_secs, used_kb);
-                let tray_w = Self::TRAY_W;
+                let tray_w = self.tray_width();
                 self.present_rect(self.width.saturating_sub(tray_w), self.bar_y, tray_w, self.bar_h);
             }
         }
@@ -1813,9 +1828,16 @@ impl Desktop {
         }
         if self.is_tablet_start_visible() {
             self.draw_tablet_start_screen();
-            self.draw_taskbar_full();
+            if self.is_hyper() {
+                self.draw_hyper_top_bar();
+                self.draw_hyper_dock();
+                if self.hyper_quick_open { self.draw_hyper_quick_settings(); }
+                if self.hyper_notif_open { self.draw_hyper_notifications(); }
+            } else {
+                self.draw_taskbar_full();
+                self.draw_tray_popup();
+            }
             self.draw_toast();
-            self.draw_tray_popup();
             self.draw_dialog_box();
             self.draw_files_overlay();
             self.present_rect(0, 0, self.width, self.height);
@@ -2028,6 +2050,7 @@ impl Desktop {
 
     fn load_saved_theme_from_disk(&mut self) {
         self.dnd_mode = false;
+        self.display_brightness = 100;
         self.auto_glass = false;
         self.visual=visual::Visual::default();
         self.font.set_ui_growth(0);
@@ -2236,6 +2259,7 @@ impl Desktop {
     }
 
     pub fn handle_scroll(&mut self, delta: i8, sh: &Shell) {
+        if self.tray_popup == Some(TrayPopup::QuickSettings) { return; }
         if self.tray_popup==Some(TrayPopup::Audio)&&delta!=0{self.volume_step(delta<0,sh);return;}
         if self.tray_popup==Some(TrayPopup::Network){self.scroll_network(delta,sh);return;}
         if matches!(self.tray_popup,Some(TrayPopup::Notifications|TrayPopup::Bluetooth)){self.scroll_messages(delta,sh);return;}
@@ -2410,12 +2434,23 @@ impl Desktop {
         let idx = id.index();
         if self.maximized[idx] { return; }
         let old = self.rects[idx];
+        let min_y = if self.is_hyper() { hyper::HYPER_TOP_H } else { 0 };
+        let max_bottom = if self.is_hyper() {
+            self.height.saturating_sub(hyper::HYPER_DOCK_H + hyper::HYPER_DOCK_MARGIN_B + 4)
+        } else {
+            self.bar_y
+        };
         let cx = new_x.min(self.width.saturating_sub(old.w));
-        let cy = new_y.min(self.bar_y.saturating_sub(old.h));
+        let cy = new_y.max(min_y).min(max_bottom.saturating_sub(old.h).max(min_y));
         if cx == old.x && cy == old.y { return; }
 
         self.rects[idx].x = cx;
         self.rects[idx].y = cy;
+
+        if self.is_hyper() {
+            self.redraw_all(sh);
+            return;
+        }
 
         let ux0 = old.x.min(cx).saturating_sub(14);
         let uy0 = old.y.min(cy).saturating_sub(10);
@@ -2490,15 +2525,26 @@ impl Desktop {
             }
         }
 
+        let min_y = if self.is_hyper() { hyper::HYPER_TOP_H } else { 0 };
+        let max_bottom = if self.is_hyper() {
+            self.height.saturating_sub(hyper::HYPER_DOCK_H + hyper::HYPER_DOCK_MARGIN_B + 4)
+        } else {
+            self.bar_y
+        };
         let fx = (nx.max(0) as usize).min(self.width.saturating_sub(min_w));
-        let fy = (ny.max(0) as usize).min(self.bar_y.saturating_sub(min_h));
+        let fy = (ny.max(min_y as isize) as usize).min(max_bottom.saturating_sub(min_h).max(min_y));
         let fw = (nw as usize).clamp(min_w, self.width.saturating_sub(fx));
-        let fh = (nh as usize).clamp(min_h, self.bar_y.saturating_sub(fy));
+        let fh = (nh as usize).clamp(min_h, max_bottom.saturating_sub(fy).max(min_h));
 
         if fx == old.x && fy == old.y && fw == old.w && fh == old.h {
             return;
         }
         self.rects[idx] = WindowRect { x: fx, y: fy, w: fw, h: fh };
+
+        if self.is_hyper() {
+            self.redraw_all(sh);
+            return;
+        }
 
         let ux0 = old.x.min(fx).saturating_sub(14);
         let uy0 = old.y.min(fy).saturating_sub(10);
@@ -2707,25 +2753,38 @@ impl Desktop {
             self.redraw_all(sh);
         }
 
-        if let Some(action) = self.handle_hyper_click(mx, my, sh) {
+        if self.is_tablet_start_visible() {
+            if self.is_hyper() {
+                // Only handle Hyper top bar / dock / popups while tablet start is visible
+                if my < hyper::HYPER_TOP_H
+                    || self.hyper_quick_open
+                    || self.hyper_notif_open
+                    || self.hyper_dock_rect().contains(mx, my)
+                {
+                    if let Some(action) = self.handle_hyper_click(mx, my, sh) {
+                        return action;
+                    }
+                }
+            }
+            if my < self.bar_y {
+                if let Some(action) = self.handle_tablet_click(mx, my, sh) {
+                    return action;
+                }
+            }
+        } else if let Some(action) = self.handle_hyper_click(mx, my, sh) {
             return action;
         }
         if !self.tablet_mode && !self.menu_open && self.click_sidebar(mx,my,sh){return ClickAction::None;}
-        if mx <= 48 && my >= self.bar_y.saturating_sub(10) {
+        if !self.is_hyper() && mx <= 48 && my >= self.bar_y.saturating_sub(10) {
             self.toggle_start(sh);
             return ClickAction::None;
         }
-        if self.is_tablet_start_visible() && my < self.bar_y {
-            if let Some(action) = self.handle_tablet_click(mx, my, sh) {
-                return action;
-            }
-        }
-        if self.menu_open {
+        if !self.is_hyper() && self.menu_open {
             if let Some(action)=self.start_click(mx,my,sh){return action;}
         }
 
-        // 3. Barra de Tarefas (Quick Launch + Bandeja Interativa + Botoes)
-        if my >= self.bar_y {
+        // 3. Barra de Tarefas (Quick Launch + Bandeja Interativa + Botoes — Aero/Aurora)
+        if !self.is_hyper() && my >= self.bar_y {
             if self.handle_tray_icon_click(mx, sh) { return ClickAction::None; }
             if mx >= 50 && mx <= 74 { self.explorer.refresh(); self.open_or_focus(WindowId::Explorer, sh); return ClickAction::None; }
             if mx >= 75 && mx <= 97 { self.open_or_focus(WindowId::Console, sh); return ClickAction::None; }
@@ -2734,7 +2793,7 @@ impl Desktop {
             }
             if mx >= 121 && mx <= 144 { self.step_flip3d(sh); return ClickAction::None; }
             // Seletor de Areas de Trabalho Virtuais [1][2][3][4] (antes da bandeja)
-            let ws_x0 = self.width.saturating_sub(Self::TRAY_W + 52);
+            let ws_x0 = self.width.saturating_sub(self.tray_width() + 52);
             if mx >= ws_x0 && mx < ws_x0 + 48 {
                 let ws = ((mx - ws_x0) / 12).min(3) as u8;
                 self.select_workspace(ws,sh);
