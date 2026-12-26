@@ -223,8 +223,7 @@ pub fn map_user_range_in_cr3(cr3_phys: u64, virt_start: u64, size: usize) -> Opt
     let pmm = pmm_guard.as_mut()?;
 
     let parent_flags = PageTableFlags::PRESENT | PageTableFlags::WRITABLE | PageTableFlags::USER_ACCESSIBLE;
-    let mut flags = parent_flags;
-    flags.set(PageTableFlags::NO_EXECUTE, NX_SUPPORTED.load(Ordering::Acquire));
+    let flags = parent_flags;
     let is_active_cr3 = current_cr3() == cr3_phys;
     let mut newly_mapped = 0usize;
 
@@ -663,7 +662,6 @@ pub fn map_shared_file(backing: &SharedMapping, dst: u64, offset: usize, size: u
     let parent = PageTableFlags::PRESENT | PageTableFlags::USER_ACCESSIBLE | PageTableFlags::WRITABLE;
     let mut flags = parent | PageTableFlags::BIT_9;
     flags.set(PageTableFlags::WRITABLE, writable);
-    flags.set(PageTableFlags::NO_EXECUTE, NX_SUPPORTED.load(Ordering::Acquire));
     let before = frames.0.len();
     while frames.0.len() < end / 4096 {
         let phys = pmm.alloc_frame()?;
