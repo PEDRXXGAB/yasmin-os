@@ -412,6 +412,14 @@ impl Desktop {
             self.draw_text_aa(r.x + 36, start_y + 24, "Nenhum app encontrado.", 12, (168, 176, 204), r.w - 72);
         }
 
+        // Subtle live app/result counter above power pills
+        let count_lbl = if self.start_search.trim().is_empty() {
+            format!("{} apps  •  Hyper (Esc fecha)", shown)
+        } else {
+            format!("{} resultado(s)  •  Enter abre", shown)
+        };
+        self.draw_text_aa(r.x + 22, r.y + r.h - 68, &count_lbl, 10, (156, 164, 194), r.w - 44);
+
         // Bottom power pill bar
         let py = r.y + r.h - 46;
         let btns = [("Bloquear", 0usize), ("Reiniciar", 1), ("Desligar", 2)];
@@ -546,7 +554,7 @@ impl Desktop {
         }
 
         // Section 2: Recent FAT32 File Watcher events + Quick Share button
-        let fy_hdr = r.y + 220;
+        let fy_hdr = r.y + 206;
         self.draw_text_bold(r.x + 16, fy_hdr, "ATIVIDADE DE ARQUIVOS", 10, pal.accent, 180);
         let qs_x = r.x + r.w - 98;
         self.fill_aurora_round_rect(qs_x, fy_hdr - 4, 84, 20, pal.accent_soft, 255, 10);
@@ -555,13 +563,22 @@ impl Desktop {
         if events.is_empty() {
             self.draw_text_aa(r.x + 18, fy_hdr + 20, "Nenhuma alteração recente em C:\\", 11, (162, 170, 198), r.w - 36);
         } else {
-            for (i, (ev_op, ev_name)) in events.iter().rev().take(3).enumerate() {
-                let ey = fy_hdr + 18 + i * 24;
-                self.fill_aurora_round_rect(r.x + 14, ey, r.w - 28, 21, (32, 36, 52), 235, 8);
+            for (i, (ev_op, ev_name)) in events.iter().rev().take(2).enumerate() {
+                let ey = fy_hdr + 18 + i * 23;
+                self.fill_aurora_round_rect(r.x + 14, ey, r.w - 28, 20, (32, 36, 52), 235, 8);
                 let line = format!("{}  {}", ev_op, ev_name);
                 self.draw_text_aa(r.x + 22, ey + 4, &line, 10, (214, 222, 246), r.w - 44);
             }
         }
+
+        // Bottom direct shell switcher pills: Aero | Aurora
+        let sy = r.y + r.h - 38;
+        let sw = (r.w - 40) / 2;
+        self.fill_aurora_round_rect(r.x + 14, sy, sw, 26, (44, 48, 70), 255, 13);
+        self.draw_text_bold(r.x + 42, sy + 6, "Ir p/ Aero", 10, (230, 234, 248), sw - 36);
+        let ax = r.x + 24 + sw;
+        self.fill_aurora_round_rect(ax, sy, sw, 26, (44, 48, 70), 255, 13);
+        self.draw_text_bold(ax + 38, sy + 6, "Ir p/ Aurora", 10, (230, 234, 248), sw - 36);
     }
 
     /// Handle left clicks on Hyper chrome (top bar, quick settings, drawer, dock, widgets).
@@ -611,12 +628,28 @@ impl Desktop {
                     }
                 }
                 // Quick Share / Drop Zone pill
-                let fy_hdr = r.y + 220;
+                let fy_hdr = r.y + 206;
                 let qs_x = r.x + r.w - 98;
                 if my >= fy_hdr - 4 && my < fy_hdr + 18 && mx >= qs_x && mx < qs_x + 84 {
                     self.hyper_notif_open = false;
                     self.open_puter_registry(super::puter_registry::RegistryTab::ServicesDrop, sh);
                     return Some(ClickAction::None);
+                }
+                // Direct shell switcher pills: Aero | Aurora
+                let sy = r.y + r.h - 38;
+                if my >= sy && my < sy + 26 {
+                    let sw = (r.w - 40) / 2;
+                    if mx >= r.x + 14 && mx < r.x + 14 + sw {
+                        self.hyper_notif_open = false;
+                        self.set_desktop_shell(super::DesktopShell::Aero, sh);
+                        return Some(ClickAction::None);
+                    }
+                    let ax = r.x + 24 + sw;
+                    if mx >= ax && mx < ax + sw {
+                        self.hyper_notif_open = false;
+                        self.set_desktop_shell(super::DesktopShell::Aurora, sh);
+                        return Some(ClickAction::None);
+                    }
                 }
                 return Some(ClickAction::None);
             }

@@ -668,6 +668,12 @@ impl Desktop {
                 self.redraw_all(sh);
                 Some(ClickAction::None)
             }
+            KeyEvent::Escape => {
+                self.menu_open = false;
+                self.start_search.clear();
+                self.redraw_all(sh);
+                Some(ClickAction::None)
+            }
             KeyEvent::Enter => {
                 if self.is_hyper() {
                     if let Some(kind) = self.hyper_first_match() {
