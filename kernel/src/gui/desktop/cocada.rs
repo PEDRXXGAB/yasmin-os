@@ -172,11 +172,22 @@ impl Desktop {
 
     // ---- #12 CENTRAL DE BACKUP & RESTAURACAO DO SISTEMA (SYSTEM RESTORE) ----
     pub(super) fn draw_restore_content(&mut self, bx: usize, by: usize, bw: usize, bh: usize) {
-        self.fill_vgrad(bx + 1, by + 1, bw.saturating_sub(2), 48, (24, 118, 92), (14, 74, 58));
-        self.draw_text_bold(bx + 16, by + 8, "Central de Backup & Restauracao do Sistema", 13, (255, 255, 255), bw - 32);
-        self.draw_text_aa(bx + 16, by + 27, "Protege CONFIG.INI, REGISTRY.INI, OOBE.INI e AGENDA.INI em C:\\YASMIN\\BACKUP\\", 10, (206, 250, 236), bw - 32);
+        let modern = self.is_aurora() || self.is_hyper();
+        let pal = self.ui_palette();
+        if modern {
+            self.fill_rect(bx + 1, by + 1, bw.saturating_sub(2), 48, pal.header);
+            self.fill_rect(bx + 1, by + 48, bw.saturating_sub(2), 1, pal.border);
+            self.draw_text_bold(bx + 16, by + 8, "Central de Backup & Restauracao do Sistema", 13, pal.text, bw - 32);
+            self.draw_text_aa(bx + 16, by + 27, "Protege CONFIG.INI, REGISTRY.INI, OOBE.INI e AGENDA.INI em C:\\YASMIN\\BACKUP\\", 10, pal.text_muted, bw - 32);
+        } else {
+            self.fill_vgrad(bx + 1, by + 1, bw.saturating_sub(2), 48, (24, 118, 92), (14, 74, 58));
+            self.draw_text_bold(bx + 16, by + 8, "Central de Backup & Restauracao do Sistema", 13, (255, 255, 255), bw - 32);
+            self.draw_text_aa(bx + 16, by + 27, "Protege CONFIG.INI, REGISTRY.INI, OOBE.INI e AGENDA.INI em C:\\YASMIN\\BACKUP\\", 10, (206, 250, 236), bw - 32);
+        }
 
-        let (bg, st_fg, card_bg, card_fg, sub_fg) = if self.dark_theme {
+        let (bg, st_fg, card_bg, card_fg, sub_fg) = if modern {
+            (pal.window_bg, pal.accent, pal.surface, pal.text, pal.text_muted)
+        } else if self.dark_theme {
             ((20, 26, 36), (126, 232, 196), (30, 40, 54), (222, 240, 234), (156, 186, 176))
         } else {
             ((246, 251, 250), (20, 74, 58), (232, 244, 240), (22, 62, 52), (54, 88, 78))

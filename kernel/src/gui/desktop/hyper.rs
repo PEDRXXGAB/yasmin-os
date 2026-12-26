@@ -456,8 +456,11 @@ impl Desktop {
         self.fill_aurora_round_rect(r.x, r.y, r.w, r.h, (58, 64, 96), 210, 22);
         self.fill_aurora_round_rect(r.x + 1, r.y + 1, r.w - 2, r.h - 2, (28, 30, 44), 248, 21);
 
-        // Top compact header: user pill + Compat/Dev pill + settings gear + power button
-        self.draw_text_bold(r.x + 18, r.y + 14, &self.user_name, 12, (238, 240, 250), 96);
+        // Top compact header: user pill + Privac. + Compat/Dev pill + settings gear + lock button
+        self.draw_text_bold(r.x + 18, r.y + 14, &self.user_name, 12, (238, 240, 250), 62);
+        let prv_x = r.x + r.w - 206;
+        self.fill_aurora_round_rect(prv_x, r.y + 10, 56, 24, (46, 68, 78), 255, 12);
+        self.draw_text_bold(prv_x + 9, r.y + 15, "Privac.", 10, (212, 244, 238), 44);
         let cmp_x = r.x + r.w - 144;
         self.fill_aurora_round_rect(cmp_x, r.y + 10, 58, 24, (54, 62, 96), 255, 12);
         self.draw_text_bold(cmp_x + 8, r.y + 15, "Compat.", 10, (226, 232, 252), 46);
@@ -581,14 +584,17 @@ impl Desktop {
             }
         }
 
-        // Bottom direct shell switcher pills: Aero | Aurora
+        // Bottom direct switcher pills: Aero | Aurora | Backup
         let sy = r.y + r.h - 38;
-        let sw = (r.w - 40) / 2;
-        self.fill_aurora_round_rect(r.x + 14, sy, sw, 26, (44, 48, 70), 255, 13);
-        self.draw_text_bold(r.x + 42, sy + 6, "Ir p/ Aero", 10, (230, 234, 248), sw - 36);
-        let ax = r.x + 24 + sw;
-        self.fill_aurora_round_rect(ax, sy, sw, 26, (44, 48, 70), 255, 13);
-        self.draw_text_bold(ax + 38, sy + 6, "Ir p/ Aurora", 10, (230, 234, 248), sw - 36);
+        let third = (r.w - 44) / 3;
+        self.fill_aurora_round_rect(r.x + 14, sy, third, 26, (44, 48, 70), 255, 13);
+        self.draw_text_bold(r.x + 30, sy + 6, "Aero", 10, (230, 234, 248), third - 20);
+        let ax = r.x + 22 + third;
+        self.fill_aurora_round_rect(ax, sy, third, 26, (44, 48, 70), 255, 13);
+        self.draw_text_bold(ax + 24, sy + 6, "Aurora", 10, (230, 234, 248), third - 20);
+        let bkx = r.x + 30 + third * 2;
+        self.fill_aurora_round_rect(bkx, sy, third, 26, pal.accent_soft, 255, 13);
+        self.draw_text_bold(bkx + 20, sy + 6, "Backup", 10, (238, 242, 255), third - 20);
     }
 
     /// Handle left clicks on Hyper chrome (top bar, quick settings, drawer, dock, widgets).
@@ -655,19 +661,25 @@ impl Desktop {
                     self.open_puter_registry(super::puter_registry::RegistryTab::ServicesDrop, sh);
                     return Some(ClickAction::None);
                 }
-                // Direct shell switcher pills: Aero | Aurora
+                // Direct switcher pills: Aero | Aurora | Backup
                 let sy = r.y + r.h - 38;
                 if my >= sy && my < sy + 26 {
-                    let sw = (r.w - 40) / 2;
-                    if mx >= r.x + 14 && mx < r.x + 14 + sw {
+                    let third = (r.w - 44) / 3;
+                    if mx >= r.x + 14 && mx < r.x + 14 + third {
                         self.hyper_notif_open = false;
                         self.set_desktop_shell(super::DesktopShell::Aero, sh);
                         return Some(ClickAction::None);
                     }
-                    let ax = r.x + 24 + sw;
-                    if mx >= ax && mx < ax + sw {
+                    let ax = r.x + 22 + third;
+                    if mx >= ax && mx < ax + third {
                         self.hyper_notif_open = false;
                         self.set_desktop_shell(super::DesktopShell::Aurora, sh);
+                        return Some(ClickAction::None);
+                    }
+                    let bkx = r.x + 30 + third * 2;
+                    if mx >= bkx && mx < bkx + third {
+                        self.hyper_notif_open = false;
+                        self.open_or_focus(WindowId::RestoreApp, sh);
                         return Some(ClickAction::None);
                     }
                 }
@@ -682,11 +694,17 @@ impl Desktop {
         if self.hyper_quick_open {
             let r = self.hyper_quick_rect();
             if mx >= r.x && mx < r.x + r.w && my >= r.y && my < r.y + r.h {
-                // Header Compat/Dev Center, settings & lock buttons
+                // Header Privac. (Pledge/Unveil), Compat/Dev Center, settings & lock buttons
                 if my >= r.y + 8 && my < r.y + 36 {
+                    let prv_x = r.x + r.w - 206;
                     let cmp_x = r.x + r.w - 144;
                     let cfg_x = r.x + r.w - 78;
                     let pwr_x = r.x + r.w - 44;
+                    if mx >= prv_x && mx < prv_x + 56 {
+                        self.hyper_quick_open = false;
+                        self.open_extra_tool(super::serenity_extra::ExtraTab::PledgeUnveil, sh);
+                        return Some(ClickAction::None);
+                    }
                     if mx >= cmp_x && mx < cmp_x + 58 {
                         self.hyper_quick_open = false;
                         self.open_dev_center(super::puter_pack::DevTab::SdkSyscalls, sh);
