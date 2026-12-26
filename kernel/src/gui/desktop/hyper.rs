@@ -82,8 +82,8 @@ impl Desktop {
 
     /// Bounding rectangle of the top-right Quick Settings pill popup.
     pub(super) fn hyper_quick_rect(&self) -> WindowRect {
-        let w = 292usize.min(self.width.saturating_sub(24));
-        let h = 278usize;
+        let w = 296usize.min(self.width.saturating_sub(24));
+        let h = 314usize;
         let x = self.width.saturating_sub(w + 12);
         let y = HYPER_TOP_H + 8;
         WindowRect { x, y, w, h }
@@ -133,10 +133,10 @@ impl Desktop {
         let cw = 216usize;
         let dt = rtc::now();
 
-        // Card 1: Clock & Date / Next
+        // Card 1: Clock & Date / Next (hairline border + Material You dark surface)
         let c1_h = 122usize;
-        self.fill_aurora_round_rect(x, y, cw, c1_h, (24, 28, 44), 220, 18);
-        self.fill_aurora_round_rect(x + 1, y + 1, cw - 2, c1_h - 2, (28, 32, 50), 224, 17);
+        self.fill_aurora_round_rect(x, y, cw, c1_h, (66, 74, 108), 160, 18);
+        self.fill_aurora_round_rect(x + 1, y + 1, cw - 2, c1_h - 2, (26, 30, 48), 228, 17);
         let time_str = format!("{:02}:{:02}", dt.hour, dt.minute);
         let date_str = format!("{:02}/{:02}/{:04}", dt.day, dt.month, dt.year);
         self.draw_text_bold(x + 18, y + 16, "AGORA", 10, (158, 178, 255), 80);
@@ -149,7 +149,8 @@ impl Desktop {
         // Card 2: System & Battery status
         let y2 = y + c1_h + 14;
         let c2_h = 104usize;
-        self.fill_aurora_round_rect(x, y2, cw, c2_h, (24, 28, 44), 220, 18);
+        self.fill_aurora_round_rect(x, y2, cw, c2_h, (66, 74, 108), 160, 18);
+        self.fill_aurora_round_rect(x + 1, y2 + 1, cw - 2, c2_h - 2, (26, 30, 48), 228, 17);
         self.draw_text_bold(x + 18, y2 + 14, "SISTEMA", 10, (158, 178, 255), 80);
         let bat = match self.network.radio.battery {
             Battery::Reading { percent, .. } => percent as usize,
@@ -166,7 +167,8 @@ impl Desktop {
         // Card 3: Quick action pills
         let y3 = y2 + c2_h + 14;
         let c3_h = 112usize;
-        self.fill_aurora_round_rect(x, y3, cw, c3_h, (24, 28, 44), 220, 18);
+        self.fill_aurora_round_rect(x, y3, cw, c3_h, (66, 74, 108), 160, 18);
+        self.fill_aurora_round_rect(x + 1, y3 + 1, cw - 2, c3_h - 2, (26, 30, 48), 228, 17);
         self.draw_text_bold(x + 18, y3 + 14, "ATALHOS", 10, (158, 178, 255), 80);
         let pills = [("Arquivos", 0usize), ("Terminal", 1), ("Loja", 2), ("Config.", 3)];
         for (i, (label, _)) in pills.iter().enumerate() {
@@ -296,18 +298,23 @@ impl Desktop {
         self.fill_aurora_round_rect(r.x, r.y, r.w, r.h, (26, 28, 42), 244, 24);
         self.fill_aurora_round_rect(r.x + 1, r.y + 1, r.w - 2, r.h - 2, (32, 35, 52), 240, 23);
 
-        // Capsule search bar
+        // Capsule search bar with clear button when active
         let sb_x = r.x + 20;
         let sb_y = r.y + 18;
         let sb_w = r.w - 40;
         self.fill_aurora_round_rect(sb_x, sb_y, sb_w, 38, (46, 50, 74), 255, 19);
         let search_txt = if self.start_search.is_empty() {
-            "Pesquisar apps e mais..."
+            alloc::string::String::from("Pesquisar apps e mais...")
         } else {
-            &self.start_search
+            format!("{}|", self.start_search)
         };
         let search_col = if self.start_search.is_empty() { (168, 176, 204) } else { (242, 244, 252) };
-        self.draw_text_aa(sb_x + 18, sb_y + 11, search_txt, 13, search_col, sb_w - 36);
+        self.draw_text_aa(sb_x + 18, sb_y + 11, &search_txt, 13, search_col, sb_w - 64);
+        if !self.start_search.is_empty() {
+            let cx = sb_x + sb_w - 30;
+            self.fill_aurora_round_rect(cx, sb_y + 7, 24, 24, (72, 78, 112), 255, 12);
+            self.draw_text_bold(cx + 8, sb_y + 11, "x", 12, (240, 242, 252), 14);
+        }
 
         // 4 x 4 circular app grid filtered live by `self.start_search`
         let cols = 4usize;
@@ -363,12 +370,22 @@ impl Desktop {
     /// Draw the Material You Quick Settings pill popup (top-right, like Googlebook OS).
     pub(super) fn draw_hyper_quick_settings(&mut self) {
         let r = self.hyper_quick_rect();
-        self.fill_aurora_round_rect(r.x, r.y + 4, r.w, r.h, (0, 0, 0), 110, 22);
-        self.fill_aurora_round_rect(r.x, r.y, r.w, r.h, (28, 30, 44), 246, 22);
+        self.fill_aurora_round_rect(r.x, r.y + 4, r.w, r.h, (0, 0, 0), 118, 22);
+        self.fill_aurora_round_rect(r.x, r.y, r.w, r.h, (58, 64, 96), 210, 22);
+        self.fill_aurora_round_rect(r.x + 1, r.y + 1, r.w - 2, r.h - 2, (28, 30, 44), 248, 21);
+
+        // Top compact header: user pill + settings gear + power button
+        self.draw_text_bold(r.x + 18, r.y + 14, &self.user_name, 12, (238, 240, 250), 150);
+        let cfg_x = r.x + r.w - 78;
+        self.fill_aurora_round_rect(cfg_x, r.y + 10, 28, 24, (48, 52, 76), 255, 12);
+        self.draw_text_bold(cfg_x + 8, r.y + 14, "*", 12, (226, 232, 252), 14);
+        let pwr_x = r.x + r.w - 44;
+        self.fill_aurora_round_rect(pwr_x, r.y + 10, 28, 24, (92, 42, 54), 255, 12);
+        self.draw_text_bold(pwr_x + 9, r.y + 14, "!", 12, (255, 210, 218), 14);
 
         // Thick pill Volume slider
         let sx = r.x + 16;
-        let sy = r.y + 18;
+        let sy = r.y + 46;
         let sw = r.w - 32;
         self.fill_aurora_round_rect(sx, sy, sw, 30, (48, 52, 76), 255, 15);
         let vol_now = audio::volume();
@@ -389,7 +406,7 @@ impl Desktop {
         let tw = (r.w - 42) / 2;
         for (i, (label, active)) in toggles.iter().enumerate() {
             let tx = r.x + 16 + (i % 2) * (tw + 10);
-            let ty = r.y + 62 + (i / 2) * 52;
+            let ty = r.y + 90 + (i / 2) * 52;
             let bg = if *active { (176, 192, 255) } else { (46, 50, 72) };
             let fg = if *active { (20, 22, 36) } else { (234, 238, 248) };
             self.fill_aurora_round_rect(tx, ty, tw, 42, bg, 255, 21);
@@ -398,7 +415,16 @@ impl Desktop {
 
         // Bottom shell switcher pill
         let by = r.y + r.h - 46;
-        self.fill_aurora_round_rect(r.x + 16, by, r.w - 32, 32, (62, 72, 118), 255, 16);
+        let b_hot = self.cursor_x >= r.x + 16 && self.cursor_x < r.x + r.w - 16 && self.cursor_y >= by && self.cursor_y < by + 32;
+        self.fill_aurora_round_rect(
+            r.x + 16,
+            by,
+            r.w - 32,
+            32,
+            if b_hot { (84, 98, 158) } else { (62, 72, 118) },
+            255,
+            16,
+        );
         self.draw_text_bold(r.x + 42, by + 9, "Trocar p/ Aero (via Config.)", 11, (238, 240, 252), r.w - 60);
     }
 
@@ -423,9 +449,24 @@ impl Desktop {
         if self.hyper_quick_open {
             let r = self.hyper_quick_rect();
             if mx >= r.x && mx < r.x + r.w && my >= r.y && my < r.y + r.h {
+                // Header settings & lock/power buttons
+                if my >= r.y + 8 && my < r.y + 36 {
+                    let cfg_x = r.x + r.w - 78;
+                    let pwr_x = r.x + r.w - 44;
+                    if mx >= cfg_x && mx < cfg_x + 28 {
+                        self.hyper_quick_open = false;
+                        self.open_or_focus(WindowId::ControlPanel, sh);
+                        return Some(ClickAction::None);
+                    }
+                    if mx >= pwr_x && mx < pwr_x + 28 {
+                        self.hyper_quick_open = false;
+                        self.lock_session(sh);
+                        return Some(ClickAction::None);
+                    }
+                }
                 // Volume slider
                 let sx = r.x + 16;
-                let sy = r.y + 18;
+                let sy = r.y + 46;
                 let sw = r.w - 32;
                 if my >= sy && my < sy + 30 && mx >= sx && mx < sx + sw {
                     let pct = ((mx - sx) * 100 / sw.max(1)).min(100) as u8;
@@ -437,7 +478,7 @@ impl Desktop {
                 let tw = (r.w - 42) / 2;
                 for i in 0..6 {
                     let tx = r.x + 16 + (i % 2) * (tw + 10);
-                    let ty = r.y + 62 + (i / 2) * 52;
+                    let ty = r.y + 90 + (i / 2) * 52;
                     if mx >= tx && mx < tx + tw && my >= ty && my < ty + 42 {
                         self.hyper_quick_open = false;
                         match i {
@@ -476,6 +517,18 @@ impl Desktop {
         if self.menu_open {
             let r = self.hyper_drawer_rect();
             if mx >= r.x && mx < r.x + r.w && my >= r.y && my < r.y + r.h {
+                // Clear search [x] button
+                if !self.start_search.is_empty() {
+                    let sb_x = r.x + 20;
+                    let sb_y = r.y + 18;
+                    let sb_w = r.w - 40;
+                    let cx = sb_x + sb_w - 30;
+                    if mx >= cx && mx < cx + 24 && my >= sb_y + 7 && my < sb_y + 31 {
+                        self.start_search.clear();
+                        self.redraw_all(sh);
+                        return Some(ClickAction::None);
+                    }
+                }
                 let cols = 4usize;
                 let cell_w = (r.w - 36) / cols;
                 let cell_h = 80usize;

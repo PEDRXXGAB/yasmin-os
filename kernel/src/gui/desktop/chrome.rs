@@ -7,7 +7,7 @@ use crate::shell::Shell;
 
 impl Desktop {
     pub(super) fn window_top_chrome_h(&self, id: WindowId) -> usize {
-        if self.is_aurora() {
+        if self.is_aurora() || self.is_hyper() {
             match id {
                 WindowId::Explorer | WindowId::SysMonitor => 68,
                 _ => 34,
@@ -274,13 +274,13 @@ impl Desktop {
 
     pub(super) fn draw_vista_command_bar(&mut self, bx: usize, by: usize, bw: usize, text: &str) {
         let h = 26usize;
-        if self.is_aurora() {
+        if self.is_aurora() || self.is_hyper() {
             let pal = self.ui_palette();
             self.fill_rect(bx + 1, by + 1, bw.saturating_sub(2), h, pal.header);
             self.fill_rect(bx + 1, by + h, bw.saturating_sub(2), 1, pal.border);
             self.draw_text_aa(bx + 14, by + 6, text, super::aurora::metrics::FONT_BODY, pal.text, bw.saturating_sub(48));
             let (qx, qy) = (bx + bw.saturating_sub(24), by + 6);
-            self.fill_rect(qx, qy, 16, 16, pal.accent);
+            self.fill_aurora_round_rect(qx, qy, 16, 16, pal.accent, 255, if self.is_hyper() { 8 } else { 3 });
             self.draw_text_bold(qx + 5, qy + 1, "?", 11, (255, 255, 255), 10);
             return;
         }
