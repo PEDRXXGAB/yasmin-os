@@ -411,6 +411,7 @@ impl Desktop {
         let cy = r.y + 7;
         if mx >= cx && mx < cx + 22 && my >= cy && my < cy + 20 {
             self.dev_center.tab = None;
+            self.dev_center.status.clear();
             self.redraw_all(sh);
             return true;
         }
@@ -463,6 +464,7 @@ impl Desktop {
         match ev {
             KeyEvent::Escape => {
                 self.dev_center.tab = None;
+                self.dev_center.status.clear();
                 self.redraw_all(sh);
             }
             KeyEvent::Tab => {

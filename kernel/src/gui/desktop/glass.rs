@@ -44,11 +44,27 @@ impl Desktop {
             let border_col = if active { pal.border_focus } else { pal.border };
             let head_col = if active { pal.header } else { pal.window_bg };
             let radius = if max { 0 } else { 4 };
-            // Titlebar + flat Breeze borders
+            // Titlebar + flat Breeze borders (fast path: skip rrect_coverage on interior pixels)
             for j in 0..h_vis {
                 let is_top_bar = j < top;
                 let is_bottom = j + 1 == h_vis || j + 8 >= r.h;
                 let edge_only = !is_top_bar && !is_bottom && r.w >= 16;
+                let in_corner_y = radius > 0 && (j < radius as usize || j + (radius as usize) >= r.h);
+                if !in_corner_y && is_top_bar && r.w >= 2 {
+                    let row_col = if j == 0 {
+                        border_col
+                    } else if j == top.saturating_sub(1) {
+                        pal.border
+                    } else {
+                        head_col
+                    };
+                    self.put_px(r.x, r.y + j, border_col.0, border_col.1, border_col.2);
+                    if r.w > 2 {
+                        self.fill_rect(r.x + 1, r.y + j, r.w - 2, 1, row_col);
+                    }
+                    self.put_px(r.x + r.w - 1, r.y + j, border_col.0, border_col.1, border_col.2);
+                    continue;
+                }
                 let count = if edge_only { 16 } else { r.w };
                 for i in 0..count {
                     let dx = if edge_only && i >= 8 { r.w - 16 + i } else { i };

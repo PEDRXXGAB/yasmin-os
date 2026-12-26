@@ -402,6 +402,12 @@ impl Desktop {
             } else {
                 gfx::lerp_rgb((52, 36, 86), (20, 18, 34), (y * 255 / ch_box) as u32)
             };
+            if aurora && y >= 10 && y + 10 < ch_box && cw_box > 2 {
+                self.blend_px(cx, cy + y, 61, 174, 233, 230);
+                self.fill_rect_alpha(cx + 1, cy + y, cw_box - 2, 1, shade, 226);
+                self.blend_px(cx + cw_box - 1, cy + y, 61, 174, 233, 230);
+                continue;
+            }
             for x in 0..cw_box {
                 let coverage = gfx::rrect_coverage(x as i32, y as i32, cw_box as i32, ch_box as i32, if aurora { 10 } else { 19 }, if aurora { 10 } else { 19 });
                 if coverage == 0 { continue; }

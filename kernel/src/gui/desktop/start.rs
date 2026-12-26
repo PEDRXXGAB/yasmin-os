@@ -243,6 +243,14 @@ impl Desktop {
                 true,
             );
             for j in 0..h {
+                let in_corner_y = j < 6 || j + 6 >= h;
+                if !in_corner_y && w > 2 {
+                    let row_col = if j <= 2 { pal.accent } else { pal.window_bg };
+                    self.blend_px(x, y + j, pal.border.0, pal.border.1, pal.border.2, 246);
+                    self.fill_rect_alpha(x + 1, y + j, w - 2, 1, row_col, 246);
+                    self.blend_px(x + w - 1, y + j, pal.border.0, pal.border.1, pal.border.2, 246);
+                    continue;
+                }
                 for i in 0..w {
                     let cov = gfx::rrect_coverage(i as i32, j as i32, w as i32, h as i32, 6, 2);
                     if cov == 0 {

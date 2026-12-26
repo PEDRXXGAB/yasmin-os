@@ -193,10 +193,30 @@ impl Desktop {
     pub(super) fn apply_shell_default_wallpaper(&mut self) {
         let (w, h) = (self.width, self.height);
         if self.is_aurora() {
+            let w_i = w as i32;
+            let w_max = w.max(1);
+            let h_max = h.max(1);
             for y in 0..h {
                 let row = y * w;
+                let ty = (y * 255 / h_max) as u32;
+                let y_i = y as i32;
+                let y4 = y_i * 4;
+                let y3_minus_w = y_i * 3 - w_i;
                 for x in 0..w {
-                    let (r, g, b) = aurora_wallpaper_pixel(x, y, w, h);
+                    let tx = (x * 255 / w_max) as u32;
+                    let base = crate::gui::gfx::lerp_rgb((18, 28, 52), (32, 86, 138), (tx * 2 + ty * 3) / 5);
+                    let diag1 = (x as i32 * 3 - y4).abs();
+                    let c1 = if diag1 < 220 {
+                        crate::gui::gfx::lerp_rgb(base, (61, 174, 233), ((220 - diag1) as u32 * 62) / 220)
+                    } else {
+                        base
+                    };
+                    let diag2 = ((w_i - x as i32) * 2 + y3_minus_w).abs();
+                    let (r, g, b) = if diag2 < 260 {
+                        crate::gui::gfx::lerp_rgb(c1, (128, 86, 204), ((260 - diag2) as u32 * 44) / 260)
+                    } else {
+                        c1
+                    };
                     self.bg_buf[row + x] = super::pack_rgb24(r, g, b);
                 }
             }

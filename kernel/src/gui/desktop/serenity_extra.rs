@@ -400,6 +400,7 @@ impl Desktop {
         let cy = r.y + 7;
         if mx >= cx && mx < cx + 22 && my >= cy && my < cy + 20 {
             self.serenity_extra.tab = None;
+            self.serenity_extra.status.clear();
             self.redraw_all(sh);
             return true;
         }
@@ -511,6 +512,7 @@ impl Desktop {
         match ev {
             KeyEvent::Escape => {
                 self.serenity_extra.tab = None;
+                self.serenity_extra.status.clear();
                 self.redraw_all(sh);
             }
             KeyEvent::Tab => {
