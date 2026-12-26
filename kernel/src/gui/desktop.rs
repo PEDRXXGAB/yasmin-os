@@ -618,6 +618,7 @@ pub struct Desktop {
     pub aurora_floating_panel: bool,
     pub aurora_accent: usize,
     pub(super) hyper_quick_open: bool,
+    pub(super) hyper_widgets_hidden: bool,
     serenity_tab: Option<serenity_pack::SerenityTab>,
     serenity_space: Vec<(String, u64, bool)>,
     serenity_status: String,
@@ -925,6 +926,7 @@ impl Desktop {
             aurora_floating_panel: true,
             aurora_accent: 0,
             hyper_quick_open: false,
+            hyper_widgets_hidden: false,
             serenity_tab: None,
             serenity_space: Vec::new(),
             serenity_status: String::new(),
@@ -1802,7 +1804,9 @@ impl Desktop {
         self.restore_wallpaper_rect(0, 0, self.width, if self.is_hyper() { self.height } else { self.bar_y });
         if self.is_hyper() {
             if !self.has_maximized_window() {
-                self.draw_hyper_widgets();
+                if !self.hyper_widgets_hidden {
+                    self.draw_hyper_widgets();
+                }
                 self.draw_hyper_right_icons();
             }
             let (order, n) = self.snapshot_z_order();

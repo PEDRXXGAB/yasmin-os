@@ -288,29 +288,45 @@ pub fn aurora_wallpaper_pixel(x: usize, y: usize, w: usize, h: usize) -> (u8, u8
     crate::gui::gfx::lerp_rgb(color, (7, 11, 24), shade)
 }
 
-/// Procedural Googlebook OS-inspired Hyper wallpaper: deep midnight blue-obsidian
-/// with a luminous sweeping prismatic light wedge (integer-only, zero heap).
+/// 4 Material You dynamic presets for the Hyper (Googlebook OS) shell.
+/// Tuple: (label, accent, hover, soft_dark, bg_top, bg_bot, ribbon_a, ribbon_b, ribbon_c).
+pub const HYPER_THEMES: [(
+    &str,
+    (u8, u8, u8),
+    (u8, u8, u8),
+    (u8, u8, u8),
+    (u8, u8, u8),
+    (u8, u8, u8),
+    (u8, u8, u8),
+    (u8, u8, u8),
+    (u8, u8, u8),
+); 4] = [
+    ("Prismático", (158, 178, 255), (186, 200, 255), (56, 68, 112), (8, 12, 28), (18, 26, 56), (36, 92, 232), (38, 198, 218), (244, 152, 62)),
+    ("Oceano", (120, 224, 240), (156, 236, 248), (34, 82, 102), (6, 16, 26), (12, 42, 64), (16, 98, 152), (32, 198, 214), (96, 236, 198)),
+    ("Lavanda", (198, 164, 255), (218, 192, 255), (72, 50, 116), (14, 10, 28), (36, 20, 62), (96, 56, 206), (168, 92, 236), (236, 118, 192)),
+    ("Sunset", (255, 182, 132), (255, 206, 168), (102, 58, 42), (18, 10, 22), (48, 20, 32), (168, 56, 78), (238, 116, 58), (252, 196, 76)),
+];
+
+/// Procedural Googlebook OS-inspired Hyper wallpaper with dynamic Material You theme variant.
 #[inline]
-pub fn hyper_wallpaper_pixel(x: usize, y: usize, w: usize, h: usize) -> (u8, u8, u8) {
+pub fn hyper_wallpaper_pixel_variant(x: usize, y: usize, w: usize, h: usize, variant: usize) -> (u8, u8, u8) {
+    let (_, _, _, _, bg_top, bg_bot, rib_a, rib_b, rib_c) = HYPER_THEMES[variant % HYPER_THEMES.len()];
     let w = w.max(1);
     let h = h.max(1);
     let nx = (x.min(w - 1) as u32 * 1024) / w as u32;
     let ny = (y.min(h - 1) as u32 * 1024) / h as u32;
-    // Deep midnight base gradient
-    let mut color = crate::gui::gfx::lerp_rgb((8, 12, 28), (18, 26, 56), (nx * 40 + ny * 90) / 1024);
+    let mut color = crate::gui::gfx::lerp_rgb(bg_top, bg_bot, (nx * 40 + ny * 90) / 1024);
 
-    // Sweeping prismatic beam from bottom-left/center up to top-right
+    // Sweeping prismatic beam from bottom-center up to top-right
     let beam_center = 640i32 - (ny as i32 * 240 / 1024);
     let dx = nx as i32 - beam_center;
     let width = 120 + (ny as i32 * 240 / 1024);
     if dx.abs() < width {
         let t = ((dx + width) * 255 / (width * 2).max(1)).clamp(0, 255) as u32;
-        let prism = if t < 96 {
-            crate::gui::gfx::lerp_rgb((36, 92, 232), (38, 198, 218), t * 255 / 96)
-        } else if t < 176 {
-            crate::gui::gfx::lerp_rgb((38, 198, 218), (250, 206, 68), (t - 96) * 255 / 80)
+        let prism = if t < 128 {
+            crate::gui::gfx::lerp_rgb(rib_a, rib_b, t * 255 / 128)
         } else {
-            crate::gui::gfx::lerp_rgb((250, 206, 68), (238, 86, 58), (t - 176) * 255 / 80)
+            crate::gui::gfx::lerp_rgb(rib_b, rib_c, (t - 128) * 255 / 128)
         };
         let dist = dx.unsigned_abs() as u32;
         let edge_fade = (width as u32 - dist) * 255 / (width as u32).max(1);
@@ -319,16 +335,15 @@ pub fn hyper_wallpaper_pixel(x: usize, y: usize, w: usize, h: usize) -> (u8, u8,
         color = crate::gui::gfx::lerp_rgb(color, prism, strength.min(235));
     }
 
-    // Subtle soft blue glow behind left widget area
+    // Subtle soft glow behind left widget column tinted by theme
     let gdx = nx.abs_diff(180);
     let gdy = ny.abs_diff(340);
     let gd = gdx + gdy;
     if gd < 420 {
         let k = (420 - gd) * 42 / 420;
-        color = crate::gui::gfx::lerp_rgb(color, (48, 88, 198), k);
+        color = crate::gui::gfx::lerp_rgb(color, rib_a, k);
     }
 
-    // Soft vignette at extreme edges for high icon/widget contrast
     let edge = nx.min(1024 - nx).min(ny.min(1024 - ny));
     if edge < 140 {
         let shade = (140 - edge) * 34 / 140;
@@ -337,19 +352,27 @@ pub fn hyper_wallpaper_pixel(x: usize, y: usize, w: usize, h: usize) -> (u8, u8,
     color
 }
 
+/// Procedural Googlebook OS-inspired Hyper wallpaper (default Prismático variant).
+#[allow(dead_code)]
+#[inline]
+pub fn hyper_wallpaper_pixel(x: usize, y: usize, w: usize, h: usize) -> (u8, u8, u8) {
+    hyper_wallpaper_pixel_variant(x, y, w, h, 0)
+}
+
 impl Desktop {
     /// Apply the default wallpaper matching the active shell (Vista Aurora, KDE Plasma Aurora, or Hyper).
     pub(super) fn apply_shell_default_wallpaper(&mut self) {
         let (w, h) = (self.width, self.height);
         if self.is_hyper() {
+            let variant = self.aurora_accent % HYPER_THEMES.len();
             for y in 0..h {
                 let row = y * w;
                 for x in 0..w {
-                    let (r, g, b) = hyper_wallpaper_pixel(x, y, w, h);
+                    let (r, g, b) = hyper_wallpaper_pixel_variant(x, y, w, h, variant);
                     self.bg_buf[row + x] = super::pack_rgb24(r, g, b);
                 }
             }
-            self.wallpaper_tint = (120, 148, 255);
+            self.wallpaper_tint = HYPER_THEMES[variant].1;
         } else if self.is_aurora() {
             for y in 0..h {
                 let row = y * w;
@@ -381,7 +404,17 @@ impl Desktop {
 
     pub(super) fn ui_palette(&self) -> UiPalette {
         if self.desktop_shell.is_hyper() {
-            UiPalette::hyper(self.dark_theme)
+            let mut pal = UiPalette::hyper(self.dark_theme);
+            let (_, acc, hov, soft_dark, ..) = HYPER_THEMES[self.aurora_accent % HYPER_THEMES.len()];
+            pal.accent = acc;
+            pal.accent_hover = hov;
+            pal.border_focus = acc;
+            pal.accent_soft = if self.dark_theme {
+                soft_dark
+            } else {
+                crate::gui::gfx::lerp_rgb((255, 255, 255), acc, 64)
+            };
+            pal
         } else if self.desktop_shell.is_aurora() {
             let mut pal = UiPalette::aurora(self.dark_theme);
             let (_, acc, hov, soft_dark) = AURORA_ACCENTS[self.aurora_accent % AURORA_ACCENTS.len()];

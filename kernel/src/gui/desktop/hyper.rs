@@ -128,30 +128,32 @@ impl Desktop {
         if self.width < 760 || self.height < 480 {
             return;
         }
+        let pal = self.ui_palette();
         let x = 22usize;
         let y = HYPER_TOP_H + 22;
         let cw = 216usize;
         let dt = rtc::now();
 
-        // Card 1: Clock & Date / Next (hairline border + Material You dark surface)
+        // Card 1: Clock & Date / Next (click opens ClockApp)
         let c1_h = 122usize;
         self.fill_aurora_round_rect(x, y, cw, c1_h, (66, 74, 108), 160, 18);
         self.fill_aurora_round_rect(x + 1, y + 1, cw - 2, c1_h - 2, (26, 30, 48), 228, 17);
         let time_str = format!("{:02}:{:02}", dt.hour, dt.minute);
         let date_str = format!("{:02}/{:02}/{:04}", dt.day, dt.month, dt.year);
-        self.draw_text_bold(x + 18, y + 16, "AGORA", 10, (158, 178, 255), 80);
+        self.draw_text_bold(x + 18, y + 16, "AGORA", 10, pal.accent, 80);
         self.draw_text_bold(x + 18, y + 34, &time_str, 26, (242, 244, 252), 140);
         self.draw_text_aa(x + 18, y + 72, &date_str, 12, (176, 184, 212), 160);
-        // Subtle lavender badge
-        self.fill_aurora_round_rect(x + 18, y + 92, 112, 18, (64, 82, 138), 235, 9);
-        self.draw_text_aa(x + 28, y + 94, "Yasmin Hyper", 10, (232, 238, 255), 96);
+        // Dynamic Material You theme badge
+        let theme_name = super::aurora::HYPER_THEMES[self.aurora_accent % super::aurora::HYPER_THEMES.len()].0;
+        self.fill_aurora_round_rect(x + 18, y + 92, 128, 18, pal.accent_soft, 235, 9);
+        self.draw_text_aa(x + 28, y + 94, &format!("Hyper • {}", theme_name), 10, (238, 242, 255), 112);
 
-        // Card 2: System & Battery status
+        // Card 2: System & Battery status (click opens TaskManager)
         let y2 = y + c1_h + 14;
         let c2_h = 104usize;
         self.fill_aurora_round_rect(x, y2, cw, c2_h, (66, 74, 108), 160, 18);
         self.fill_aurora_round_rect(x + 1, y2 + 1, cw - 2, c2_h - 2, (26, 30, 48), 228, 17);
-        self.draw_text_bold(x + 18, y2 + 14, "SISTEMA", 10, (158, 178, 255), 80);
+        self.draw_text_bold(x + 18, y2 + 14, "SISTEMA", 10, pal.accent, 80);
         let bat = match self.network.radio.battery {
             Battery::Reading { percent, .. } => percent as usize,
             _ => 100,
@@ -160,7 +162,7 @@ impl Desktop {
         self.draw_text_aa(x + 18, y2 + 34, &bat_txt, 12, (234, 238, 250), 160);
         self.fill_aurora_round_rect(x + 18, y2 + 54, cw - 36, 10, (44, 50, 72), 255, 5);
         let fill_w = ((cw - 36) * bat.min(100)) / 100;
-        self.fill_aurora_round_rect(x + 18, y2 + 54, fill_w.max(8), 10, (148, 182, 255), 255, 5);
+        self.fill_aurora_round_rect(x + 18, y2 + 54, fill_w.max(8), 10, pal.accent, 255, 5);
         let mode_lbl = if self.dark_theme { "Tema Escuro ativo" } else { "Tema Claro ativo" };
         self.draw_text_aa(x + 18, y2 + 76, mode_lbl, 11, (168, 176, 204), 180);
 
@@ -169,7 +171,7 @@ impl Desktop {
         let c3_h = 112usize;
         self.fill_aurora_round_rect(x, y3, cw, c3_h, (66, 74, 108), 160, 18);
         self.fill_aurora_round_rect(x + 1, y3 + 1, cw - 2, c3_h - 2, (26, 30, 48), 228, 17);
-        self.draw_text_bold(x + 18, y3 + 14, "ATALHOS", 10, (158, 178, 255), 80);
+        self.draw_text_bold(x + 18, y3 + 14, "ATALHOS", 10, pal.accent, 80);
         let pills = [("Arquivos", 0usize), ("Terminal", 1), ("Loja", 2), ("Config.", 3)];
         for (i, (label, _)) in pills.iter().enumerate() {
             let px = x + 14 + (i % 2) * 96;
@@ -180,11 +182,27 @@ impl Desktop {
                 py,
                 88,
                 26,
-                if hot { (82, 102, 168) } else { (44, 50, 74) },
+                if hot { pal.accent_soft } else { (44, 50, 74) },
                 240,
                 13,
             );
             self.draw_text_aa(px + 14, py + 6, label, 11, (238, 240, 250), 68);
+        }
+
+        // Card 4: Interactive Media / Volume control pill bar (if height permits)
+        let y4 = y3 + c3_h + 14;
+        let c4_h = 56usize;
+        if y4 + c4_h + HYPER_DOCK_H + 18 <= self.height {
+            self.fill_aurora_round_rect(x, y4, cw, c4_h, (66, 74, 108), 160, 18);
+            self.fill_aurora_round_rect(x + 1, y4 + 1, cw - 2, c4_h - 2, (26, 30, 48), 228, 17);
+            let vol = audio::volume();
+            self.fill_aurora_round_rect(x + 12, y4 + 14, 28, 28, (46, 52, 78), 255, 14);
+            self.draw_text_bold(x + 22, y4 + 20, "-", 13, (238, 240, 252), 16);
+            self.draw_text_bold(x + 50, y4 + 21, &format!("Vol {}%", vol), 11, (234, 238, 252), 62);
+            self.fill_aurora_round_rect(x + 114, y4 + 14, 28, 28, (46, 52, 78), 255, 14);
+            self.draw_text_bold(x + 123, y4 + 20, "+", 13, (238, 240, 252), 16);
+            self.fill_aurora_round_rect(x + 150, y4 + 14, 54, 28, pal.accent, 255, 14);
+            self.draw_text_bold(x + 160, y4 + 21, "Mídia", 11, (20, 22, 36), 40);
         }
     }
 
@@ -413,19 +431,34 @@ impl Desktop {
             self.draw_text_bold(tx + 18, ty + 14, label, 12, fg, tw - 28);
         }
 
-        // Bottom shell switcher pill
+        // Bottom row: dynamic Material You Theme cycler + Widgets toggle pill
         let by = r.y + r.h - 46;
-        let b_hot = self.cursor_x >= r.x + 16 && self.cursor_x < r.x + r.w - 16 && self.cursor_y >= by && self.cursor_y < by + 32;
+        let half = (r.w - 40) / 2;
+        let theme_name = super::aurora::HYPER_THEMES[self.aurora_accent % super::aurora::HYPER_THEMES.len()].0;
+        let b1_hot = self.cursor_x >= r.x + 16 && self.cursor_x < r.x + 16 + half && self.cursor_y >= by && self.cursor_y < by + 32;
         self.fill_aurora_round_rect(
             r.x + 16,
             by,
-            r.w - 32,
+            half,
             32,
-            if b_hot { (84, 98, 158) } else { (62, 72, 118) },
+            if b1_hot { (84, 98, 158) } else { (62, 72, 118) },
             255,
             16,
         );
-        self.draw_text_bold(r.x + 42, by + 9, "Trocar p/ Aero (via Config.)", 11, (238, 240, 252), r.w - 60);
+        self.draw_text_bold(r.x + 26, by + 9, theme_name, 11, (238, 240, 252), half - 18);
+        let b2x = r.x + 24 + half;
+        let b2_hot = self.cursor_x >= b2x && self.cursor_x < b2x + half && self.cursor_y >= by && self.cursor_y < by + 32;
+        self.fill_aurora_round_rect(
+            b2x,
+            by,
+            half,
+            32,
+            if !self.hyper_widgets_hidden { (158, 178, 255) } else if b2_hot { (72, 82, 118) } else { (46, 50, 72) },
+            255,
+            16,
+        );
+        let w_lbl = if self.hyper_widgets_hidden { "Widgets: Off" } else { "Widgets: On" };
+        self.draw_text_bold(b2x + 20, by + 9, w_lbl, 11, if !self.hyper_widgets_hidden { (20, 22, 36) } else { (234, 238, 248) }, half - 24);
     }
 
     /// Handle left clicks on Hyper chrome (top bar, quick settings, drawer, dock, widgets).
@@ -499,11 +532,25 @@ impl Desktop {
                         return Some(ClickAction::None);
                     }
                 }
-                // Bottom button: switch to Aero
-                if my >= r.y + r.h - 46 {
-                    self.hyper_quick_open = false;
-                    self.set_desktop_shell(super::DesktopShell::Aero, sh);
-                    return Some(ClickAction::None);
+                // Bottom row: cycle Material You theme OR toggle desktop widgets
+                let by = r.y + r.h - 46;
+                if my >= by && my < by + 32 {
+                    let half = (r.w - 40) / 2;
+                    if mx >= r.x + 16 && mx < r.x + 16 + half {
+                        self.aurora_accent = (self.aurora_accent + 1) % super::aurora::HYPER_THEMES.len();
+                        if self.custom_wallpaper.is_none() && self.active_wallpaper == 0 {
+                            self.apply_shell_default_wallpaper();
+                        }
+                        self.save_theme_to_disk();
+                        self.redraw_all(sh);
+                        return Some(ClickAction::None);
+                    }
+                    let b2x = r.x + 24 + half;
+                    if mx >= b2x && mx < b2x + half {
+                        self.hyper_widgets_hidden = !self.hyper_widgets_hidden;
+                        self.redraw_all(sh);
+                        return Some(ClickAction::None);
+                    }
                 }
                 return Some(ClickAction::None);
             } else {
@@ -612,21 +659,57 @@ impl Desktop {
             return Some(ClickAction::None);
         }
 
-        // 5. Desktop quick-action widget pills & right-side circular icons (when no window maximizes)
+        // 5. Desktop widgets & right-side circular icons (when no window maximizes)
         if !self.has_maximized_window() && self.width >= 760 && self.height >= 480 {
-            let y3 = HYPER_TOP_H + 22 + 122 + 14 + 104 + 14;
-            let x = 22usize;
-            for i in 0..4 {
-                let px = x + 14 + (i % 2) * 96;
-                let py = y3 + 36 + (i / 2) * 34;
-                if mx >= px && mx < px + 88 && my >= py && my < py + 26 {
-                    match i {
-                        0 => { self.explorer.refresh(); self.open_or_focus(WindowId::Explorer, sh); }
-                        1 => self.open_or_focus(WindowId::Console, sh),
-                        2 => self.open_or_focus(WindowId::Store, sh),
-                        _ => self.open_or_focus(WindowId::ControlPanel, sh),
-                    }
+            if !self.hyper_widgets_hidden {
+                let x = 22usize;
+                let y = HYPER_TOP_H + 22;
+                let cw = 216usize;
+                // Card 1: Clock -> ClockApp
+                if mx >= x && mx < x + cw && my >= y && my < y + 122 {
+                    self.open_or_focus(WindowId::ClockApp, sh);
                     return Some(ClickAction::None);
+                }
+                // Card 2: System -> TaskManager
+                let y2 = y + 122 + 14;
+                if mx >= x && mx < x + cw && my >= y2 && my < y2 + 104 {
+                    self.open_or_focus(WindowId::TaskManager, sh);
+                    return Some(ClickAction::None);
+                }
+                // Card 3: Quick action pills
+                let y3 = y2 + 104 + 14;
+                for i in 0..4 {
+                    let px = x + 14 + (i % 2) * 96;
+                    let py = y3 + 36 + (i / 2) * 34;
+                    if mx >= px && mx < px + 88 && my >= py && my < py + 26 {
+                        match i {
+                            0 => { self.explorer.refresh(); self.open_or_focus(WindowId::Explorer, sh); }
+                            1 => self.open_or_focus(WindowId::Console, sh),
+                            2 => self.open_or_focus(WindowId::Store, sh),
+                            _ => self.open_or_focus(WindowId::ControlPanel, sh),
+                        }
+                        return Some(ClickAction::None);
+                    }
+                }
+                // Card 4: Media / Volume bar (-, +, Mídia)
+                let y4 = y3 + 112 + 14;
+                if y4 + 56 + HYPER_DOCK_H + 18 <= self.height && my >= y4 + 14 && my < y4 + 42 {
+                    if mx >= x + 12 && mx < x + 40 {
+                        let v = audio::volume().saturating_sub(10);
+                        audio::set_volume(v);
+                        self.redraw_all(sh);
+                        return Some(ClickAction::None);
+                    }
+                    if mx >= x + 114 && mx < x + 142 {
+                        let v = (audio::volume() + 10).min(100);
+                        audio::set_volume(v);
+                        self.redraw_all(sh);
+                        return Some(ClickAction::None);
+                    }
+                    if mx >= x + 150 && mx < x + 204 {
+                        self.open_or_focus(WindowId::MediaPlayer, sh);
+                        return Some(ClickAction::None);
+                    }
                 }
             }
             // Right-side Googlebook OS circular desktop icons
