@@ -70,12 +70,12 @@ impl UiPalette {
     pub const fn aurora(dark: bool) -> Self {
         if dark {
             Self {
-                window_bg: (35, 38, 41),     // #232629
-                surface: (42, 46, 50),       // #2A2E32
-                surface_alt: (49, 54, 59),   // #31363B
-                header: (49, 54, 59),        // #31363B
-                sidebar: (30, 34, 38),       // #1E2226
-                border: (66, 72, 78),        // #42484E
+                window_bg: (31, 35, 39),     // #1F2327 canvas
+                surface: (42, 47, 52),       // #2A2F34 cards and inputs
+                surface_alt: (55, 61, 67),   // #373D43 raised rows
+                header: (48, 54, 60),        // #30363C title and toolbar
+                sidebar: (25, 29, 33),       // #191D21 navigation rail
+                border: (70, 78, 86),        // #464E56 separation
                 border_focus: (61, 174, 233),// #3DAEE9
                 accent: (61, 174, 233),      // #3DAEE9 Breeze Blue
                 accent_hover: (82, 190, 244),
@@ -84,8 +84,8 @@ impl UiPalette {
                 text_muted: (184, 192, 200), // brighter secondary text on dark surfaces
                 danger: (218, 68, 83),       // #DA4453
                 success: (39, 174, 96),      // #27AE60
-                panel_bg: (27, 30, 34),      // #1B1E22
-                panel_alpha: 218,
+                panel_bg: (23, 27, 31),      // #171B1F
+                panel_alpha: 232,
             }
         } else {
             Self {
@@ -104,7 +104,7 @@ impl UiPalette {
                 danger: (218, 68, 83),       // #DA4453
                 success: (39, 174, 96),      // #27AE60
                 panel_bg: (239, 240, 241),
-                panel_alpha: 224,
+                panel_alpha: 238,
             }
         }
     }
@@ -174,6 +174,7 @@ pub(super) mod metrics {
     pub const FONT_SMALL: u16 = 12;
     pub const FONT_BODY: u16 = 13;
     pub const FONT_TITLE: u16 = 14;
+    pub const FONT_TINY: u16 = 11;
 }
 
 /// Procedural KDE Plasma / Breeze-inspired flowing Aurora wallpaper.

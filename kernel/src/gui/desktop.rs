@@ -641,6 +641,7 @@ pub struct Desktop {
 
     cursor_x: usize,
     cursor_y: usize,
+    pub(super) pointer_pressed: bool,
     last_tray_sig: u64,
 }
 
@@ -935,7 +936,7 @@ impl Desktop {
             start_open_tick: None, start_backdrop: Vec::new(),
             power_options:false, menu_open: false, menu_hover: None, hover_icon: None,
             menu_x: 0, menu_y: bar_y.saturating_sub(menu_h), menu_w, menu_h,
-            cursor_x: w / 2, cursor_y: h / 2,
+            cursor_x: w / 2, cursor_y: h / 2, pointer_pressed: false,
             last_tray_sig: u64::MAX,
         });
         crate::serial_println!("[BOOT] Desktop alocado ({} bytes na heap)", core::mem::size_of::<Self>());

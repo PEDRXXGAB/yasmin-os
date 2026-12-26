@@ -103,9 +103,17 @@ impl Desktop {
             let y = self.bar_y + 2;
             let sz = self.bar_h.saturating_sub(4).max(22);
             let bg = if light > 0 || self.menu_open { pal.accent_soft } else { pal.panel_bg };
-            self.fill_rect_alpha(x, y, sz + 12, sz, bg, if light > 0 || self.menu_open { 235 } else { 190 });
+            self.fill_aurora_round_rect(
+                x,
+                y,
+                sz + 12,
+                sz,
+                bg,
+                if light > 0 || self.menu_open { 235 } else { 190 },
+                super::aurora::metrics::SURFACE_RADIUS,
+            );
             if light > 0 || self.menu_open {
-                self.fill_rect(x, y, sz + 12, 2, pal.accent);
+                self.fill_aurora_round_rect(x + 7, y, sz.saturating_sub(2), 2, pal.accent, 255, 1);
             }
             // Official Yasmin OS logo inside the Aurora Breeze launcher button
             let icon_sz = sz.saturating_sub(4).max(18);

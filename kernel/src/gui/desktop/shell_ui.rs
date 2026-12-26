@@ -11,6 +11,32 @@ impl Desktop {
         [(80,64,34),(92,78,46),(108,94,58)][self.visual.icon_size as usize]
     }
 
+    fn fill_aurora_round_rect(
+        &mut self,
+        x: usize,
+        y: usize,
+        w: usize,
+        h: usize,
+        color: (u8, u8, u8),
+        alpha: u8,
+        radius: i32,
+    ) {
+        if w == 0 || h == 0 { return; }
+        for py in 0..h {
+            for px in 0..w {
+                let coverage = gfx::rrect_coverage(px as i32, py as i32, w as i32, h as i32, radius, radius);
+                if coverage != 0 {
+                    self.blend_px(x + px, y + py, color.0, color.1, color.2,
+                        (u16::from(alpha) * u16::from(coverage) / 255) as u8);
+                }
+            }
+        }
+    }
+
+    pub(super) fn aurora_control_pressed(&self, rect: WindowRect) -> bool {
+        self.is_aurora() && self.pointer_pressed && rect.contains(self.cursor_x, self.cursor_y)
+    }
+
     pub(super) fn icon_rect(&self, idx: usize) -> WindowRect {
         let (ix, iy) = self.icon_positions[idx.min(self.icon_positions.len() - 1)];
         let (w,h,_)=self.icon_metrics();
@@ -67,17 +93,27 @@ impl Desktop {
             if is_hov || is_sel {
                 if self.is_aurora() {
                     let pal = self.ui_palette();
-                    self.fill_rect_alpha(r.x, r.y, r.w, r.h, if is_sel { pal.accent } else { pal.accent_soft }, if is_sel { 88 } else { 62 });
-                    self.fill_rect_alpha(r.x, r.y, r.w, 1, pal.accent, if is_sel { 220 } else { 145 });
-                    self.fill_rect_alpha(r.x, r.y + r.h.saturating_sub(1), r.w, 1, pal.accent, if is_sel { 220 } else { 145 });
-                    self.fill_rect_alpha(r.x, r.y, 1, r.h, pal.accent, if is_sel { 220 } else { 145 });
-                    self.fill_rect_alpha(r.x + r.w.saturating_sub(1), r.y, 1, r.h, pal.accent, if is_sel { 220 } else { 145 });
+                    self.fill_aurora_round_rect(
+                        r.x, r.y, r.w, r.h,
+                        if is_sel { pal.accent } else { pal.accent_soft },
+                        if is_sel { 90 } else { 76 }, 9,
+                    );
                 } else {
                     gfx::draw_yasmin_pill(self.back_buf, self.width, self.height, r.x, r.y, r.w, r.h, is_sel, is_hov, self.dark_theme);
                 }
             }
-            let ix = r.x + (r.w - size) / 2;
-            let iy = r.y + 4;
+            let (ix, iy) = if self.is_aurora() {
+                let tile = size + 8;
+                let tx = r.x + r.w.saturating_sub(tile) / 2;
+                let ty = r.y + 1;
+                let pal = self.ui_palette();
+                self.fill_aurora_round_rect(tx + 1, ty + 2, tile, tile, (0, 0, 0), 52, 9);
+                self.fill_aurora_round_rect(tx, ty, tile, tile, pal.border, 194, 9);
+                self.fill_aurora_round_rect(tx + 1, ty + 1, tile.saturating_sub(2), tile.saturating_sub(2), pal.surface, 226, 8);
+                (tx + 4, ty + 4)
+            } else {
+                (r.x + (r.w - size) / 2, r.y + 4)
+            };
             match i {
                 0 => qoi::blit_fit(self.back_buf, self.width, self.height, &self.theme.logo_orb, ix, iy, size, size),
                 1 => qoi::blit_fit(self.back_buf, self.width, self.height, &self.theme.winapp, ix, iy, size, size),
@@ -108,9 +144,25 @@ impl Desktop {
                 let is_sel = (self.aero.selected_icons & (1u32 << (base_idx + ci))) != 0;
                 let is_hov = self.hover_icon == Some(base_idx + ci);
                 if is_hov || is_sel {
-                    gfx::draw_yasmin_pill(self.back_buf, self.width, self.height, *cx, *cy, w, h, is_sel, is_hov, self.dark_theme);
+                    if self.is_aurora() {
+                        let pal = self.ui_palette();
+                        self.fill_aurora_round_rect(*cx, *cy, w, h, if is_sel { pal.accent } else { pal.accent_soft }, if is_sel { 90 } else { 76 }, 9);
+                    } else {
+                        gfx::draw_yasmin_pill(self.back_buf, self.width, self.height, *cx, *cy, w, h, is_sel, is_hov, self.dark_theme);
+                    }
                 }
-                qoi::blit_fit(self.back_buf, self.width, self.height, &self.theme.logo_orb, *cx+(w-size)/2, *cy+4, size, size);
+                let icon_x = *cx + (w - size) / 2;
+                let icon_y = *cy + 4;
+                if self.is_aurora() {
+                    let tile = size + 8;
+                    let tx = *cx + w.saturating_sub(tile) / 2;
+                    let ty = *cy + 1;
+                    let pal = self.ui_palette();
+                    self.fill_aurora_round_rect(tx + 1, ty + 2, tile, tile, (0, 0, 0), 52, 9);
+                    self.fill_aurora_round_rect(tx, ty, tile, tile, pal.border, 194, 9);
+                    self.fill_aurora_round_rect(tx + 1, ty + 1, tile.saturating_sub(2), tile.saturating_sub(2), pal.surface, 226, 8);
+                }
+                qoi::blit_fit(self.back_buf, self.width, self.height, &self.theme.logo_orb, icon_x, icon_y, size, size);
                 let tw = self.font.measure_width(label, 11);
                 let tx = *cx + w.saturating_sub(tw) / 2;
                 self.draw_text_alpha(tx + 1, *cy + size + 8, label, 11, (8, 16, 26), 140, w);
@@ -222,12 +274,84 @@ impl Desktop {
         }
     }
 
+    fn draw_taskbar_window_icon(&mut self, id: WindowId, rect: WindowRect) {
+        if !self.is_aurora() {
+            let (bix, biy) = ((rect.x + 6) as i32, (rect.y + 4) as i32);
+            match id {
+                WindowId::SysMonitor => qoi::blit_fit(self.back_buf, self.width, self.height, &self.theme.computer, rect.x + 5, rect.y + 4, 18, 18),
+                WindowId::Explorer => qoi::blit_rgba(self.back_buf, self.width, self.height, &self.theme.folder, bix, biy),
+                WindowId::Notepad | WindowId::WordPad | WindowId::CodeEditor | WindowId::PhotoViewer => qoi::blit_rgba(self.back_buf, self.width, self.height, &self.theme.file, bix, biy),
+                WindowId::Console => qoi::blit_rgba(self.back_buf, self.width, self.height, &self.theme.console_mini, bix, biy + 1),
+                WindowId::Personalize => qoi::blit_rgba(self.back_buf, self.width, self.height, &self.theme.control_mini, bix, biy + 1),
+                WindowId::ControlPanel | WindowId::Updater | WindowId::Osk | WindowId::TaskManager | WindowId::DiskManager | WindowId::Firewall | WindowId::ClockApp | WindowId::WeiBench | WindowId::RegEdit | WindowId::HexView | WindowId::DevMgr | WindowId::DefragApp | WindowId::RestoreApp | WindowId::ResMon | WindowId::SchedulerApp | WindowId::Magnifier | WindowId::RunDialog | WindowId::UsersApp => qoi::blit_rgba(self.back_buf, self.width, self.height, &self.theme.control_mini, bix, biy + 1),
+                WindowId::Store | WindowId::MediaPlayer | WindowId::CalcSheet | WindowId::Assistant | WindowId::MailApp | WindowId::VaultApp | WindowId::CalendarApp | WindowId::NewsApp | WindowId::StickyNote | WindowId::SlidesApp | WindowId::PdfReader => qoi::blit_rgba(self.back_buf, self.width, self.height, &self.theme.logo_mini, bix + 1, biy + 1),
+                WindowId::App(slot) => {
+                    let (title, is_win) = crate::gui::app_host::slot_title_and_kind(slot);
+                    let upper = title.to_ascii_uppercase();
+                    if upper.contains("FIREFOX") {
+                        qoi::blit_fit(self.back_buf, self.width, self.height, &self.theme.firefox, rect.x + 5, rect.y + 4, 18, 18);
+                    } else if upper.contains("NETSURF") {
+                        qoi::blit_fit(self.back_buf, self.width, self.height, &self.theme.browser_mini, rect.x + 5, rect.y + 4, 18, 18);
+                    } else if upper.contains("LIBREOFFICE") || upper.contains("WRITER") {
+                        qoi::blit_rgba(self.back_buf, self.width, self.height, &self.theme.file, bix, biy);
+                    } else if is_win {
+                        qoi::blit_rgba(self.back_buf, self.width, self.height, &self.theme.winapp_mini, bix, biy + 1);
+                    } else {
+                        qoi::blit_rgba(self.back_buf, self.width, self.height, &self.theme.logo_mini, bix + 1, biy + 1);
+                    }
+                }
+            }
+            return;
+        }
+        let icon: &qoi::RgbaImage = match id {
+            WindowId::SysMonitor => &self.theme.computer,
+            WindowId::Explorer => &self.theme.folder,
+            WindowId::Notepad | WindowId::WordPad | WindowId::CodeEditor => &self.theme.file,
+            WindowId::Console => &self.theme.console_mini,
+            WindowId::Personalize => &self.theme.control_mini,
+            WindowId::PhotoViewer => &self.theme.file,
+            WindowId::ControlPanel | WindowId::Updater | WindowId::Osk | WindowId::TaskManager
+            | WindowId::DiskManager | WindowId::Firewall | WindowId::ClockApp | WindowId::WeiBench
+            | WindowId::RegEdit | WindowId::HexView | WindowId::DevMgr | WindowId::DefragApp
+            | WindowId::RestoreApp | WindowId::ResMon | WindowId::SchedulerApp | WindowId::Magnifier
+            | WindowId::RunDialog | WindowId::UsersApp => &self.theme.control_mini,
+            WindowId::Store | WindowId::MediaPlayer | WindowId::CalcSheet | WindowId::Assistant
+            | WindowId::MailApp | WindowId::VaultApp | WindowId::CalendarApp | WindowId::NewsApp
+            | WindowId::StickyNote | WindowId::SlidesApp | WindowId::PdfReader => &self.theme.logo_mini,
+            WindowId::App(slot) => {
+                let (title, is_win) = crate::gui::app_host::slot_title_and_kind(slot);
+                let upper = title.to_ascii_uppercase();
+                if upper.contains("FIREFOX") {
+                    &self.theme.firefox
+                } else if upper.contains("NETSURF") {
+                    &self.theme.browser_mini
+                } else if upper.contains("LIBREOFFICE") || upper.contains("WRITER") {
+                    &self.theme.file
+                } else if is_win {
+                    &self.theme.winapp_mini
+                } else {
+                    &self.theme.logo_mini
+                }
+            }
+        };
+        let size = 20usize.min(rect.h.saturating_sub(2));
+        let x = rect.x + 6;
+        let y = rect.y + rect.h.saturating_sub(size) / 2;
+        qoi::blit_fit(self.back_buf, self.width, self.height, icon, x, y, size, size);
+    }
+
     pub(super) fn taskbar_button_rect(&self, idx: usize) -> WindowRect {
         let count=self.taskbar_order.len().max(1);
-        let stride=(self.width.saturating_sub(Self::TRAY_W+211)/count).min(171);
+        let aurora = self.is_aurora();
+        let start_x = if aurora {
+            6 + self.bar_h.saturating_sub(4).max(22) + 12 + super::aurora::metrics::SPACE_2
+        } else { 154 };
+        let reserved = if aurora { Self::TRAY_W + 52 + start_x } else { Self::TRAY_W + 211 };
+        let max_stride = if aurora { 184 } else { 171 };
+        let stride=(self.width.saturating_sub(reserved)/count).min(max_stride);
         let btn_w=stride.saturating_sub(2);
         WindowRect {
-            x: 154 + idx * stride,
+            x: start_x + idx * stride,
             y: self.bar_y + 2,
             w: btn_w,
             h: self.bar_h.saturating_sub(4),
@@ -239,20 +363,21 @@ impl Desktop {
         self.draw_taskbar_glass(0, self.width);
 
         let y=self.bar_y;
-        if !self.is_aurora() {
+        let aurora = self.is_aurora();
+        if !aurora {
             self.fill_rect_alpha(48,y+3,1,self.bar_h-6,(3,8,13),94);
             self.fill_rect_alpha(49,y+3,1,self.bar_h-6,(226,241,251),48);
+            for (i,img) in [&self.theme.folder,&self.theme.console_mini,&self.theme.browser_mini].iter().enumerate(){
+                qoi::blit_fit(self.back_buf,self.width,self.height,img,53+i*23,y+6,18,18);
+            }
+            for k in 0..3 {
+                let x=123+3*k;
+                self.fill_rect(x,y+6+3*k,12,10,(185,209,230));
+                self.fill_vgrad(x+1,y+8+3*k,10,7,(107,203,249),(26,70,147));
+            }
+            self.fill_rect_alpha(148,y+5,1,20,(0,0,0),100);
+            self.fill_rect_alpha(149,y+5,1,20,(255,255,255),72);
         }
-        for (i,img) in [&self.theme.folder,&self.theme.console_mini,&self.theme.browser_mini].iter().enumerate(){
-            qoi::blit_fit(self.back_buf,self.width,self.height,img,53+i*23,y+6,18,18);
-        }
-        for k in 0..3 {
-            let x=123+3*k;
-            self.fill_rect(x,y+6+3*k,12,10,(185,209,230));
-            self.fill_vgrad(x+1,y+8+3*k,10,7,(107,203,249),(26,70,147));
-        }
-        self.fill_rect_alpha(148,y+5,1,20,(0,0,0),100);
-        self.fill_rect_alpha(149,y+5,1,20,(255,255,255),72);
 
         // Botoes de janelas abertas (Breeze no Aurora, vidro obsidian no Aero)
         let active = self.top_visible_window();
@@ -260,7 +385,6 @@ impl Desktop {
         let mut open_buf = [WindowId::Explorer; super::TOTAL_WINDOW_SLOTS];
         let open_len = self.taskbar_order.len().min(super::TOTAL_WINDOW_SLOTS);
         open_buf[..open_len].copy_from_slice(&self.taskbar_order[..open_len]);
-        let aurora = self.is_aurora();
         let pal = self.ui_palette();
         for (i, id) in open_buf[..open_len].iter().enumerate() {
             let br = self.taskbar_button_rect(i);
@@ -270,13 +394,12 @@ impl Desktop {
             let hovered = self.taskbar_hover == Some(i);
             if aurora {
                 if is_act {
-                    self.fill_rect_alpha(br.x, br.y, br.w, br.h, pal.accent_soft, if self.dark_theme { 170 } else { 210 });
-                    self.fill_rect(br.x, br.y, br.w, 2, pal.accent);
+                    self.fill_aurora_round_rect(br.x, br.y, br.w, br.h, pal.accent_soft, if self.dark_theme { 188 } else { 216 }, 7);
+                    self.fill_aurora_round_rect(br.x + 8, br.y + br.h - 3, br.w.saturating_sub(16), 2, pal.accent, 240, 1);
                 } else if hovered {
-                    self.fill_rect_alpha(br.x, br.y, br.w, br.h, pal.accent_soft, 110);
-                    self.fill_rect_alpha(br.x, br.y, br.w, 2, pal.accent, 150);
+                    self.fill_aurora_round_rect(br.x, br.y, br.w, br.h, pal.accent_soft, 112, 7);
                 } else if !is_min {
-                    self.fill_rect_alpha(br.x, br.y, br.w, 2, pal.border, 145);
+                    self.fill_aurora_round_rect(br.x + 10, br.y + br.h - 2, br.w.saturating_sub(20), 1, pal.border, 185, 1);
                 } else {
                     self.fill_rect_alpha(br.x + br.w / 2 - 4, br.y + br.h - 2, 8, 2, pal.text_muted, 160);
                 }
@@ -328,33 +451,7 @@ impl Desktop {
                 }
             }
             if br.w<26{continue;}
-            // Mini icone real dentro do botao da barra!
-            let (bix, biy) = ((br.x + 6) as i32, (br.y + 4) as i32);
-            match id {
-                WindowId::SysMonitor => qoi::blit_fit(self.back_buf,self.width,self.height,&self.theme.computer,br.x+5,br.y+4,18,18),
-                WindowId::Explorer => qoi::blit_rgba(self.back_buf, self.width, self.height, &self.theme.folder, bix, biy),
-                WindowId::Notepad | WindowId::WordPad | WindowId::CodeEditor => qoi::blit_rgba(self.back_buf, self.width, self.height, &self.theme.file, bix, biy),
-                WindowId::Console => qoi::blit_rgba(self.back_buf, self.width, self.height, &self.theme.console_mini, bix, biy + 1),
-                WindowId::Personalize => qoi::blit_rgba(self.back_buf, self.width, self.height, &self.theme.control_mini, bix, biy + 1),
-                WindowId::PhotoViewer => qoi::blit_rgba(self.back_buf, self.width, self.height, &self.theme.file, bix, biy),
-                WindowId::ControlPanel | WindowId::Updater | WindowId::Osk | WindowId::TaskManager | WindowId::DiskManager | WindowId::Firewall | WindowId::ClockApp | WindowId::WeiBench | WindowId::RegEdit | WindowId::HexView | WindowId::DevMgr | WindowId::DefragApp | WindowId::RestoreApp | WindowId::ResMon | WindowId::SchedulerApp | WindowId::Magnifier | WindowId::RunDialog | WindowId::UsersApp => qoi::blit_rgba(self.back_buf, self.width, self.height, &self.theme.control_mini, bix, biy + 1),
-                WindowId::Store | WindowId::MediaPlayer | WindowId::CalcSheet | WindowId::Assistant | WindowId::MailApp | WindowId::VaultApp | WindowId::CalendarApp | WindowId::NewsApp | WindowId::StickyNote | WindowId::SlidesApp | WindowId::PdfReader => qoi::blit_rgba(self.back_buf, self.width, self.height, &self.theme.logo_mini, bix + 1, biy + 1),
-                WindowId::App(slot) => {
-                    let (title, is_win) = crate::gui::app_host::slot_title_and_kind(*slot);
-                    let up = title.to_ascii_uppercase();
-                    if up.contains("FIREFOX") {
-                        qoi::blit_fit(self.back_buf, self.width, self.height, &self.theme.firefox, br.x + 5, br.y + 4, 18, 18);
-                    } else if up.contains("NETSURF") {
-                        qoi::blit_fit(self.back_buf, self.width, self.height, &self.theme.browser_mini, br.x + 5, br.y + 4, 18, 18);
-                    } else if up.contains("LIBREOFFICE") || up.contains("WRITER") {
-                        qoi::blit_rgba(self.back_buf, self.width, self.height, &self.theme.file, bix, biy);
-                    } else if is_win {
-                        qoi::blit_rgba(self.back_buf, self.width, self.height, &self.theme.winapp_mini, bix, biy + 1);
-                    } else {
-                        qoi::blit_rgba(self.back_buf, self.width, self.height, &self.theme.logo_mini, bix + 1, biy + 1);
-                    }
-                }
-            }
+            self.draw_taskbar_window_icon(*id, br);
             let lbl = id.taskbar_label();
             if aurora {
                 self.draw_text_aa(br.x + 26, br.y + 5, &lbl, 12, if is_act { pal.text } else if is_min { pal.text_muted } else { pal.text }, br.w.saturating_sub(30));
@@ -368,8 +465,8 @@ impl Desktop {
             let x=ws+i*12;
             let active_ws = self.active_workspace as usize == i;
             if aurora {
-                self.fill_rect(x, y + 10, 10, 9, if active_ws { pal.accent } else { pal.border });
-                self.fill_rect(x + 1, y + 11, 8, 7, if active_ws { pal.accent_soft } else { pal.surface });
+                self.fill_aurora_round_rect(x, y + 10, 10, 9, if active_ws { pal.accent } else { pal.border }, 230, 3);
+                self.fill_aurora_round_rect(x + 1, y + 11, 8, 7, if active_ws { pal.accent_soft } else { pal.surface }, 244, 2);
             } else {
                 self.fill_rect_alpha(x,y+11,10,8,if active_ws { (216, 198, 255) } else { (225, 240, 252) },if active_ws { 200 } else { 135 });
                 self.fill_vgrad(x+1,y+12,8,6,if active_ws { (168, 128, 255) } else { (98, 111, 126) },if active_ws { (96, 52, 196) } else { (12, 27, 42) });
@@ -423,18 +520,20 @@ impl Desktop {
                 gfx::draw_line_buf(self.back_buf,self.width,self.height,x+a,y,x+b,y+5,(255,86,70),255);
             }
         }
-        self.tray_notif_icon(x0 + 80, ny + 4);
+        self.tray_notif_icon(x0 + 75, ny + 4);
         if self.is_aurora() && self.notifications.unread_count() > 0 {
             let pal = self.ui_palette();
-            self.fill_rect(x0 + 86, self.bar_y + 6, 4, 4, pal.accent);
+            self.fill_rect(x0 + 81, self.bar_y + 6, 4, 4, pal.accent);
         }
 
         let mut date=StackStr::<12>::new();
         let _=write!(date,"{:02}/{:02}",dt.day,dt.month);
         let ds=date.as_str();
 
-        let tw = self.font.measure_width(s, 12);
-        let dw = self.font.measure_width(ds, 10);
+        let time_px = if self.is_aurora() { super::aurora::metrics::FONT_BODY } else { 12 };
+        let date_px = if self.is_aurora() { super::aurora::metrics::FONT_TINY } else { 10 };
+        let tw = self.font.measure_width(s, time_px);
+        let dw = self.font.measure_width(ds, date_px);
         let text_x = self.width.saturating_sub(tw.max(dw) + 18);
         let sd_x = self.width.saturating_sub(8);
         let clk_hov = self.cursor_x >= text_x.saturating_sub(6) && self.cursor_x < sd_x && self.cursor_y >= self.bar_y;
@@ -444,8 +543,8 @@ impl Desktop {
         if self.is_aurora() {
             let pal = self.ui_palette();
             self.fill_rect_alpha(text_x.saturating_sub(7), self.bar_y + 5, 1, self.bar_h - 10, pal.border, 180);
-            self.draw_text_aa(text_x, self.bar_y + 2, s, 12, pal.text, tray_w);
-            self.draw_text_aa(text_x + tw.saturating_sub(dw), self.bar_y + 16, ds, 10, pal.text_muted, tray_w);
+            self.draw_text_aa(text_x, self.bar_y + 2, s, time_px, pal.text, tray_w);
+            self.draw_text_aa(text_x + tw.saturating_sub(dw), self.bar_y + 16, ds, date_px, pal.text_muted, tray_w);
             let sd_hov = self.cursor_x >= sd_x && self.cursor_y >= self.bar_y;
             self.fill_rect_alpha(sd_x, self.bar_y + 1, 1, self.bar_h.saturating_sub(2), pal.border, 180);
             if sd_hov {

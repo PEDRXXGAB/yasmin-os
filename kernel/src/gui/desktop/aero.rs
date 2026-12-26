@@ -239,6 +239,11 @@ impl Desktop {
     }
 
     pub fn route_aero_mouse(&mut self, ms: &MouseSnapshot, sh: &Shell) -> Option<(usize, usize)> {
+        let press_changed = self.pointer_pressed != ms.left_down;
+        self.pointer_pressed = ms.left_down;
+        if press_changed && self.is_aurora() {
+            self.redraw_all(sh);
+        }
         if self.aero.slider.is_some() {
             if ms.moved && !ms.left_pressed {
                 self.update_slider(ms.x, sh);
