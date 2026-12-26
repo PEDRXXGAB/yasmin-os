@@ -1650,6 +1650,7 @@ impl Desktop {
 
     pub(super) fn redraw_region(&mut self, rx: usize, ry: usize, rw: usize, rh: usize, sh: &Shell) {
         if self.screen_mode != ScreenMode::Desktop
+            || self.is_hyper()
             || self.screensaver_active
             || self.is_tablet_start_visible()
             || self.flip3d.is_some()
