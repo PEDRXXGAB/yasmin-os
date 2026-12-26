@@ -7,7 +7,7 @@
 **Sem kernel Linux • Sem Windows NT • Sem Unix — com Compositor Aero & Modo Tablet próprios, Subsistema Win32 PE32+, Compatibilidade Linux ELF64 (`glibc` + `EXT2` + Wayland) e Instalador UEFI/GPT**
 
 <p>
-  <a href="https://github.com/PEDRXXGAB/yasmin-os/releases/tag/v1.0.0-rc.2"><img src="https://img.shields.io/badge/release-v1.0.0--rc.2-7c3aed?style=for-the-badge" alt="Release v1.0.0-rc.2"></a>
+  <a href="https://github.com/PEDRXXGAB/yasmin-os/releases/tag/v1.0.0-rc.3"><img src="https://img.shields.io/badge/release-v1.0.0--rc.3-7c3aed?style=for-the-badge" alt="Release v1.0.0-rc.3"></a>
   <a href="https://github.com/PEDRXXGAB/yasmin-os/actions/workflows/build.yml"><img src="https://img.shields.io/github/actions/workflow/status/PEDRXXGAB/yasmin-os/build.yml?branch=main&style=for-the-badge&label=CI%20Build" alt="CI Build"></a>
   <img src="https://img.shields.io/badge/arch-x86__64%20(AMD64)-2563eb?style=for-the-badge" alt="AMD64">
   <img src="https://img.shields.io/badge/lang-Rust%20no__std-ea580c?style=for-the-badge" alt="Rust no_std">
@@ -16,7 +16,7 @@
 
 <p>
   <a href="#-interface-gráfica">Interface Gráfica</a> •
-  <a href="#-novidades-da-v100-rc2">Novidades RC2</a> •
+  <a href="#-novidades-da-v100-rc3">Novidades RC3</a> •
   <a href="#-recursos-e-arquitetura">Recursos</a> •
   <a href="#-como-compilar-e-testar">Como Testar</a> •
   <a href="docs/ARQUITETURA.md">Arquitetura</a> •
@@ -25,9 +25,9 @@
 
 <br>
 
-<img src="docs/screenshots/desktop-aero.png" alt="Yasmin OS 1.0.0-rc.2 — Desktop Aero Tradicional" width="92%">
+<img src="docs/screenshots/desktop-aero.png" alt="Yasmin OS 1.0.0-rc.3 — Desktop Aero Tradicional" width="92%">
 
-<sub><em>Yasmin OS 1.0.0-rc.2 rodando em 1280×800 no compositor Aero próprio com papel de parede Windows Vista Aurora, vidro translúcido, barra lateral de gadgets e ícones livres.</em></sub>
+<sub><em>Yasmin OS 1.0.0-rc.3 rodando em 1280×800 com duas interfaces oficiais selecionáveis no OOBE: <b>Aero</b> (Windows Vista) e <b>Aurora</b> (KDE Plasma / Breeze).</em></sub>
 
 </div>
 
@@ -96,6 +96,75 @@ O **Yasmin OS** combina a estética clássica do **Windows Vista Aero** (no boot
   </tr>
 </table>
 
+### Aero × Aurora
+
+<table>
+  <tr>
+    <th width="50%">Aero clássico (Windows Vista)</th>
+    <th width="50%">Aurora (KDE Plasma / Breeze)</th>
+  </tr>
+  <tr>
+    <td align="center">
+      <img src="docs/screenshots/desktop-aero.png" alt="Yasmin OS no desktop Aero" width="100%">
+      <sub>Vidro Aero translúcido, barra lateral de gadgets e painel de tarefas clássico.</sub>
+    </td>
+    <td align="center">
+      <img src="docs/screenshots/aurora-desktop.png" alt="Yasmin OS no desktop Aurora" width="100%">
+      <sub>Painel Breeze sem barra lateral, wallpaper geométrico Aurora, controles planos e relógio de 2 linhas.</sub>
+    </td>
+  </tr>
+</table>
+
+### Galeria Aurora (KDE Plasma / Breeze)
+
+Capturas reais do **Yasmin OS `v1.0.0-rc.3`** rodando no QEMU (1280×800) usando a interface **Aurora**:
+
+<table>
+  <tr>
+    <td width="50%" align="center">
+      <img src="docs/screenshots/oobe-aurora.png" alt="OOBE — Escolha entre Aero e Aurora" width="100%">
+      <br>
+      <b>OOBE — Escolha da Interface (Aero vs. Aurora)</b><br>
+      <sub>Seletor visual com destaque <code>#3DAEE9</code> ao escolher Aurora e opção de iniciar direto no <b>Modo Tablet</b> (Plasma Mobile).</sub>
+    </td>
+    <td width="50%" align="center">
+      <img src="docs/screenshots/aurora-desktop.png" alt="Desktop Aurora (KDE Plasma / Breeze)" width="100%">
+      <br>
+      <b>Desktop Aurora + Central de Boas-Vindas</b><br>
+      <sub>Visual Breeze limpo, sem barra lateral, ícones com sombra dupla, pager de áreas de trabalho e logo oficial do Yasmin OS na barra.</sub>
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" align="center">
+      <img src="docs/screenshots/aurora-kickoff.png" alt="Menu Iniciar Kickoff no Aurora" width="100%">
+      <br>
+      <b>Menu Iniciar Kickoff</b><br>
+      <sub>Busca instantânea de apps e ferramentas, duas colunas organizadas e botões de energia planos no estilo Breeze.</sub>
+    </td>
+    <td width="50%" align="center">
+      <img src="docs/screenshots/aurora-dolphin.png" alt="Gerenciador de Arquivos estilo Dolphin no Aurora" width="100%">
+      <br>
+      <b>Explorador estilo Dolphin</b><br>
+      <sub>Painel lateral <i>Locais</i> (Computador, Linux, Windows, Yasmin OS, Lixeira e D:), navegação por abas e barra de ferramentas plana.</sub>
+    </td>
+  </tr>
+</table>
+
+---
+
+## Novidades da `v1.0.0-rc.3`
+
+- **Interface Aurora (KDE Plasma / Breeze) Completa + 10 Lotes de Polimento:**
+  - Escolha lado a lado **Aero ↔ Aurora** no **OOBE** (com opção de **Modo Tablet** no estilo Plasma Mobile) ou troca ao vivo em 1 clique nas **Configurações do Sistema**.
+  - **Painel estilo Plasma 6** (sem barra lateral, encaixe automático ao maximizar, indicador ativo de `2px`, relógio de 2 linhas, pager de áreas de trabalho e logo oficial do Yasmin OS), **4 cores de destaque** persistidas no `CONFIG.INI`, **wallpaper geométrico Aurora**, **Kickoff**, **KRunner (`Win+R`)**, **Explorador Dolphin**, **Konsole (`#232629`)**, **System Monitor** e **Tela de Bloqueio SDDM**.
+- **SerenityOS Pack (1–11):** `SpaceAnalyzer` (com `%`), `CrashReporter` (`C:\YASMIN\CRASHES\LAST.TXT`), `ThemeEditor`, `Sobre & Ajuda` (`x86_64 • no_std`), `LaunchServer`, sandbox **`pledge()`/`unveil()`** aplicada nos syscalls Linux (`SYS_socket`, `SYS_connect`, `SYS_openat`), `SpiceAgent & SSHServer`, `CharacterMap`, `3D Viewer` (Cubo/Pirâmide/Octaedro) e `FontEditor 8×8`.
+- **Puter Pack (1–10):** `KV Store` persistido em `C:\YASMIN\KV.INI`, **Dev Center** (SDK & Syscalls, `whoami`, Telemetria por App e Monitor de IA), **Registro Unificado de Apps**, **File Watcher real no FAT32**, **Cache de Miniaturas** (`preview_cache_count()` / `clear_preview_cache()`), **Serviços (`serverInfo`)**, **Drop Zone** e helpers no SDK `yasmin-user`.
+- **ISO Completa All-in-One (`yasmin-os-full.iso`):** além da `yasmin-os.iso` leve, o CI gera e publica uma **ISO única com Firefox ESR embutido** (`/boot/rootfs.ext2` montado direto da memória — rode com `-m 4096M`).
+- **Estabilidade, Segurança & Compatibilidade:**
+  - `Desktop` alocado na heap (`Box<Desktop>`), eliminando o Ring 0 Page Fault de stack overflow no boot.
+  - Hardening de `uaccess`, rollback atômico na `VMM`, preservação correta de permissões W^X (`NO_EXECUTE` apenas após carga de `.text`), `SYS_prctl(157)` real, variáveis de sandbox/software (`MOZ_DISABLE_GPU_SANDBOX=1`, `LIBGL_ALWAYS_SOFTWARE=1`), e melhorias em `ext2`, `fat32`, `tls_verify` e `socket`.
+  - CI com timeout de boot estendido, diagnóstico de serial automático e testes atualizados para o novo fluxo de credenciais da tela de bloqueio.
+
 ---
 
 ## Novidades da `v1.0.0-rc.2`
@@ -133,7 +202,7 @@ O **Yasmin OS** combina a estética clássica do **Windows Vista Aero** (no boot
 
 ### 1. Baixar a ISO pronta (mais rápido)
 
-Baixe `yasmin-os.iso` diretamente na página de [Releases do GitHub (`v1.0.0-rc.2`)](https://github.com/PEDRXXGAB/yasmin-os/releases/tag/v1.0.0-rc.2) e execute no QEMU:
+Baixe `yasmin-os.iso` (ou `yasmin-os-full.iso` com Firefox ESR embutido) diretamente na página de [Releases do GitHub (`v1.0.0-rc.3`)](https://github.com/PEDRXXGAB/yasmin-os/releases/tag/v1.0.0-rc.3) e execute no QEMU:
 
 ```bash
 qemu-system-x86_64 -M q35 -enable-kvm -cpu host -smp 2 -m 1024M \

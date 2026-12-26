@@ -20,8 +20,8 @@
   - `scripts/test_ci.py` atualizado para o novo fluxo de foco/confirmação de Convidado na tela de bloqueio + timeout de boot robusto e upload garantido de `yasmin-os-iso` no GitHub Actions.
 
 ## Checklist de Release (`v1.0.0-rc.3`)
-- [ ] Confirmar build verde no GitHub Actions (17/17 testes QEMU).
-- [ ] Capturar screenshots da interface **Aurora** (Desktop Plasma 6, Kickoff, Dolphin, Konsole, Tablet).
-- [ ] Adicionar galeria **Aero vs Aurora** ao `README.md`.
-- [ ] Atualizar `version` em `kernel/Cargo.toml` para `1.0.0-rc.3` (quando decidir cortar a tag).
-- [ ] Criar tag `v1.0.0-rc.3` e anexar `yasmin-os.iso`.
+- [x] Atualizar `version` em `kernel/Cargo.toml` para `1.0.0-rc.3`.
+- [x] Capturar e revisar screenshots da interface **Aurora** (OOBE, Desktop Plasma 6, Kickoff, Dolphin).
+- [x] Adicionar galeria **Aero vs Aurora** ao `README.md`.
+- [x] Criar tag `v1.0.0-rc.3` (push para acionar o CI).
+- [ ] Confirmar build verde no GitHub Actions (17/17 testes QEMU) e anexar `yasmin-os.iso` / `yasmin-os-full.iso` na Release.
