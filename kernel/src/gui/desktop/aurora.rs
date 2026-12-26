@@ -163,6 +163,7 @@ pub const AURORA_ACCENTS: [(&str, (u8, u8, u8), (u8, u8, u8), (u8, u8, u8)); 4] 
 ];
 
 /// Procedural KDE Plasma / Breeze-inspired geometric Aurora wallpaper.
+#[allow(dead_code)]
 pub fn aurora_wallpaper_pixel(x: usize, y: usize, w: usize, h: usize) -> (u8, u8, u8) {
     let w = w.max(1);
     let h = h.max(1);
