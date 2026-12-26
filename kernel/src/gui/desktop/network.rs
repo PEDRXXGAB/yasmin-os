@@ -301,6 +301,9 @@ impl Desktop {
                     ("Máscara de rede", net::format_ip(s.mask)),
                     ("Gateway", net::format_ip(s.gateway)),
                     ("Servidor DNS", net::format_ip(s.dns)),
+                    ("IPv6 (SLAAC)", if s.ipv6_ok { net::format_ipv6(s.ipv6) } else { "Aguardando anúncio do roteador".into() }),
+                    ("Rota IPv6", net::format_ipv6(s.ipv6_gateway)),
+                    ("DNS IPv6", net::format_ipv6(s.ipv6_dns)),
                     (
                         "DHCP",
                         if s.dhcp_ok {

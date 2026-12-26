@@ -201,9 +201,9 @@ impl Desktop {
         let (c1, c2) = if on { ((42, 152, 82), (22, 108, 52)) } else { ((188, 96, 38), (138, 62, 22)) };
         self.fill_vgrad(bx + 1, ban_y, bw.saturating_sub(2), 54, c1, c2);
         let st_txt = if on {
-            "Firewall ATIVO — Conexões TCP de entrada bloqueadas!"
+            "Firewall ATIVO — entrada bloqueada por padrão; regras por app"
         } else {
-            "Firewall em Modo Aberto — Portas 80/21/9000 aceitando conexões"
+            "Firewall desativado — conexões permitidas"
         };
         self.draw_text_shadow_bold(bx + 16, ban_y + 16, st_txt, 12, (255, 255, 255), bw - 32);
 
@@ -214,7 +214,8 @@ impl Desktop {
         } else {
             (0, 0, String::from("Offline"))
         };
-        let l1 = format!("Interface IPv4: {}   |   Pacotes RX: {}   |   Pacotes TX: {}", ip_s, rx, tx);
+        let ipv6_s = net::status().filter(|s| s.ipv6_ok).map(|s| net::format_ipv6(s.ipv6)).unwrap_or_else(|| String::from("aguardando RA"));
+        let l1 = format!("IPv4: {}   |   IPv6: {}", ip_s, ipv6_s);
         self.draw_text_bold(bx + 16, cy, &l1, 12, fg, bw - 32);
 
         // Barras visuais RX / TX
@@ -226,19 +227,28 @@ impl Desktop {
         self.draw_text_aa(bx + 16, cy + 50, "TX:", 11, fg, 40);
         self.fill_vgrad(bx + 52, cy + 50, tw, 14, (74, 168, 244), (32, 108, 186));
 
-        self.draw_text_bold(bx + 16, cy + 82, "Portas de Serviço & Segurança:", 11, fg, bw - 32);
-        let p_st = if on { "BLOQUEADA" } else { "ABERTA" };
-        let l2 = format!("• Porta 80 (HTTPd) [{}]   • Porta 21 (FTPd) [{}]   • Bloqueios: {}", p_st, p_st, net::firewall_blocked_count());
-        self.draw_text_aa(bx + 16, cy + 102, &l2, 11, fg, bw - 32);
+        self.draw_text_bold(bx + 16, cy + 82, "Firewall stateful • eventos recentes:", 11, fg, bw - 32);
+        let l2 = format!("Ativas: {}   Permitidas: {}   Bloqueadas: {}", net::tracked_connections().len(), net::firewall_allowed_count(), net::firewall_blocked_count());
+        self.draw_text_aa(bx + 16, cy + 101, &l2, 10, fg, bw - 32);
+        for (i, event) in net::firewall_events().iter().rev().take(2).enumerate() {
+            let action = if event.allowed { "PERMITIU" } else { "BLOQUEOU" };
+            let direction = if event.inbound { "ENTRADA" } else { "SAÍDA" };
+            let row = format!("{} {} {}:{} ({})", action, direction, net::format_ip(event.remote), event.port, event.app);
+            self.draw_text_aa(bx + 16, cy + 118 + i * 15, &row, 9, if event.allowed { (70, 176, 112) } else { (222, 104, 86) }, bw - 32);
+        }
+        for (i, conn) in net::tracked_connections().iter().take(2).enumerate() {
+            let row = format!("ATIVA {} {}:{} → porta local {}", conn.app, net::format_ip(conn.remote), conn.remote_port, conn.local_port);
+            self.draw_text_aa(bx + 16, cy + 152 + i * 14, &row, 9, (92, 166, 220), bw - 32);
+        }
         let rng_lbl = if crate::rng::is_hw_seeded() {
             "CSPRNG: Hardware (RDSEED/RDRAND + SHA-256 DRBG)"
         } else {
             "CSPRNG: Jitter RDTSC + SHA-256 DRBG (emulador)"
         };
-        self.draw_text_aa(bx + 16, cy + 118, rng_lbl, 10, if crate::rng::is_hw_seeded() { (74, 198, 132) } else { (224, 168, 72) }, bw - 32);
+        self.draw_text_aa(bx + 16, cy + 184, rng_lbl, 10, if crate::rng::is_hw_seeded() { (74, 198, 132) } else { (224, 168, 72) }, bw - 32);
 
         // Botao Alternar Firewall
-        let by_btn = cy + 136;
+        let by_btn = cy + 202;
         self.fill_vgrad(bx + 16, by_btn, 260, 32, if on { (196, 68, 62) } else { (42, 148, 84) }, if on { (148, 38, 34) } else { (24, 108, 56) });
         self.draw_text_shadow_bold(
             bx + 28,
@@ -251,7 +261,7 @@ impl Desktop {
     }
 
     pub(super) fn handle_firewall_click(&mut self, mx: usize, my: usize, bx: usize, by: usize, sh: &Shell) {
-        let by_btn = by + 28 + 68 + 136;
+        let by_btn = by + 28 + 68 + 202;
         if mx >= bx + 16 && mx < bx + 276 && my >= by_btn && my < by_btn + 32 {
             let next = !net::is_firewall_enabled();
             net::set_firewall_enabled(next);

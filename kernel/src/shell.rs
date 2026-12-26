@@ -768,7 +768,8 @@ impl Shell {
                 self.push_line("  <app> [args] | <app2> > arq.txt  (Pipes & Redirecionamento VFS!)");
                 self.push_line("  ls / cat / wc / winvfs           (Utilitarios Ring 3 em C:\\LINUX e C:\\WINDOWS)");
                 self.push_line("  gpt / disks / install            (Tabela GPT/MBR e Instalador do Sistema)");
-                self.push_line("  ipconfig / dhcp / ping / http    (Rede Intel e1000e + Pilha TCP/IP!)");
+                self.push_line("  ipconfig / dhcp / ping / http    (IPv4/IPv6, DNS e TCP/IP)");
+                self.push_line("  fwrule allow|deny in|out <app|*> <porta|0> (regras firewall; 0 = todas)");
                 self.push_line("  teclado [abnt2|us]               (Layout ABNT2 com acentos e cedilha)");
                 self.push_line("  mkdir / rmdir / rm <caminho>     (Cria e remove pastas/arquivos no FAT32)");
                 self.push_line("  dir / cd / pwd / type / write    (Navegacao e leitura/escrita rapida)");
@@ -789,6 +790,8 @@ impl Shell {
                     ));
                     self.push_line(&format!("  IPv4: {}   Mascara: {}", net::format_ip(st.ip), net::format_ip(st.mask)));
                     self.push_line(&format!("  Gateway: {}   DNS: {}", net::format_ip(st.gateway), net::format_ip(st.dns)));
+                    self.push_line(&format!("  IPv6: {}   Rota: {}", if st.ipv6_ok { net::format_ipv6(st.ipv6) } else { String::from("aguardando RA") }, net::format_ipv6(st.ipv6_gateway)));
+                    self.push_line(&format!("  DNS IPv6: {}", net::format_ipv6(st.ipv6_dns)));
                     self.push_line(&format!("  Pacotes: TX={}  RX={}", st.tx_packets, st.rx_packets));
                 } else {
                     self.push_line("Nenhuma placa de rede Intel e1000/e1000e ativa.");
@@ -806,6 +809,27 @@ impl Shell {
                         ));
                     }
                     Err(e) => self.push_line(&format!("ERRO DHCP: {}", e)),
+                }
+            }
+            "FWRULE" => {
+                let args: Vec<&str> = trimmed.split_whitespace().collect();
+                if args.len() != 5 {
+                    self.push_line("Uso: fwrule allow|deny in|out <app|*> <porta|0>");
+                    return;
+                }
+                let allow = args[1].eq_ignore_ascii_case("allow");
+                let inbound = args[2].eq_ignore_ascii_case("in");
+                if (!allow && !args[1].eq_ignore_ascii_case("deny")) || (!inbound && !args[2].eq_ignore_ascii_case("out")) {
+                    self.push_line("Ação/direção inválida. Use allow|deny e in|out.");
+                    return;
+                }
+                let Some(port) = args[4].parse::<u16>().ok() else {
+                    self.push_line("Porta inválida (0 a 65535).");
+                    return;
+                };
+                match net::set_firewall_rule(args[3], inbound, port, allow) {
+                    Ok(()) => self.push_line(&format!("Regra salva: {} {} {} porta {}", args[1], args[2], args[3], port)),
+                    Err(e) => self.push_line(&format!("Falha ao salvar regra: {}", e)),
                 }
             }
             "PING" => {

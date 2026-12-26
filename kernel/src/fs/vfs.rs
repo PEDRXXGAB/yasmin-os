@@ -1010,8 +1010,8 @@ pub fn unlink(cwd: &str, raw_path: &str) -> Result<(), i64> {
         fs.retain(|(n, _)| n != trimmed);
         let removed = fs.len() < before;
         drop(fs);
-        if removed { crate::fs::acl::remove(&components_to_unix(&normalize_components(cwd, raw_path))); Ok(()) }
-        else { Err(ENOENT) }
+        if removed { crate::fs::acl::remove(&components_to_unix(&normalize_components(cwd, raw_path))); return Ok(()); }
+        else { return Err(ENOENT); }
     }
     let comps = normalize_components(cwd, raw_path);
     let (parent, Some(name)) = resolve_parent_cluster(&comps)? else {

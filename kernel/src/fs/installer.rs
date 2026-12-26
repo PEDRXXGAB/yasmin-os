@@ -86,7 +86,7 @@ pub fn confirm_boot_slot() {
         if fields.len() == 5 && fields[0] == "YASOTA1" && fields[1] == "PENDING"
             && fields[3].parse::<u8>().ok() == Some(slot)
         {
-            pending = Some((fields[2], fields[3], fields[4]));
+            pending = Some((String::from(fields[2]), String::from(fields[3]), String::from(fields[4])));
             break;
         }
     }

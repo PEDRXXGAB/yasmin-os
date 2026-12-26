@@ -292,20 +292,19 @@ impl Desktop {
         cx += 44;
 
         // 1..=5. Pinned quick apps
-        let pinned_icons = [
-            &self.theme.folder,
-            &self.theme.browser,
-            &self.theme.console,
-            &self.theme.file,
-            &self.theme.control,
-        ];
-        for (i, icon) in pinned_icons.iter().enumerate() {
+        for i in 0..DOCK_PINNED_COUNT {
             let hot = self.cursor_x >= cx && self.cursor_x < cx + 36 && self.cursor_y >= d.y && self.cursor_y < d.y + d.h;
             if hot {
                 self.fill_aurora_round_rect(cx, d.y + 6, 36, 36, (56, 62, 92), 210, 12);
             }
+            let icon = match i {
+                0 => &self.theme.folder,
+                1 => &self.theme.browser,
+                2 => &self.theme.console,
+                3 => &self.theme.file,
+                _ => &self.theme.control,
+            };
             qoi::blit_fit(self.back_buf, self.width, self.height, icon, cx + 4, iy, 28, 28);
-            let _ = i;
             cx += 44;
         }
 

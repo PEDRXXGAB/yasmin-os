@@ -245,6 +245,30 @@ pub fn format_ip(ip: [u8; 4]) -> String {
     format!("{}.{}.{}.{}", ip[0], ip[1], ip[2], ip[3])
 }
 
+pub fn format_ipv6(ip: [u8; 16]) -> String {
+    format!("{:x}:{:x}:{:x}:{:x}:{:x}:{:x}:{:x}:{:x}",
+        be16(&ip, 0), be16(&ip, 2), be16(&ip, 4), be16(&ip, 6),
+        be16(&ip, 8), be16(&ip, 10), be16(&ip, 12), be16(&ip, 14))
+}
+
+fn ipv6_link_local(mac: [u8; 6]) -> [u8; 16] {
+    let mut ip = [0u8; 16];
+    ip[0] = 0xFE; ip[1] = 0x80;
+    ip[8] = mac[0] ^ 0x02; ip[9] = mac[1]; ip[10] = mac[2];
+    ip[11] = 0xFF; ip[12] = 0xFE; ip[13] = mac[3]; ip[14] = mac[4]; ip[15] = mac[5];
+    ip
+}
+
+fn ipv6_checksum(src: [u8; 16], dst: [u8; 16], payload: &[u8]) -> u16 {
+    let mut pseudo = Vec::with_capacity(40 + payload.len());
+    pseudo.extend_from_slice(&src);
+    pseudo.extend_from_slice(&dst);
+    pseudo.extend_from_slice(&(payload.len() as u32).to_be_bytes());
+    pseudo.extend_from_slice(&[0, 0, 0, 58]);
+    pseudo.extend_from_slice(payload);
+    checksum(&pseudo)
+}
+
 pub fn parse_ip(s: &str) -> Option<[u8; 4]> {
     let mut out = [0u8; 4];
     let mut idx = 0usize;
@@ -448,6 +472,10 @@ impl NetStack {
             self.handle_arp(&frame[14..]);
             return None;
         }
+        if etype == ETH_TYPE_IPV6 {
+            self.handle_ipv6(&frame);
+            return None;
+        }
         if etype == ETH_TYPE_IPV4 && frame.len() >= 34 {
             let ip = &frame[14..];
             let ihl = ((ip[0] & 0x0F) as usize) * 4;
@@ -495,6 +523,56 @@ impl NetStack {
         self.next_ephemeral_port = if p >= 60000 { 49152 } else { p + 1 };
         p
     }
+
+    fn send_router_solicitation(&mut self) {
+        let src = self.ipv6;
+        let mut dst = [0u8; 16]; dst[0] = 0xFF; dst[1] = 0x02; dst[15] = 0x02;
+        let mut icmp = vec![133, 0, 0, 0, 0, 0, 0, 0, 1, 1];
+        icmp.extend_from_slice(&self.mac);
+        let csum = ipv6_checksum(src, dst, &icmp);
+        icmp[2..4].copy_from_slice(&csum.to_be_bytes());
+        let mut packet = vec![0u8; 40];
+        packet[0] = 0x60;
+        packet[4..6].copy_from_slice(&(icmp.len() as u16).to_be_bytes());
+        packet[6] = 58; packet[7] = 255;
+        packet[8..24].copy_from_slice(&src); packet[24..40].copy_from_slice(&dst);
+        packet.extend_from_slice(&icmp);
+        let _ = self.send_eth([0x33, 0x33, 0, 0, 0, 2], ETH_TYPE_IPV6, &packet);
+    }
+
+    fn handle_ipv6(&mut self, frame: &[u8]) {
+        if frame.len() < 14 + 40 { return; }
+        let ip = &frame[14..];
+        if ip[0] >> 4 != 6 || ip[6] != 58 || ip[7] != 255 { return; }
+        let payload_len = be16(ip, 4) as usize;
+        if payload_len < 16 || payload_len > ip.len().saturating_sub(40) { return; }
+        let mut src = [0u8; 16]; src.copy_from_slice(&ip[8..24]);
+        let mut dst = [0u8; 16]; dst.copy_from_slice(&ip[24..40]);
+        if src[0] != 0xFE || src[1] & 0xC0 != 0x80 { return; }
+        let icmp = &ip[40..40 + payload_len];
+        if icmp[0] != 134 || icmp[1] != 0 || ipv6_checksum(src, dst, icmp) != 0 { return; }
+        self.ipv6_gateway = if be16(icmp, 6) != 0 { src } else { [0; 16] };
+        let mut off = 16;
+        while off + 2 <= icmp.len() {
+            let len = (icmp[off + 1] as usize) * 8;
+            if len == 0 || off + len > icmp.len() { break; }
+            match icmp[off] {
+                3 if len >= 32 && icmp[off + 2] == 64 && icmp[off + 3] & 0x40 != 0 && be32(icmp, off + 4) != 0 => {
+                    let mut addr = [0u8; 16];
+                    addr[..8].copy_from_slice(&icmp[off + 16..off + 24]);
+                    let iid = ipv6_link_local(self.mac);
+                    addr[8..].copy_from_slice(&iid[8..]);
+                    self.ipv6 = addr;
+                    self.ipv6_ok = true;
+                }
+                25 if len >= 24 && be32(icmp, off + 4) != 0 => {
+                    self.ipv6_dns.copy_from_slice(&icmp[off + 8..off + 24]);
+                }
+                _ => {}
+            }
+            off += len;
+        }
+    }
 }
 
 pub fn init() {
@@ -513,6 +591,10 @@ pub fn init() {
         mask: [255, 255, 255, 0],
         gateway: [0; 4],
         dns: [8, 8, 8, 8],
+        ipv6: ipv6_link_local(mac),
+        ipv6_gateway: [0; 16],
+        ipv6_dns: [0; 16],
+        ipv6_ok: false,
         dhcp_ok: false,
         pending_tcp: VecDeque::new(),
         arp_cache: Vec::new(),
@@ -533,6 +615,16 @@ pub fn init() {
             serial_println!("[DHCP] Sem resposta automatica ({}); use 'dhcp' no Prompt.", e);
         }
     }
+    for attempt in 0..3 {
+        if let Some(net) = NET.lock().as_mut() { net.send_router_solicitation(); }
+        for _ in 0..10 {
+            wait_ticks(1);
+            poll_background();
+            if NET.lock().as_ref().is_some_and(|n| n.ipv6_ok) { break; }
+        }
+        if NET.lock().as_ref().is_some_and(|n| n.ipv6_ok) { break; }
+        if attempt == 2 { serial_println!("[IPv6] Sem Router Advertisement; SLAAC indisponível"); }
+    }
 }
 
 #[allow(dead_code)]
@@ -551,6 +643,10 @@ pub fn status() -> Option<NetStatus> {
         mask: s.mask,
         gateway: s.gateway,
         dns: s.dns,
+        ipv6_ok: s.ipv6_ok,
+        ipv6: s.ipv6,
+        ipv6_gateway: s.ipv6_gateway,
+        ipv6_dns: s.ipv6_dns,
         rx_packets: s.rx_packets,
         tx_packets: s.tx_packets,
     })
@@ -710,6 +806,10 @@ pub fn dhcp_discover() -> Result<NetStatus, &'static str> {
                     mask: net.mask,
                     gateway: net.gateway,
                     dns: net.dns,
+                    ipv6_ok: net.ipv6_ok,
+                    ipv6: net.ipv6,
+                    ipv6_gateway: net.ipv6_gateway,
+                    ipv6_dns: net.ipv6_dns,
                     rx_packets: net.rx_packets,
                     tx_packets: net.tx_packets,
                 });
@@ -1014,6 +1114,8 @@ pub struct TcpStream {
     peer_seq: u32,
     rx_buf: VecDeque<u8>,
     closed: bool,
+    owner_pid: u64,
+    tracked: bool,
 }
 
 impl ErrorType for TcpStream {
@@ -1023,10 +1125,8 @@ impl ErrorType for TcpStream {
 impl TcpStream {
     /// Escuta uma porta TCP local ate receber um SYN (servidor HTTP/FTP Ring 3!)
     pub fn accept(local_port: u16, timeout_ticks: u64) -> Result<Self, &'static str> {
-        if is_firewall_enabled() {
-            FIREWALL_BLOCKED_COUNT.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
-            return Err("BLOQUEADO PELO YASMIN FIREWALL");
-        }
+        let owner_pid = crate::sched::current_pid();
+        let owner_app = crate::sched::current_name();
         let mut guard = NET.lock();
         let net = guard.as_mut().ok_or("REDE INDISPONIVEL")?;
         if net.ip == [0; 4] {
@@ -1049,11 +1149,13 @@ impl TcpStream {
                     let mut peer_ip = [0u8; 4];
                     peer_ip.copy_from_slice(&ip[12..16]);
                     let peer_port = be16(tcp, 0);
+                    if !firewall_check(true, peer_ip, local_port, owner_pid, &owner_app) { continue; }
                     let peer_seq = be32(tcp, 4).wrapping_add(1);
                     let mut my_seq = 0x5152_0000u32 ^ (idt::ticks() as u32);
                     let syn_ack = build_tcp_segment(net.ip, peer_ip, local_port, peer_port, my_seq, peer_seq, 0x12, &[]);
                     net.build_ipv4(peer_mac, peer_ip, IP_PROTO_TCP, &syn_ack)?;
                     my_seq = my_seq.wrapping_add(1);
+                    track_connection(TrackedConnection { pid: owner_pid, app: owner_app.clone(), inbound: true, remote: peer_ip, local_port, remote_port: peer_port });
                     return Ok(Self {
                         dst_ip: peer_ip,
                         dst_mac: peer_mac,
@@ -1063,6 +1165,7 @@ impl TcpStream {
                         peer_seq,
                         rx_buf: VecDeque::new(),
                         closed: false,
+                        owner_pid, tracked: true,
                     });
                 }
             }
@@ -1072,6 +1175,9 @@ impl TcpStream {
     }
 
     pub fn connect(dst_ip: [u8; 4], dst_port: u16) -> Result<Self, &'static str> {
+        let owner_pid = crate::sched::current_pid();
+        let owner_app = crate::sched::current_name();
+        if !firewall_check(false, dst_ip, dst_port, owner_pid, &owner_app) { return Err("BLOQUEADO PELO YASMIN FIREWALL"); }
         let mut guard = NET.lock();
         let net = guard.as_mut().ok_or("REDE INDISPONIVEL")?;
         if net.ip == [0; 4] {
@@ -1112,6 +1218,7 @@ impl TcpStream {
         let peer_seq = srv_ack.ok_or("TIMEOUT NO HANDSHAKE TCP")?;
         let ack_seg = build_tcp_segment(net.ip, dst_ip, src_port, dst_port, my_seq, peer_seq, 0x10, &[]);
         net.build_ipv4(dst_mac, dst_ip, IP_PROTO_TCP, &ack_seg)?;
+        track_connection(TrackedConnection { pid: owner_pid, app: owner_app.clone(), inbound: false, remote: dst_ip, local_port: src_port, remote_port: dst_port });
 
         Ok(Self {
             dst_ip,
@@ -1122,6 +1229,7 @@ impl TcpStream {
             peer_seq,
             rx_buf: VecDeque::with_capacity(4096),
             closed: false,
+            owner_pid, tracked: true,
         })
     }
 
@@ -1176,6 +1284,10 @@ impl TcpStream {
     }
 
     pub fn close(&mut self) {
+        if self.tracked {
+            untrack_connection(self.owner_pid, self.src_port, self.dst_ip, self.dst_port);
+            self.tracked = false;
+        }
         if self.closed {
             return;
         }
