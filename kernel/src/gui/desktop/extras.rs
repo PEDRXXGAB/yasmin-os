@@ -116,7 +116,7 @@ impl Desktop {
         let ty = self.bar_y.saturating_sub(th + 12);
 
         gfx::draw_soft_shadow(self.back_buf, self.width, self.height, tx as i32, ty as i32, tw as i32, th as i32, self.bar_y, true);
-        if self.is_aurora() {
+        if self.is_aurora() || self.is_hyper() {
             let pal = self.ui_palette();
             self.fill_rect(tx, ty, tw, th, pal.border);
             self.fill_rect(tx + 1, ty + 1, tw.saturating_sub(2), th.saturating_sub(2), pal.window_bg);

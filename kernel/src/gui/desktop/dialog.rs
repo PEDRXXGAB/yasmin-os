@@ -19,7 +19,7 @@ impl Desktop {
     pub(super) fn draw_dialog_box(&mut self) {
         let Some(dlg) = self.dialog.clone() else { return; };
         let r = self.dialog_rect();
-        let aurora = self.is_aurora();
+        let aurora = self.is_aurora() || self.is_hyper();
         let title_h = if aurora { super::aurora::metrics::SPACE_4 * 2 } else { 31 };
         let border = if aurora { super::aurora::metrics::SPACE_2 } else { 8 };
 

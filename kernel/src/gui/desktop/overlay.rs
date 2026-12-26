@@ -171,7 +171,7 @@ impl Desktop {
 
     fn paint_context(&mut self,cm:&ContextMenuState){
         let (x,y,w,h)=(cm.x,cm.y,cm.w,cm.h);
-        let aurora = self.is_aurora();
+        let aurora = self.is_aurora() || self.is_hyper();
         let pal = self.ui_palette();
         let elapsed=crate::arch::idt::ticks().saturating_sub(cm.opened);
         let fade=if self.visual.reduce_motion{255}else{(105+elapsed*16).min(255) as u8};
@@ -722,7 +722,7 @@ impl Desktop {
         let py = (self.bar_y.saturating_sub(ph)) / 2;
 
         gfx::draw_soft_shadow(self.back_buf, self.width, self.height, px as i32, py as i32, pw as i32, ph as i32, self.bar_y, true);
-        let aurora = self.is_aurora();
+        let aurora = self.is_aurora() || self.is_hyper();
         let pal = self.ui_palette();
         if aurora {
             self.fill_rect(px, py, pw, ph, pal.border);

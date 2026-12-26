@@ -107,7 +107,7 @@ impl Desktop {
     }
 
     pub(super) fn draw_run_dialog_content(&mut self, bx: usize, by: usize, bw: usize, bh: usize) {
-        let aurora = self.is_aurora();
+        let aurora = self.is_aurora() || self.is_hyper();
         let pal = self.ui_palette();
         let bg = if aurora { pal.window_bg } else if self.dark_theme { (24, 30, 40) } else { (242, 246, 252) };
         let title_col = if aurora { pal.text } else if self.dark_theme { (214, 232, 252) } else { (22, 50, 86) };

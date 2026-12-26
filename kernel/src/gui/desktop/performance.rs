@@ -483,7 +483,7 @@ impl Desktop {
         h: usize,
         sh: &Shell,
     ) {
-        let aurora = self.is_aurora();
+        let aurora = self.is_aurora() || self.is_hyper();
         let pal = self.ui_palette();
         let (outer_bg, panel_bg, edge_col, tab_top, tab_inact, tab_fg, mut_fg, stat_top, stat_bot) = if aurora {
             (pal.window_bg, pal.surface, pal.border, pal.surface, pal.header, pal.text, pal.text_muted, pal.surface, pal.surface_alt)

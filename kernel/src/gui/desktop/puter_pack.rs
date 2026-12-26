@@ -195,7 +195,7 @@ impl Desktop {
         if r.w < 300 || r.h < 220 {
             return;
         }
-        let aurora = self.is_aurora();
+        let aurora = self.is_aurora() || self.is_hyper();
         let pal = self.ui_palette();
         gfx::draw_soft_shadow(
             self.back_buf,

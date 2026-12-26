@@ -187,7 +187,7 @@ impl Desktop {
         if r.w < 300 || r.h < 220 {
             return;
         }
-        let aurora = self.is_aurora();
+        let aurora = self.is_aurora() || self.is_hyper();
         let pal = self.ui_palette();
         gfx::draw_soft_shadow(
             self.back_buf,
@@ -314,7 +314,11 @@ impl Desktop {
                 self.fill_rect(bx + bw - 74, by + 10, 60, 18, pal.accent_soft);
                 self.draw_text_bold(bx + bw - 65, by + 13, "Ao vivo", 10, pal.accent, 48);
                 let btns = [
-                    (bx + 14, by + 46, 175, 32, if self.is_aurora() { "Interface: Aurora (KDE)" } else { "Interface: Aero (Vista)" }),
+                    (bx + 14, by + 46, 175, 32, match self.desktop_shell {
+                        DesktopShell::Aero => "Interface: Aero (Vista)",
+                        DesktopShell::Aurora => "Interface: Aurora (KDE)",
+                        DesktopShell::Hyper => "Interface: Hyper (OS)",
+                    }),
                     (bx + 200, by + 46, 175, 32, if self.aurora_floating_panel { "Painel: Flutuante" } else { "Painel: Fixo" }),
                     (bx + 386, by + 46, 175, 32, if self.dark_theme { "Tema: Escuro" } else { "Tema: Claro" }),
                 ];
@@ -441,7 +445,7 @@ impl Desktop {
             SerenityTab::ThemeEditor => {
                 if my >= by + 46 && my < by + 78 {
                     if mx >= bx + 14 && mx < bx + 189 {
-                        let next = if self.is_aurora() { DesktopShell::Aero } else { DesktopShell::Aurora };
+                        let next = self.desktop_shell.next();
                         self.set_desktop_shell(next, sh);
                         return true;
                     } else if mx >= bx + 200 && mx < bx + 375 {
