@@ -34,7 +34,7 @@ impl Desktop {
     }
 
     pub(super) fn glass_frame(&mut self, id: WindowId, r: WindowRect, top: usize, active: bool) {
-        if self.is_aurora() {
+        if self.is_aurora() || self.is_hyper() {
             let pal = self.ui_palette();
             let max = self.maximized[id.index()] && self.flip3d.is_none();
             let h_vis = r.h.min(self.bar_y.saturating_sub(r.y));
@@ -336,7 +336,7 @@ impl Desktop {
         }
     }
     pub(super) fn caption_buttons(&mut self, id: WindowId, r: WindowRect, active: bool) {
-        if self.is_aurora() {
+        if self.is_aurora() || self.is_hyper() {
             let pal = self.ui_palette();
             for (i, b) in Self::caption_rects(r).into_iter().enumerate() {
                 let hot = self.caption_hot == Some((id, i)) && self.flip3d.is_none() && !self.menu_open;

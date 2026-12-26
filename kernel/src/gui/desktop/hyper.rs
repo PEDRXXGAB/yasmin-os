@@ -19,21 +19,44 @@ pub const HYPER_DOCK_MARGIN_B: usize = 10;
 /// Pinned icons on the Hyper floating dock.
 const DOCK_PINNED_COUNT: usize = 5;
 
-/// Entries shown in the centered Hyper App Drawer (4 columns x 3 rows = 12 core apps).
-const DRAWER_APPS: [(&str, u8); 12] = [
+/// Entries shown in the centered Hyper App Drawer (label, keywords, id).
+const DRAWER_APPS: [(&str, &str, u8); 16] = [
+    ("Arquivos", "arquivos explorer pasta files", 0),
+    ("Internet", "internet firefox browser web net", 1),
+    ("Terminal", "terminal console cmd shell", 2),
+    ("Config.", "configuracoes settings painel", 3),
+    ("Notas", "notas notepad editor texto", 4),
+    ("Loja", "loja store apps jogos", 5),
+    ("Sistema", "sistema monitor cpu ram", 6),
+    ("Mídia", "midia media player video som", 7),
+    ("Planilha", "planilha calc csv excel", 8),
+    ("Código", "codigo code ide rust", 9),
+    ("E-mail", "email mail correio", 10),
+    ("Cofre", "cofre vault senhas", 11),
+    ("Agenda", "agenda calendar calendario", 12),
+    ("Relógio", "relogio clock alarme", 13),
+    ("Tarefas", "tarefas task manager processos", 14),
+    ("Notícias", "noticias news rss", 15),
+];
+
+/// Right-side circular desktop shortcuts (Googlebook OS style: 2 columns x 3 rows).
+const RIGHT_SHORTCUTS: [(&str, u8); 6] = [
     ("Arquivos", 0),
     ("Internet", 1),
     ("Terminal", 2),
-    ("Config.", 3),
     ("Notas", 4),
     ("Loja", 5),
-    ("Sistema", 6),
-    ("Mídia", 7),
-    ("Planilha", 8),
-    ("Código", 9),
-    ("E-mail", 10),
-    ("Cofre", 11),
+    ("Config.", 3),
 ];
+
+fn matches_drawer_query(label: &str, keywords: &str, query: &str) -> bool {
+    let q = query.trim();
+    if q.is_empty() {
+        return true;
+    }
+    let ql = q.to_ascii_lowercase();
+    label.to_ascii_lowercase().contains(&ql) || keywords.contains(&ql)
+}
 
 impl Desktop {
     /// Bounding rectangle of the floating capsule dock centered at the bottom.
@@ -49,8 +72,8 @@ impl Desktop {
 
     /// Bounding rectangle of the centered Hyper App Drawer card.
     pub(super) fn hyper_drawer_rect(&self) -> WindowRect {
-        let w = 440usize.min(self.width.saturating_sub(40));
-        let h = 420usize.min(self.height.saturating_sub(HYPER_TOP_H + HYPER_DOCK_H + 40));
+        let w = 456usize.min(self.width.saturating_sub(40));
+        let h = 472usize.min(self.height.saturating_sub(HYPER_TOP_H + HYPER_DOCK_H + 34));
         let x = (self.width.saturating_sub(w)) / 2;
         let dock = self.hyper_dock_rect();
         let y = dock.y.saturating_sub(h + 14).max(HYPER_TOP_H + 10);
@@ -286,34 +309,36 @@ impl Desktop {
         let search_col = if self.start_search.is_empty() { (168, 176, 204) } else { (242, 244, 252) };
         self.draw_text_aa(sb_x + 18, sb_y + 11, search_txt, 13, search_col, sb_w - 36);
 
-        // 4 x 3 circular app grid
+        // 4 x 4 circular app grid filtered live by `self.start_search`
         let cols = 4usize;
         let cell_w = (r.w - 36) / cols;
-        let cell_h = 84usize;
-        let start_y = sb_y + 56;
-        for (idx, (label, kind)) in DRAWER_APPS.iter().enumerate() {
-            let col = idx % cols;
-            let row = idx / cols;
+        let cell_h = 80usize;
+        let start_y = sb_y + 52;
+        let mut shown = 0usize;
+        for &(label, keywords, kind) in DRAWER_APPS.iter() {
+            if !matches_drawer_query(label, keywords, &self.start_search) {
+                continue;
+            }
+            let col = shown % cols;
+            let row = shown / cols;
             let ax = r.x + 18 + col * cell_w;
             let ay = start_y + row * cell_h;
+            if ay + cell_h > r.y + r.h - 52 {
+                break;
+            }
             let hot = self.cursor_x >= ax && self.cursor_x < ax + cell_w && self.cursor_y >= ay && self.cursor_y < ay + cell_h;
             if hot {
                 self.fill_aurora_round_rect(ax + 4, ay + 2, cell_w - 8, cell_h - 8, (54, 60, 88), 220, 14);
             }
-            let cx = ax + (cell_w - 46) / 2;
-            self.fill_aurora_round_rect(cx, ay + 8, 46, 46, (50, 56, 84), 240, 23);
-            let icon = match kind {
-                0 => &self.theme.folder,
-                1 => &self.theme.browser,
-                2 => &self.theme.console,
-                3 => &self.theme.control,
-                4 => &self.theme.file,
-                5 => &self.theme.logo_orb,
-                6 => &self.theme.computer,
-                _ => &self.theme.logo_mini,
-            };
-            qoi::blit_fit(self.back_buf, self.width, self.height, icon, cx + 9, ay + 17, 28, 28);
-            self.draw_text_aa(ax + 12, ay + 59, label, 11, (232, 236, 248), cell_w - 20);
+            let cx = ax + (cell_w - 44) / 2;
+            self.fill_aurora_round_rect(cx, ay + 6, 44, 44, (50, 56, 84), 240, 22);
+            let icon = self.hyper_app_icon(kind);
+            qoi::blit_fit(self.back_buf, self.width, self.height, icon, cx + 8, ay + 14, 28, 28);
+            self.draw_text_aa(ax + 12, ay + 55, label, 11, (232, 236, 248), cell_w - 20);
+            shown += 1;
+        }
+        if shown == 0 {
+            self.draw_text_aa(r.x + 36, start_y + 24, "Nenhum app encontrado.", 12, (168, 176, 204), r.w - 72);
         }
 
         // Bottom power pill bar
@@ -352,10 +377,10 @@ impl Desktop {
         let vol_txt = format!("Volume: {}%", vol_now);
         self.draw_text_bold(sx + 14, sy + 7, &vol_txt, 11, (22, 24, 38), sw - 28);
 
-        // 2x3 pill toggle grid
+        // 2x3 pill toggle grid (live DND, Theme, Tablet)
         let toggles = [
             ("Wi-Fi", true),
-            ("Bluetooth", false),
+            ("Não Pert.", self.dnd_mode),
             (if self.dark_theme { "Escuro" } else { "Claro" }, self.dark_theme),
             ("Captura", false),
             ("Tablet", self.tablet_mode),
@@ -416,7 +441,11 @@ impl Desktop {
                     if mx >= tx && mx < tx + tw && my >= ty && my < ty + 42 {
                         self.hyper_quick_open = false;
                         match i {
-                            0 | 1 => self.open_or_focus(WindowId::ControlPanel, sh),
+                            0 => self.open_or_focus(WindowId::ControlPanel, sh),
+                            1 => {
+                                self.dnd_mode = !self.dnd_mode;
+                                self.redraw_all(sh);
+                            }
                             2 => {
                                 self.dark_theme = !self.dark_theme;
                                 self.save_theme_to_disk();
@@ -449,30 +478,24 @@ impl Desktop {
             if mx >= r.x && mx < r.x + r.w && my >= r.y && my < r.y + r.h {
                 let cols = 4usize;
                 let cell_w = (r.w - 36) / cols;
-                let cell_h = 84usize;
-                let start_y = r.y + 74;
-                for (idx, (_, kind)) in DRAWER_APPS.iter().enumerate() {
-                    let ax = r.x + 18 + (idx % cols) * cell_w;
-                    let ay = start_y + (idx / cols) * cell_h;
+                let cell_h = 80usize;
+                let start_y = r.y + 70;
+                let mut shown = 0usize;
+                for &(label, keywords, kind) in DRAWER_APPS.iter() {
+                    if !matches_drawer_query(label, keywords, &self.start_search) {
+                        continue;
+                    }
+                    let ax = r.x + 18 + (shown % cols) * cell_w;
+                    let ay = start_y + (shown / cols) * cell_h;
+                    if ay + cell_h > r.y + r.h - 52 {
+                        break;
+                    }
                     if mx >= ax && mx < ax + cell_w && my >= ay && my < ay + cell_h {
                         self.menu_open = false;
-                        match kind {
-                            0 => { self.explorer.refresh(); self.open_or_focus(WindowId::Explorer, sh); }
-                            1 => return Some(self.launch_internet(sh)),
-                            2 => self.open_or_focus(WindowId::Console, sh),
-                            3 => self.open_or_focus(WindowId::ControlPanel, sh),
-                            4 => self.open_or_focus(WindowId::Notepad, sh),
-                            5 => self.open_or_focus(WindowId::Store, sh),
-                            6 => self.open_or_focus(WindowId::SysMonitor, sh),
-                            7 => self.open_or_focus(WindowId::MediaPlayer, sh),
-                            8 => self.open_or_focus(WindowId::CalcSheet, sh),
-                            9 => self.open_or_focus(WindowId::CodeEditor, sh),
-                            10 => self.open_or_focus(WindowId::MailApp, sh),
-                            _ => self.open_or_focus(WindowId::VaultApp, sh),
-                        }
-                        self.redraw_all(sh);
-                        return Some(ClickAction::None);
+                        self.start_search.clear();
+                        return Some(self.launch_hyper_app(kind, sh));
                     }
+                    shown += 1;
                 }
                 // Power pills
                 let py = r.y + r.h - 46;
@@ -536,7 +559,7 @@ impl Desktop {
             return Some(ClickAction::None);
         }
 
-        // 5. Desktop quick-action widget pills (when no window covers them)
+        // 5. Desktop quick-action widget pills & right-side circular icons (when no window maximizes)
         if !self.has_maximized_window() && self.width >= 760 && self.height >= 480 {
             let y3 = HYPER_TOP_H + 22 + 122 + 14 + 104 + 14;
             let x = 22usize;
@@ -553,8 +576,87 @@ impl Desktop {
                     return Some(ClickAction::None);
                 }
             }
+            // Right-side Googlebook OS circular desktop icons
+            let rx_base = self.width.saturating_sub(186);
+            let ry_base = HYPER_TOP_H + 26;
+            for (i, &(_, kind)) in RIGHT_SHORTCUTS.iter().enumerate() {
+                let ix = rx_base + (i % 2) * 86;
+                let iy = ry_base + (i / 2) * 94;
+                if mx >= ix && mx < ix + 74 && my >= iy && my < iy + 80 {
+                    return Some(self.launch_hyper_app(kind, sh));
+                }
+            }
         }
 
         None
+    }
+
+    /// Resolve the icon image for a Hyper app kind.
+    fn hyper_app_icon(&self, kind: u8) -> &qoi::RgbaImage {
+        match kind {
+            0 => &self.theme.folder,
+            1 => &self.theme.browser,
+            2 => &self.theme.console,
+            3 => &self.theme.control,
+            4 => &self.theme.file,
+            5 => &self.theme.logo_orb,
+            6 => &self.theme.computer,
+            _ => &self.theme.logo_mini,
+        }
+    }
+
+    /// Return the first Hyper App Drawer entry matching `self.start_search`.
+    pub(super) fn hyper_first_match(&self) -> Option<u8> {
+        DRAWER_APPS
+            .iter()
+            .find(|&&(label, keywords, _)| matches_drawer_query(label, keywords, &self.start_search))
+            .map(|&(_, _, kind)| kind)
+    }
+
+    /// Launch a Hyper drawer/desktop app by kind id.
+    pub(super) fn launch_hyper_app(&mut self, kind: u8, sh: &Shell) -> ClickAction {
+        match kind {
+            0 => { self.explorer.refresh(); self.open_or_focus(WindowId::Explorer, sh); }
+            1 => return self.launch_internet(sh),
+            2 => self.open_or_focus(WindowId::Console, sh),
+            3 => self.open_or_focus(WindowId::ControlPanel, sh),
+            4 => self.open_or_focus(WindowId::Notepad, sh),
+            5 => self.open_or_focus(WindowId::Store, sh),
+            6 => self.open_or_focus(WindowId::SysMonitor, sh),
+            7 => self.open_or_focus(WindowId::MediaPlayer, sh),
+            8 => self.open_or_focus(WindowId::CalcSheet, sh),
+            9 => self.open_or_focus(WindowId::CodeEditor, sh),
+            10 => self.open_or_focus(WindowId::MailApp, sh),
+            11 => self.open_or_focus(WindowId::VaultApp, sh),
+            12 => self.open_or_focus(WindowId::CalendarApp, sh),
+            13 => self.open_or_focus(WindowId::ClockApp, sh),
+            14 => self.open_or_focus(WindowId::TaskManager, sh),
+            _ => self.open_or_focus(WindowId::NewsApp, sh),
+        }
+        self.redraw_all(sh);
+        ClickAction::None
+    }
+
+    /// Draw Googlebook OS-style circular app shortcuts along the right edge of the desktop.
+    pub(super) fn draw_hyper_right_icons(&mut self) {
+        if self.width < 760 || self.height < 480 {
+            return;
+        }
+        let rx_base = self.width.saturating_sub(186);
+        let ry_base = HYPER_TOP_H + 26;
+        for (i, &(label, kind)) in RIGHT_SHORTCUTS.iter().enumerate() {
+            let ix = rx_base + (i % 2) * 86;
+            let iy = ry_base + (i / 2) * 94;
+            let hot = self.cursor_x >= ix && self.cursor_x < ix + 74 && self.cursor_y >= iy && self.cursor_y < iy + 80;
+            if hot {
+                self.fill_aurora_round_rect(ix, iy, 74, 80, (255, 255, 255), 32, 16);
+            }
+            let cx = ix + 13;
+            let circle_bg = if hot { (140, 164, 248) } else { (118, 146, 232) };
+            self.fill_aurora_round_rect(cx, iy + 6, 48, 48, circle_bg, 230, 24);
+            let icon = self.hyper_app_icon(kind);
+            qoi::blit_fit(self.back_buf, self.width, self.height, icon, cx + 10, iy + 16, 28, 28);
+            self.draw_text_shadow(ix + 8, iy + 60, label, 11, (240, 244, 255), 60);
+        }
     }
 }

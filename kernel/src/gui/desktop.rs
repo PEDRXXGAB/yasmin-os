@@ -1803,6 +1803,7 @@ impl Desktop {
         if self.is_hyper() {
             if !self.has_maximized_window() {
                 self.draw_hyper_widgets();
+                self.draw_hyper_right_icons();
             }
             let (order, n) = self.snapshot_z_order();
             for &id in &order[..n] {

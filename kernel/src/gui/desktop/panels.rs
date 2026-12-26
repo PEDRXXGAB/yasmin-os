@@ -669,6 +669,13 @@ impl Desktop {
                 Some(ClickAction::None)
             }
             KeyEvent::Enter => {
+                if self.is_hyper() {
+                    if let Some(kind) = self.hyper_first_match() {
+                        self.menu_open = false;
+                        self.start_search.clear();
+                        return Some(self.launch_hyper_app(kind, sh));
+                    }
+                }
                 let matches = self.search_start_matches();
                 if let Some((_, target)) = matches.first() {
                     self.dismiss_start();
