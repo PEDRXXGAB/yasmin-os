@@ -48,6 +48,25 @@ impl Messages {
         self.unread
     }
 
+    pub(super) fn clear_all(&mut self) {
+        self.history.clear();
+        self.unread = 0;
+        self.offset = 0;
+    }
+
+    pub(super) fn recent_titles(&self, max: usize) -> Vec<(String, String)> {
+        self.history
+            .iter()
+            .rev()
+            .take(max)
+            .map(|n| (n.title.clone(), n.message.clone()))
+            .collect()
+    }
+
+    pub(super) fn unread_count(&self) -> usize {
+        self.unread
+    }
+
     pub(super) fn is_dirty(&self) -> bool {
         self.dirty
     }

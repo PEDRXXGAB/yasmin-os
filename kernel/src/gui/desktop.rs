@@ -619,6 +619,7 @@ pub struct Desktop {
     pub aurora_accent: usize,
     pub(super) hyper_quick_open: bool,
     pub(super) hyper_widgets_hidden: bool,
+    pub(super) hyper_notif_open: bool,
     serenity_tab: Option<serenity_pack::SerenityTab>,
     serenity_space: Vec<(String, u64, bool)>,
     serenity_status: String,
@@ -927,6 +928,7 @@ impl Desktop {
             aurora_accent: 0,
             hyper_quick_open: false,
             hyper_widgets_hidden: false,
+            hyper_notif_open: false,
             serenity_tab: None,
             serenity_space: Vec::new(),
             serenity_status: String::new(),
@@ -1819,6 +1821,7 @@ impl Desktop {
             self.draw_hyper_dock();
             if self.menu_open { self.draw_hyper_drawer(); }
             if self.hyper_quick_open { self.draw_hyper_quick_settings(); }
+            if self.hyper_notif_open { self.draw_hyper_notifications(); }
             self.draw_toast();
             self.draw_context_menu();
             self.draw_alt_tab_overlay();

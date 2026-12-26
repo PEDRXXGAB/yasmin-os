@@ -509,7 +509,7 @@ impl Desktop {
         let q = self.explorer.view.query.clone();
         let can_back = self.explorer.view.current > 0;
         let can_forward = self.explorer.view.current + 1 < self.explorer.view.history.len();
-        let aurora = self.is_aurora();
+        let aurora = self.is_aurora() || self.is_hyper();
         let pal = self.ui_palette();
         for i in 0..2 {
             let bx = r.x + 9 + 28 * i;
@@ -875,7 +875,7 @@ impl Desktop {
         if w<310 || h<170{return;}
         let mode = self.explorer.view.mode;
         let l = Layout::new(x, y, w, h, mode);
-        let aurora = self.is_aurora();
+        let aurora = self.is_aurora() || self.is_hyper();
         let pal = self.ui_palette();
         let white = if aurora { pal.surface } else { (253, 254, 255) };
         let ink = if aurora { pal.text } else { (21, 42, 65) };

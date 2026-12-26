@@ -89,15 +89,31 @@ impl Desktop {
         WindowRect { x, y, w, h }
     }
 
+    /// Bounding rectangle of the top-left Notification & Calendar Center popup.
+    pub(super) fn hyper_notif_rect(&self) -> WindowRect {
+        let w = 316usize.min(self.width.saturating_sub(24));
+        let h = 324usize;
+        WindowRect { x: 12, y: HYPER_TOP_H + 8, w, h }
+    }
+
     /// Draw the minimal Googlebook OS-style top status bar (no blur, fast solid/translucent strip).
     pub(super) fn draw_hyper_top_bar(&mut self) {
         let w = self.width;
+        let pal = self.ui_palette();
         self.fill_rect_alpha(0, 0, w, HYPER_TOP_H, (10, 12, 22), 182);
         self.fill_rect_alpha(0, HYPER_TOP_H.saturating_sub(1), w, 1, (255, 255, 255), 24);
 
         let dt = rtc::now();
         let clock = format!("{:02}:{:02}  {:02}/{:02}", dt.hour, dt.minute, dt.day, dt.month);
-        self.draw_text_bold(14, 7, &clock, 12, (238, 240, 248), 160);
+        let clk_hot = self.hyper_notif_open
+            || (self.cursor_x < 138 && self.cursor_y < HYPER_TOP_H);
+        if clk_hot {
+            self.fill_aurora_round_rect(8, 4, 124, HYPER_TOP_H - 8, if self.hyper_notif_open { pal.accent_soft } else { (46, 52, 76) }, 228, 10);
+        }
+        self.draw_text_bold(16, 7, &clock, 12, (238, 240, 248), 110);
+        if self.notifications.unread_count() > 0 && !self.dnd_mode {
+            self.fill_aurora_round_rect(118, 10, 8, 8, pal.accent, 255, 4);
+        }
 
         // Right status pill (click opens Quick Settings)
         let pill_w = 132usize;
@@ -461,6 +477,57 @@ impl Desktop {
         self.draw_text_bold(b2x + 20, by + 9, w_lbl, 11, if !self.hyper_widgets_hidden { (20, 22, 36) } else { (234, 238, 248) }, half - 24);
     }
 
+    /// Draw the Hyper Notification & Live Calendar Center (top-left dropdown).
+    pub(super) fn draw_hyper_notifications(&mut self) {
+        let r = self.hyper_notif_rect();
+        let pal = self.ui_palette();
+        self.fill_aurora_round_rect(r.x, r.y + 4, r.w, r.h, (0, 0, 0), 118, 22);
+        self.fill_aurora_round_rect(r.x, r.y, r.w, r.h, (58, 64, 96), 210, 22);
+        self.fill_aurora_round_rect(r.x + 1, r.y + 1, r.w - 2, r.h - 2, (26, 28, 42), 248, 21);
+
+        let dt = rtc::now();
+        let hdr = format!("{:02}/{:02}/{:04}", dt.day, dt.month, dt.year);
+        self.draw_text_bold(r.x + 16, r.y + 14, &hdr, 14, (240, 242, 252), 120);
+
+        // Header pills: Calendário & Limpar
+        let cal_x = r.x + r.w - 154;
+        self.fill_aurora_round_rect(cal_x, r.y + 10, 74, 24, pal.accent_soft, 255, 12);
+        self.draw_text_bold(cal_x + 10, r.y + 15, "Calendário", 10, (238, 242, 255), 60);
+        let clr_x = r.x + r.w - 72;
+        self.fill_aurora_round_rect(clr_x, r.y + 10, 56, 24, (52, 56, 80), 255, 12);
+        self.draw_text_bold(clr_x + 10, r.y + 15, "Limpar", 10, (226, 230, 246), 44);
+
+        // Section 1: Notifications
+        self.draw_text_bold(r.x + 16, r.y + 46, "NOTIFICAÇÕES", 10, pal.accent, 140);
+        let items = self.notifications.recent_titles(4);
+        if items.is_empty() {
+            self.fill_aurora_round_rect(r.x + 14, r.y + 64, r.w - 28, 44, (36, 40, 58), 240, 12);
+            self.draw_text_aa(r.x + 26, r.y + 79, "Tudo em dia por aqui.", 12, (176, 184, 212), r.w - 52);
+        } else {
+            for (i, (title, msg)) in items.iter().enumerate() {
+                let ny = r.y + 64 + i * 38;
+                self.fill_aurora_round_rect(r.x + 14, ny, r.w - 28, 34, (36, 40, 58), 240, 10);
+                self.draw_text_bold(r.x + 24, ny + 4, title, 11, (238, 240, 250), r.w - 48);
+                self.draw_text_aa(r.x + 24, ny + 18, msg, 10, (172, 180, 208), r.w - 48);
+            }
+        }
+
+        // Section 2: Recent FAT32 File Watcher events
+        let fy_hdr = r.y + 220;
+        self.draw_text_bold(r.x + 16, fy_hdr, "ATIVIDADE DE ARQUIVOS", 10, pal.accent, 180);
+        let events = crate::fs::fat32::recent_fs_events();
+        if events.is_empty() {
+            self.draw_text_aa(r.x + 18, fy_hdr + 20, "Nenhuma alteração recente em C:\\", 11, (162, 170, 198), r.w - 36);
+        } else {
+            for (i, (ev_op, ev_name)) in events.iter().rev().take(3).enumerate() {
+                let ey = fy_hdr + 18 + i * 24;
+                self.fill_aurora_round_rect(r.x + 14, ey, r.w - 28, 21, (32, 36, 52), 235, 8);
+                let line = format!("{}  {}", ev_op, ev_name);
+                self.draw_text_aa(r.x + 22, ey + 4, &line, 10, (214, 222, 246), r.w - 44);
+            }
+        }
+    }
+
     /// Handle left clicks on Hyper chrome (top bar, quick settings, drawer, dock, widgets).
     pub(super) fn handle_hyper_click(&mut self, mx: usize, my: usize, sh: &mut Shell) -> Option<ClickAction> {
         if !self.is_hyper() {
@@ -469,12 +536,48 @@ impl Desktop {
 
         // 1. Top status bar
         if my < HYPER_TOP_H {
-            if mx >= self.width.saturating_sub(148) {
-                self.hyper_quick_open = !self.hyper_quick_open;
+            if mx < 138 {
+                self.hyper_notif_open = !self.hyper_notif_open;
+                if self.hyper_notif_open {
+                    self.notifications.open();
+                }
+                self.hyper_quick_open = false;
                 self.menu_open = false;
                 self.redraw_all(sh);
                 return Some(ClickAction::None);
             }
+            if mx >= self.width.saturating_sub(148) {
+                self.hyper_quick_open = !self.hyper_quick_open;
+                self.hyper_notif_open = false;
+                self.menu_open = false;
+                self.redraw_all(sh);
+                return Some(ClickAction::None);
+            }
+            return Some(ClickAction::None);
+        }
+
+        // 1b. Notification & Calendar Center popup
+        if self.hyper_notif_open {
+            let r = self.hyper_notif_rect();
+            if mx >= r.x && mx < r.x + r.w && my >= r.y && my < r.y + r.h {
+                if my >= r.y + 8 && my < r.y + 36 {
+                    let cal_x = r.x + r.w - 154;
+                    let clr_x = r.x + r.w - 72;
+                    if mx >= cal_x && mx < cal_x + 74 {
+                        self.hyper_notif_open = false;
+                        self.open_or_focus(WindowId::CalendarApp, sh);
+                        return Some(ClickAction::None);
+                    }
+                    if mx >= clr_x && mx < clr_x + 56 {
+                        self.notifications.clear_all();
+                        self.redraw_all(sh);
+                        return Some(ClickAction::None);
+                    }
+                }
+                return Some(ClickAction::None);
+            }
+            self.hyper_notif_open = false;
+            self.redraw_all(sh);
             return Some(ClickAction::None);
         }
 
