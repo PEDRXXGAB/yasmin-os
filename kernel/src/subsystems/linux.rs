@@ -2786,6 +2786,7 @@ pub fn handle_syscall(regs: &mut SyscallRegs) -> i64 {
                 Ok(im) => im,
                 Err(reason) => {
                     serial_println!("[ELF] exec '{}' rejeitado: {}", path, reason);
+                    sched::record_crash(&path, sched::current_pid(), reason, 0, -8);
                     return -8; // -ENOEXEC
                 }
             };

@@ -786,6 +786,18 @@ pub fn last_crash() -> Option<CrashRecord> {
     LAST_CRASH.lock().clone()
 }
 
+pub fn record_crash(name: &str, pid: u64, fault: &str, rip: u64, sig: i64) {
+    if let Some(mut slot) = LAST_CRASH.try_lock() {
+        *slot = Some(CrashRecord {
+            name: String::from(name),
+            pid,
+            fault: String::from(fault),
+            rip,
+            sig,
+        });
+    }
+}
+
 pub fn fault_exit_current(fault_name: &str, rip: u64, sig: i64) -> ! {
     interrupts::disable();
     {

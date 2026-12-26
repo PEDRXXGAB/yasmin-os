@@ -1040,7 +1040,9 @@ pub fn spawn_pe_with_env(
                         } else {
                             let op = resolve_win32_op(&fn_name);
                             if op == OP_UNKNOWN_API {
+                                let detail = alloc::format!("Win32 IAT ausente: {}!{}", dll_name, fn_name);
                                 serial_println!("[Win32 IAT MISSING] {}!{} (nao implementada)", dll_name, fn_name);
+                                sched::record_crash(name, 0, &detail, 0, -1);
                             }
                             let sa = write_win32_stub(WIN_STUB_BASE, next_stub_slot, op);
                             advance_stub_slot(&mut next_stub_slot);

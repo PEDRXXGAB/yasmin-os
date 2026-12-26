@@ -68,6 +68,21 @@ pub struct PipeState {
 
 const RAMDISK_CLUSTER: u32 = 0xFFFF_FFFE;
 static SHM_NAMES: Mutex<Vec<(String, FileHandle)>> = Mutex::new(Vec::new());
+
+/// Retorna a quantidade de buffers SHM atualmente registrados em `/dev/shm`.
+#[allow(dead_code)]
+pub fn shm_count() -> usize {
+    SHM_NAMES.lock().len()
+}
+
+/// Libera buffers `/dev/shm` orfaos/acumulados (ex.: apos fechar apps GTK/Firefox).
+#[allow(dead_code)]
+pub fn clear_shm_names() -> usize {
+    let mut names = SHM_NAMES.lock();
+    let n = names.len();
+    names.clear();
+    n
+}
 static UNIX_DIRS: Mutex<Vec<String>> = Mutex::new(Vec::new());
 fn unix_dir(path:&str)->bool{
     matches!(path,"/tmp"|"/home"|"/run"|"/run/user"|"/run/user/0"|"/var/tmp"|"/home/yasmin"|"/home/yasmin/firefox") ||
