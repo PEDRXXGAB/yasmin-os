@@ -92,7 +92,7 @@ fn install_reserved(sock_id: i32, entry: SocketSlot) -> Result<(), &'static str>
 fn close_slot_value(entry: SocketSlot) {
     match entry {
         SocketSlot::Tcp(mut tcp) => tcp.close(),
-        SocketSlot::Tls(mut tls) => { let _ = tls.conn.close(); }
+        SocketSlot::Tls(tls) => { let _ = tls.conn.close(); }
         SocketSlot::Empty | SocketSlot::Reserved => {}
     }
 }

@@ -11,7 +11,7 @@ impl Desktop {
         [(80,64,34),(92,78,46),(108,94,58)][self.visual.icon_size as usize]
     }
 
-    fn fill_aurora_round_rect(
+    pub(super) fn fill_aurora_round_rect(
         &mut self,
         x: usize,
         y: usize,
@@ -393,11 +393,14 @@ impl Desktop {
             let is_min = self.minimized[id.index()];
             let hovered = self.taskbar_hover == Some(i);
             if aurora {
+                let pressed = (is_act || hovered) && self.aurora_control_pressed(br);
                 if is_act {
-                    self.fill_aurora_round_rect(br.x, br.y, br.w, br.h, pal.accent_soft, if self.dark_theme { 188 } else { 216 }, 7);
+                    let fill = if pressed { gfx::lerp_rgb(pal.accent_soft, pal.accent, 92) } else { pal.accent_soft };
+                    self.fill_aurora_round_rect(br.x, br.y, br.w, br.h, fill, if self.dark_theme { 188 } else { 216 }, 7);
                     self.fill_aurora_round_rect(br.x + 8, br.y + br.h - 3, br.w.saturating_sub(16), 2, pal.accent, 240, 1);
                 } else if hovered {
-                    self.fill_aurora_round_rect(br.x, br.y, br.w, br.h, pal.accent_soft, 112, 7);
+                    let fill = if pressed { gfx::lerp_rgb(pal.accent_soft, pal.accent, 92) } else { pal.accent_soft };
+                    self.fill_aurora_round_rect(br.x, br.y, br.w, br.h, fill, if pressed { 220 } else { 112 }, 7);
                 } else if !is_min {
                     self.fill_aurora_round_rect(br.x + 10, br.y + br.h - 2, br.w.saturating_sub(20), 1, pal.border, 185, 1);
                 } else {

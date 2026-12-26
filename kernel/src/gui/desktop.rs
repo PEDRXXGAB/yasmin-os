@@ -2693,7 +2693,7 @@ impl Desktop {
             if self.top_visible_window() != Some(id) { self.open_or_focus(id, sh); }
 
             let border = 8usize;
-            let top_h = Self::window_top_chrome_h(id);
+            let top_h = self.window_top_chrome_h(id);
             let close_x = r.x + r.w - border - 43;
             let max_x = close_x - 27;
             let min_x = max_x - 27;
