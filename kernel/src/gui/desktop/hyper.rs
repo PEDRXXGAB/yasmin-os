@@ -96,6 +96,31 @@ impl Desktop {
         WindowRect { x: 12, y: HYPER_TOP_H + 8, w, h }
     }
 
+    /// Redraw and flush only the Hyper top status bar (dirty-rect fast path).
+    pub(super) fn redraw_hyper_top_bar_only(&mut self) {
+        self.restore_wallpaper_rect(0, 0, self.width, HYPER_TOP_H);
+        self.draw_hyper_top_bar();
+        self.present_rect(0, 0, self.width, HYPER_TOP_H);
+    }
+
+    /// Redraw and flush only the Hyper dock area (dirty-rect fast path).
+    pub(super) fn redraw_hyper_dock_only(&mut self) {
+        let d = self.hyper_dock_rect();
+        let pad_y = d.y.saturating_sub(2);
+        let pad_h = (d.h + 10).min(self.height.saturating_sub(pad_y));
+        self.restore_wallpaper_rect(d.x, pad_y, d.w, pad_h);
+        self.draw_hyper_dock();
+        self.present_rect(d.x, pad_y, d.w, pad_h);
+    }
+
+    /// Helper: draw a lightweight drop shadow only when `hyper_reduced_fx` is off.
+    #[inline]
+    fn hyper_shadow(&mut self, r: WindowRect, offset_y: usize, alpha: u8, radius: i32) {
+        if !self.hyper_reduced_fx {
+            self.fill_aurora_round_rect(r.x, r.y + offset_y, r.w, r.h, (0, 0, 0), alpha, radius);
+        }
+    }
+
     /// Draw the minimal Googlebook OS-style top status bar (no blur, fast solid/translucent strip).
     pub(super) fn draw_hyper_top_bar(&mut self) {
         let w = self.width;
@@ -179,7 +204,13 @@ impl Desktop {
         self.fill_aurora_round_rect(x + 18, y2 + 54, cw - 36, 10, (44, 50, 72), 255, 5);
         let fill_w = ((cw - 36) * bat.min(100)) / 100;
         self.fill_aurora_round_rect(x + 18, y2 + 54, fill_w.max(8), 10, pal.accent, 255, 5);
-        let mode_lbl = if self.dark_theme { "Tema Escuro ativo" } else { "Tema Claro ativo" };
+        let mode_lbl = if self.hyper_reduced_fx {
+            "Modo Ultra-Leve ativo"
+        } else if self.dark_theme {
+            "Tema Escuro • GPU suave"
+        } else {
+            "Tema Claro • GPU suave"
+        };
         self.draw_text_aa(x + 18, y2 + 76, mode_lbl, 11, (168, 176, 204), 180);
 
         // Card 3: Quick action pills
@@ -226,8 +257,7 @@ impl Desktop {
     pub(super) fn draw_hyper_dock(&mut self) {
         self.sync_taskbar_order();
         let d = self.hyper_dock_rect();
-        // Soft drop shadow (2px flat offset — zero blur overhead)
-        self.fill_aurora_round_rect(d.x, d.y + 3, d.w, d.h, (0, 0, 0), 92, 22);
+        self.hyper_shadow(d, 3, 92, 22);
         self.fill_aurora_round_rect(d.x, d.y, d.w, d.h, (22, 24, 36), 232, 22);
         self.fill_aurora_round_rect(d.x + 1, d.y + 1, d.w - 2, d.h - 2, (30, 33, 48), 220, 21);
 
@@ -328,7 +358,7 @@ impl Desktop {
     /// Draw the centered rounded Googlebook OS-inspired App Drawer.
     pub(super) fn draw_hyper_drawer(&mut self) {
         let r = self.hyper_drawer_rect();
-        self.fill_aurora_round_rect(r.x, r.y + 4, r.w, r.h, (0, 0, 0), 110, 24);
+        self.hyper_shadow(r, 4, 110, 24);
         self.fill_aurora_round_rect(r.x, r.y, r.w, r.h, (26, 28, 42), 244, 24);
         self.fill_aurora_round_rect(r.x + 1, r.y + 1, r.w - 2, r.h - 2, (32, 35, 52), 240, 23);
 
@@ -404,7 +434,7 @@ impl Desktop {
     /// Draw the Material You Quick Settings pill popup (top-right, like Googlebook OS).
     pub(super) fn draw_hyper_quick_settings(&mut self) {
         let r = self.hyper_quick_rect();
-        self.fill_aurora_round_rect(r.x, r.y + 4, r.w, r.h, (0, 0, 0), 118, 22);
+        self.hyper_shadow(r, 4, 118, 22);
         self.fill_aurora_round_rect(r.x, r.y, r.w, r.h, (58, 64, 96), 210, 22);
         self.fill_aurora_round_rect(r.x + 1, r.y + 1, r.w - 2, r.h - 2, (28, 30, 44), 248, 21);
 
@@ -428,12 +458,12 @@ impl Desktop {
         let vol_txt = format!("Volume: {}%", vol_now);
         self.draw_text_bold(sx + 14, sy + 7, &vol_txt, 11, (22, 24, 38), sw - 28);
 
-        // 2x3 pill toggle grid (live DND, Theme, Tablet)
+        // 2x3 pill toggle grid (live DND, Theme, Eco/Reduced FX, Capture, Tablet, Settings)
         let toggles = [
             ("Wi-Fi", true),
             ("Não Pert.", self.dnd_mode),
             (if self.dark_theme { "Escuro" } else { "Claro" }, self.dark_theme),
-            ("Captura", false),
+            ("Ultra-Leve", self.hyper_reduced_fx),
             ("Tablet", self.tablet_mode),
             ("Config.", false),
         ];
@@ -481,7 +511,7 @@ impl Desktop {
     pub(super) fn draw_hyper_notifications(&mut self) {
         let r = self.hyper_notif_rect();
         let pal = self.ui_palette();
-        self.fill_aurora_round_rect(r.x, r.y + 4, r.w, r.h, (0, 0, 0), 118, 22);
+        self.hyper_shadow(r, 4, 118, 22);
         self.fill_aurora_round_rect(r.x, r.y, r.w, r.h, (58, 64, 96), 210, 22);
         self.fill_aurora_round_rect(r.x + 1, r.y + 1, r.w - 2, r.h - 2, (26, 28, 42), 248, 21);
 
@@ -607,7 +637,10 @@ impl Desktop {
                 if my >= sy && my < sy + 30 && mx >= sx && mx < sx + sw {
                     let pct = ((mx - sx) * 100 / sw.max(1)).min(100) as u8;
                     audio::set_volume(pct);
-                    self.redraw_all(sh);
+                    // Dirty-rect fast path: only repaint Quick Settings + Top Bar!
+                    self.draw_hyper_quick_settings();
+                    self.present_rect(r.x, r.y, r.w, r.h);
+                    self.redraw_hyper_top_bar_only();
                     return Some(ClickAction::None);
                 }
                 // 2x3 pill grid
@@ -628,7 +661,10 @@ impl Desktop {
                                 self.save_theme_to_disk();
                                 self.redraw_all(sh);
                             }
-                            3 => self.start_snip(sh),
+                            3 => {
+                                self.hyper_reduced_fx = !self.hyper_reduced_fx;
+                                self.redraw_all(sh);
+                            }
                             4 => self.set_tablet_mode(!self.tablet_mode, sh),
                             _ => self.open_or_focus(WindowId::ControlPanel, sh),
                         }
@@ -800,13 +836,17 @@ impl Desktop {
                     if mx >= x + 12 && mx < x + 40 {
                         let v = audio::volume().saturating_sub(10);
                         audio::set_volume(v);
-                        self.redraw_all(sh);
+                        self.redraw_hyper_top_bar_only();
+                        self.draw_hyper_widgets();
+                        self.present_rect(x, y4, cw, 56);
                         return Some(ClickAction::None);
                     }
                     if mx >= x + 114 && mx < x + 142 {
                         let v = (audio::volume() + 10).min(100);
                         audio::set_volume(v);
-                        self.redraw_all(sh);
+                        self.redraw_hyper_top_bar_only();
+                        self.draw_hyper_widgets();
+                        self.present_rect(x, y4, cw, 56);
                         return Some(ClickAction::None);
                     }
                     if mx >= x + 150 && mx < x + 204 {
