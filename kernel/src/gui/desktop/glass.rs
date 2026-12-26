@@ -37,7 +37,8 @@ impl Desktop {
         if self.is_aurora() || self.is_hyper() {
             let pal = self.ui_palette();
             let max = self.maximized[id.index()] && self.flip3d.is_none();
-            let h_vis = r.h.min(self.bar_y.saturating_sub(r.y));
+            let clip_bottom = if self.is_hyper() { self.height } else { self.bar_y };
+            let h_vis = r.h.min(clip_bottom.saturating_sub(r.y));
             if h_vis == 0 || r.w == 0 {
                 return;
             }

@@ -526,6 +526,9 @@ impl Desktop {
         crate::set_host_name(&prefs.host);
         crate::set_language(prefs.english);
         self.desktop_shell = prefs.desktop_shell;
+        if self.desktop_shell.is_hyper() {
+            self.dark_theme = true;
+        }
         self.tablet_mode = prefs.tablet_mode;
         self.sync_sidebar_width();
         self.tablet.start_open = self.tablet_mode;

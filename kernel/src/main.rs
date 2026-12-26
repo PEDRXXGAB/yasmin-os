@@ -374,6 +374,7 @@ pub unsafe extern "C" fn kmain() -> ! {
                 }
                 KeyEvent::Escape => {
                     if desktop.cancel_snip(&sh) {continue;}
+                    if desktop.dismiss_hyper_popups(&sh) {continue;}
                     if desktop.flip3d.is_some() {
                         desktop.cancel_flip3d(&sh);
                         continue;

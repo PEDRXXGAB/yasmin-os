@@ -2384,7 +2384,13 @@ impl Desktop {
             self.maximized[idx] = false;
         } else {
             self.saved_rects[idx] = self.rects[idx];
-            self.rects[idx] = WindowRect { x: 0, y: 0, w: self.width, h: self.bar_y };
+            self.rects[idx] = if self.is_hyper() {
+                let top = hyper::HYPER_TOP_H;
+                let bot = hyper::HYPER_DOCK_H + hyper::HYPER_DOCK_MARGIN_B + 4;
+                WindowRect { x: 0, y: top, w: self.width, h: self.height.saturating_sub(top + bot) }
+            } else {
+                WindowRect { x: 0, y: 0, w: self.width, h: self.bar_y }
+            };
             self.maximized[idx] = true;
         }
         if let WindowId::App(slot) = id {

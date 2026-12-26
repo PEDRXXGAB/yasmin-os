@@ -954,8 +954,12 @@ impl Desktop {
             return Some(ClickAction::None);
         }
 
-        // 5. Desktop widgets & right-side circular icons (when no window maximizes)
-        if !self.has_maximized_window() && self.width >= 760 && self.height >= 480 {
+        // 5. Desktop widgets & right-side circular icons (only when NOT covered by an open window!)
+        if !self.has_maximized_window()
+            && !self.point_covered_by_visible_window(mx, my)
+            && self.width >= 760
+            && self.height >= 480
+        {
             if !self.hyper_widgets_hidden {
                 let x = 22usize;
                 let y = HYPER_TOP_H + 22;
@@ -1024,6 +1028,26 @@ impl Desktop {
         }
 
         None
+    }
+
+    /// Dismiss open Hyper popups (Quick Settings / Notification Center) on Escape.
+    pub fn dismiss_hyper_popups(&mut self, sh: &Shell) -> bool {
+        if self.hyper_quick_open || self.hyper_notif_open {
+            self.hyper_quick_open = false;
+            self.hyper_notif_open = false;
+            self.redraw_all(sh);
+            return true;
+        }
+        false
+    }
+
+    /// True if `(mx, my)` falls inside any non-minimized window on the active workspace.
+    fn point_covered_by_visible_window(&self, mx: usize, my: usize) -> bool {
+        self.z_order.iter().any(|&id| {
+            !self.minimized[id.index()]
+                && self.win_workspace[id.index()] == self.active_workspace
+                && self.rects[id.index()].contains(mx, my)
+        })
     }
 
     /// Return the first Hyper App Drawer entry matching `self.start_search`.
