@@ -44,10 +44,6 @@ impl Messages {
         self.offset = 0;
     }
 
-    pub(super) fn unread_count(&self) -> usize {
-        self.unread
-    }
-
     pub(super) fn clear_all(&mut self) {
         self.history.clear();
         self.unread = 0;

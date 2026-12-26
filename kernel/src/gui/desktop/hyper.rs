@@ -131,7 +131,7 @@ impl Desktop {
         self.fill_rect_alpha(0, 0, w, HYPER_TOP_H, (10, 12, 22), 182);
         self.fill_rect_alpha(0, HYPER_TOP_H.saturating_sub(1), w, 1, (255, 255, 255), 24);
 
-        let dt = rtc::now();
+        let dt = rtc::read_datetime();
         let clock = format!("{:02}:{:02}  {:02}/{:02}", dt.hour, dt.minute, dt.day, dt.month);
         let clk_hot = self.hyper_notif_open
             || (self.cursor_x < 138 && self.cursor_y < HYPER_TOP_H);
@@ -188,7 +188,7 @@ impl Desktop {
         let x = 22usize;
         let y = HYPER_TOP_H + 22;
         let cw = 216usize;
-        let dt = rtc::now();
+        let dt = rtc::read_datetime();
 
         // Card 1: Clock & Date / Next (click opens ClockApp)
         let c1_h = 122usize;
@@ -324,7 +324,7 @@ impl Desktop {
         }
         for id in &ids[..count] {
             let is_act = active == Some(*id);
-            let is_min = self.win_min[id.index()];
+            let is_min = self.minimized[id.index()];
             let hot = self.cursor_x >= cx && self.cursor_x < cx + 36 && self.cursor_y >= d.y && self.cursor_y < d.y + d.h;
             if is_act || hot {
                 self.fill_aurora_round_rect(
@@ -416,7 +416,16 @@ impl Desktop {
             }
             let cx = ax + (cell_w - 44) / 2;
             self.fill_aurora_round_rect(cx, ay + 6, 44, 44, (50, 56, 84), 240, 22);
-            let icon = self.hyper_app_icon(kind);
+            let icon = match kind {
+                0 => &self.theme.folder,
+                1 => &self.theme.browser,
+                2 => &self.theme.console,
+                3 => &self.theme.control,
+                4 => &self.theme.file,
+                5 => &self.theme.logo_orb,
+                6 => &self.theme.computer,
+                _ => &self.theme.logo_mini,
+            };
             qoi::blit_fit(self.back_buf, self.width, self.height, icon, cx + 8, ay + 14, 28, 28);
             self.draw_text_aa(ax + 12, ay + 55, label, 11, (232, 236, 248), cell_w - 20);
             shown += 1;
@@ -460,7 +469,8 @@ impl Desktop {
         self.fill_aurora_round_rect(r.x + 1, r.y + 1, r.w - 2, r.h - 2, (28, 30, 44), 248, 21);
 
         // Top compact header: user pill + Privac. + Compat/Dev pill + settings gear + lock button
-        self.draw_text_bold(r.x + 18, r.y + 14, &self.user_name, 12, (238, 240, 250), 62);
+        let user = self.user_name.clone();
+        self.draw_text_bold(r.x + 18, r.y + 14, &user, 12, (238, 240, 250), 62);
         let prv_x = r.x + r.w - 206;
         self.fill_aurora_round_rect(prv_x, r.y + 10, 56, 24, (46, 68, 78), 255, 12);
         self.draw_text_bold(prv_x + 9, r.y + 15, "Privac.", 10, (212, 244, 238), 44);
@@ -542,7 +552,7 @@ impl Desktop {
         self.fill_aurora_round_rect(r.x, r.y, r.w, r.h, (58, 64, 96), 210, 22);
         self.fill_aurora_round_rect(r.x + 1, r.y + 1, r.w - 2, r.h - 2, (26, 28, 42), 248, 21);
 
-        let dt = rtc::now();
+        let dt = rtc::read_datetime();
         let hdr = format!("{:02}/{:02}/{:04}", dt.day, dt.month, dt.year);
         self.draw_text_bold(r.x + 16, r.y + 14, &hdr, 14, (240, 242, 252), 120);
 
@@ -967,20 +977,6 @@ impl Desktop {
         None
     }
 
-    /// Resolve the icon image for a Hyper app kind.
-    fn hyper_app_icon(&self, kind: u8) -> &qoi::RgbaImage {
-        match kind {
-            0 => &self.theme.folder,
-            1 => &self.theme.browser,
-            2 => &self.theme.console,
-            3 => &self.theme.control,
-            4 => &self.theme.file,
-            5 => &self.theme.logo_orb,
-            6 => &self.theme.computer,
-            _ => &self.theme.logo_mini,
-        }
-    }
-
     /// Return the first Hyper App Drawer entry matching `self.start_search`.
     pub(super) fn hyper_first_match(&self) -> Option<u8> {
         DRAWER_APPS
@@ -1030,7 +1026,16 @@ impl Desktop {
             let cx = ix + 13;
             let circle_bg = if hot { (140, 164, 248) } else { (118, 146, 232) };
             self.fill_aurora_round_rect(cx, iy + 6, 48, 48, circle_bg, 230, 24);
-            let icon = self.hyper_app_icon(kind);
+            let icon = match kind {
+                0 => &self.theme.folder,
+                1 => &self.theme.browser,
+                2 => &self.theme.console,
+                3 => &self.theme.control,
+                4 => &self.theme.file,
+                5 => &self.theme.logo_orb,
+                6 => &self.theme.computer,
+                _ => &self.theme.logo_mini,
+            };
             qoi::blit_fit(self.back_buf, self.width, self.height, icon, cx + 10, iy + 16, 28, 28);
             self.draw_text_shadow(ix + 8, iy + 60, label, 11, (240, 244, 255), 60);
         }

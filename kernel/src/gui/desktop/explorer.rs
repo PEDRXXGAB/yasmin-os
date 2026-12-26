@@ -540,9 +540,13 @@ impl Desktop {
                 26,
                 26,
             );
-            if aurora && !(if i == 0 { can_back } else { can_forward }) {
-                let bx = r.x + 9 + 28 * i;
-                self.fill_rect_alpha(bx, y.saturating_sub(1), 26, 26, pal.window_bg, 112);
+        }
+        if aurora {
+            for (i, enabled) in [can_back, can_forward].into_iter().enumerate() {
+                if !enabled {
+                    let bx = r.x + 9 + 28 * i;
+                    self.fill_rect_alpha(bx, y.saturating_sub(1), 26, 26, pal.window_bg, 112);
+                }
             }
         }
         for (x, w, focus) in [(ax, sx - ax - 6, editing_addr), (sx, r.x + r.w - sx - 10, active)] {
