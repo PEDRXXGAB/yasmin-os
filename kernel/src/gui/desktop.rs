@@ -19,6 +19,7 @@ mod files;
 mod overlay;
 mod panels;
 mod puter_pack;
+mod puter_registry;
 mod tray_messages;
 mod session;
 mod serenity_extra;
@@ -620,6 +621,7 @@ pub struct Desktop {
     serenity_status: String,
     serenity_extra: serenity_extra::ExtraState,
     dev_center: puter_pack::DevCenter,
+    puter_registry: puter_registry::RegistryState,
     pub tablet_mode: bool,
     tablet: tablet::TabletState,
     calc_path: String,
@@ -924,6 +926,7 @@ impl Desktop {
             serenity_status: String::new(),
             serenity_extra: serenity_extra::ExtraState::default(),
             dev_center: puter_pack::DevCenter::default(),
+            puter_registry: puter_registry::RegistryState::default(),
             tablet_mode: false,
             tablet: tablet::TabletState::default(),
             calc_path: "C:/YASMIN/PLANILHA.CSV".into(),
@@ -1818,6 +1821,7 @@ impl Desktop {
         self.draw_serenity_overlay();
         self.draw_extra_overlay();
         self.draw_dev_center_overlay();
+        self.draw_puter_registry_overlay();
         self.draw_dialog_box();
         self.draw_files_overlay();
         self.draw_gallery();
@@ -2613,7 +2617,7 @@ impl Desktop {
             if self.handle_dialog_click(mx, my) { self.redraw_all(sh); }
             return ClickAction::None;
         }
-        if self.handle_serenity_click(mx, my, sh) || self.handle_extra_click(mx, my, sh) || self.handle_dev_center_click(mx, my, sh) {
+        if self.handle_serenity_click(mx, my, sh) || self.handle_extra_click(mx, my, sh) || self.handle_dev_center_click(mx, my, sh) || self.handle_puter_registry_click(mx, my, sh) {
             return ClickAction::None;
         }
 
