@@ -341,8 +341,10 @@ impl Desktop {
     fn start_highlight(&mut self, r: WindowRect, light: bool) {
         if self.is_aurora() {
             let pal = self.ui_palette();
-            self.fill_rect(r.x, r.y, r.w, r.h, pal.accent_soft);
-            self.fill_rect(r.x, r.y, 2, r.h, pal.accent);
+            let pressed = self.aurora_control_pressed(r);
+            let fill = if pressed { gfx::lerp_rgb(pal.accent_soft, pal.accent, 92) } else { pal.accent_soft };
+            self.fill_aurora_round_rect(r.x, r.y, r.w, r.h, fill, 240, 6);
+            self.fill_aurora_round_rect(r.x, r.y + 5, 2, r.h.saturating_sub(10), pal.accent, 255, 1);
             return;
         }
         if light {
@@ -704,8 +706,7 @@ impl Desktop {
             }
             if self.menu_hover == Some((true, i)) {
                 if aurora {
-                    self.fill_rect(b.x, b.y, b.w, b.h, pal.accent_soft);
-                    self.fill_rect(b.x, b.y, 2, b.h, pal.accent);
+                    self.start_highlight(b, true);
                 } else {
                     self.start_highlight(b, false);
                 }
@@ -745,12 +746,19 @@ impl Desktop {
             };
             if aurora {
                 let bg = if hot {
-                    if i == 0 { pal.danger } else { pal.accent_soft }
+                    if i == 0 {
+                        pal.danger
+                    } else if self.aurora_control_pressed(b) {
+                        gfx::lerp_rgb(pal.accent_soft, pal.accent, 92)
+                    } else {
+                        pal.accent_soft
+                    }
                 } else {
                     pal.surface
                 };
-                self.fill_rect(b.x, b.y, b.w, b.h, if hot && i == 0 { pal.danger } else if hot { pal.accent } else { pal.border });
-                self.fill_rect(b.x + 1, b.y + 1, b.w - 2, b.h - 2, bg);
+                let edge = if hot && i == 0 { pal.danger } else if hot { pal.accent } else { pal.border };
+                self.fill_aurora_round_rect(b.x, b.y, b.w, b.h, edge, 235, 6);
+                self.fill_aurora_round_rect(b.x + 1, b.y + 1, b.w - 2, b.h - 2, bg, 246, 5);
             } else {
                 self.fill_rect_alpha(b.x, b.y, b.w, b.h, (3, 9, 14), 206);
                 self.fill_rect_alpha(b.x + 1, b.y + 1, b.w - 2, b.h - 2, white, 132);
@@ -806,11 +814,18 @@ impl Desktop {
             for (i, label) in ["Bloquear", "Reiniciar", "Desligar"].iter().enumerate() {
                 let b = m.option(i);
                 let hov = self.menu_hover == Some((true, 80 + i));
-                self.fill_rect(b.x, b.y, b.w, b.h, if hov { (232, 222, 255) } else { (249, 248, 253) });
-                if hov {
-                    self.start_highlight(b, true);
+                if self.is_aurora() {
+                    let pal = self.ui_palette();
+                    let pressed = hov && self.aurora_control_pressed(b);
+                    let fill = if pressed { gfx::lerp_rgb(pal.accent_soft, pal.accent, 92) } else if hov { pal.accent_soft } else { pal.surface };
+                    self.fill_aurora_round_rect(b.x, b.y, b.w, b.h, fill, 246, 6);
+                    if hov { self.fill_aurora_round_rect(b.x, b.y + 4, 2, b.h.saturating_sub(8), pal.accent, 255, 1); }
+                    self.draw_text_bold(b.x + 10, b.y + 6, label, 12, pal.text, b.w - 18);
+                } else {
+                    self.fill_rect(b.x, b.y, b.w, b.h, if hov { (232, 222, 255) } else { (249, 248, 253) });
+                    if hov { self.start_highlight(b, true); }
+                    self.draw_text_bold(b.x + 10, b.y + 6, label, 12, (28, 22, 48), b.w - 18);
                 }
-                self.draw_text_bold(b.x + 10, b.y + 6, label, 12, (28, 22, 48), b.w - 18);
             }
         }
     }

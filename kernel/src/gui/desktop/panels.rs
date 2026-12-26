@@ -242,17 +242,26 @@ impl Desktop {
         let sw_x = bx + bw.saturating_sub(152);
         let sw_y = by + 38;
         let sw_hov = self.cursor_x >= sw_x && self.cursor_x < sw_x + 134 && self.cursor_y >= sw_y && self.cursor_y < sw_y + 24;
+        let sw_pressed = aurora && sw_hov && self.aurora_control_pressed(super::WindowRect { x: sw_x, y: sw_y, w: 134, h: 24 });
         let sw_accent = if aurora { pal.accent_hover } else { (116, 68, 212) };
-        self.fill_rect(sw_x, sw_y, 134, 24, if sw_hov { sw_accent } else { sep_col });
-        self.fill_rect(sw_x + 1, sw_y + 1, 132, 22, if sw_hov { sw_accent } else if aurora { pal.surface } else { bg });
+        if aurora {
+            let edge = if sw_pressed { gfx::lerp_rgb(pal.accent, (0, 0, 0), 58) } else if sw_hov { sw_accent } else { sep_col };
+            self.fill_aurora_round_rect(sw_x, sw_y, 134, 24, edge, 246, 6);
+            self.fill_aurora_round_rect(sw_x + 1, sw_y + 1, 132, 22, if sw_pressed { pal.accent_soft } else { pal.surface }, 250, 5);
+        } else {
+            self.fill_rect(sw_x, sw_y, 134, 24, if sw_hov { sw_accent } else { sep_col });
+            self.fill_rect(sw_x + 1, sw_y + 1, 132, 22, if sw_hov { sw_accent } else { bg });
+        }
         let sw_label = if aurora { "Trocar p/ Aero" } else { "Trocar p/ Aurora" };
         self.draw_text_bold(sw_x + 12, sw_y + 5, sw_label, 11, if sw_hov { (255, 255, 255) } else { heading_col }, 114);
         if aurora {
             // Plasma 6 floating panel toggle + 4 accent color swatches
             let fl_x = sw_x.saturating_sub(92);
             let fl_hov = self.cursor_x >= fl_x && self.cursor_x < fl_x + 84 && self.cursor_y >= sw_y && self.cursor_y < sw_y + 24;
-            self.fill_rect(fl_x, sw_y, 84, 24, if self.aurora_floating_panel || fl_hov { pal.accent } else { sep_col });
-            self.fill_rect(fl_x + 1, sw_y + 1, 82, 22, if self.aurora_floating_panel { pal.accent } else { pal.surface });
+            let fl_pressed = fl_hov && self.aurora_control_pressed(super::WindowRect { x: fl_x, y: sw_y, w: 84, h: 24 });
+            let fl_edge = if fl_pressed { gfx::lerp_rgb(pal.accent, (0, 0, 0), 58) } else if self.aurora_floating_panel || fl_hov { pal.accent } else { sep_col };
+            self.fill_aurora_round_rect(fl_x, sw_y, 84, 24, fl_edge, 246, 6);
+            self.fill_aurora_round_rect(fl_x + 1, sw_y + 1, 82, 22, if self.aurora_floating_panel { pal.accent } else if fl_pressed { pal.accent_soft } else { pal.surface }, 250, 5);
             self.draw_text_bold(fl_x + 10, sw_y + 5, if self.aurora_floating_panel { "Flutuante" } else { "Fixo" }, 11, if self.aurora_floating_panel { (255, 255, 255) } else { heading_col }, 68);
             for (ci, (_, col, _, _)) in super::aurora::AURORA_ACCENTS.iter().enumerate() {
                 let cx = fl_x.saturating_sub(24 * (4 - ci)) - 6;
@@ -291,14 +300,16 @@ impl Desktop {
                 break;
             }
             let hov = mx >= px && mx < px + cw && my >= py && my < py + ch;
+            let card_rect = super::WindowRect { x: px, y: py, w: cw, h: ch };
+            let pressed = aurora && hov && self.aurora_control_pressed(card_rect);
             let selected = i == 0 && self.tablet_mode;
             if aurora {
-                let border = if selected || hov { pal.accent } else { pal.border };
-                let fill = if selected || hov { pal.accent_soft } else { pal.surface };
-                self.fill_rect(px, py, cw, ch, border);
-                self.fill_rect(px + 1, py + 1, cw.saturating_sub(2), ch.saturating_sub(2), fill);
+                let border = if pressed { gfx::lerp_rgb(pal.accent, (0, 0, 0), 55) } else if selected || hov { pal.accent } else { pal.border };
+                let fill = if pressed { gfx::lerp_rgb(pal.accent_soft, pal.accent, 78) } else if selected || hov { pal.accent_soft } else { pal.surface };
+                self.fill_aurora_round_rect(px, py, cw, ch, border, 246, 7);
+                self.fill_aurora_round_rect(px + 1, py + 1, cw.saturating_sub(2), ch.saturating_sub(2), fill, 250, 6);
                 if selected {
-                    self.fill_rect(px, py, 3, ch, pal.accent);
+                    self.fill_aurora_round_rect(px, py + 7, 3, ch.saturating_sub(14), pal.accent, 255, 1);
                 }
             } else if selected || hov {
                 gfx::draw_vista_selection_pill(self.back_buf, self.width, self.height, px, py, cw, ch, selected);

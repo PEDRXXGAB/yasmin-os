@@ -507,13 +507,22 @@ impl Desktop {
         let addr_sel = self.explorer.view.addr_select_all;
         let addr_input = self.explorer.view.addr_input.clone();
         let q = self.explorer.view.query.clone();
+        let can_back = self.explorer.view.current > 0;
+        let can_forward = self.explorer.view.current + 1 < self.explorer.view.history.len();
         let aurora = self.is_aurora();
         let pal = self.ui_palette();
         for i in 0..2 {
             let bx = r.x + 9 + 28 * i;
-            if (bx..bx + 26).contains(&self.cursor_x) && (y.saturating_sub(1)..y + 25).contains(&self.cursor_y) {
-                let hc = if aurora { pal.accent_soft } else { (148, 214, 255) };
-                self.fill_rect_alpha(bx, y.saturating_sub(1), 26, 26, hc, 96);
+            let enabled = if i == 0 { can_back } else { can_forward };
+            let hot = enabled && (bx..bx + 26).contains(&self.cursor_x) && (y.saturating_sub(1)..y + 25).contains(&self.cursor_y);
+            if aurora {
+                let pressed = hot && self.aurora_control_pressed(WindowRect { x: bx, y: y.saturating_sub(1), w: 26, h: 26 });
+                if hot || !enabled {
+                    let fill = if !enabled { pal.surface_alt } else if pressed { gfx::lerp_rgb(pal.accent_soft, pal.accent, 92) } else { pal.accent_soft };
+                    self.fill_aurora_round_rect(bx, y.saturating_sub(1), 26, 26, fill, if enabled { 210 } else { 128 }, 6);
+                }
+            } else if hot {
+                self.fill_rect_alpha(bx, y.saturating_sub(1), 26, 26, (148, 214, 255), 96);
             }
         }
         for (i, icon) in [&self.theme.nav_back, &self.theme.nav_fwd]
@@ -531,11 +540,16 @@ impl Desktop {
                 26,
                 26,
             );
+            if aurora && !(if i == 0 { can_back } else { can_forward }) {
+                let bx = r.x + 9 + 28 * i;
+                self.fill_rect_alpha(bx, y.saturating_sub(1), 26, 26, pal.window_bg, 112);
+            }
         }
         for (x, w, focus) in [(ax, sx - ax - 6, editing_addr), (sx, r.x + r.w - sx - 10, active)] {
             if aurora {
-                self.fill_rect(x, y, w, 24, if focus { pal.accent } else { pal.border });
-                self.fill_rect(x + 1, y + 1, w - 2, 22, pal.surface);
+                let inset = if focus { 2 } else { 1 };
+                self.fill_rect(x, y, w, 24, if focus { pal.border_focus } else { pal.border });
+                self.fill_rect(x + inset, y + inset, w.saturating_sub(inset * 2), 24 - inset * 2, pal.surface);
             } else {
                 let border_col = if focus {
                     (124, 78, 224)
@@ -569,10 +583,10 @@ impl Desktop {
         if editing_addr {
             let max_w = sx.saturating_sub(ax + 64);
             let tx = ax + 26;
-            let text_col = if self.dark_theme { (245, 242, 255) } else { (20, 18, 36) };
+            let text_col = if aurora { pal.text } else if self.dark_theme { (245, 242, 255) } else { (20, 18, 36) };
             let shown = if addr_sel {
                 let tw = self.font.measure_width(&addr_input, 12).min(max_w);
-                self.fill_rect_alpha(tx - 2, y + 3, tw + 4, 18, (124, 78, 224), 170);
+                self.fill_rect_alpha(tx - 2, y + 3, tw + 4, 18, if aurora { pal.accent } else { (124, 78, 224) }, 170);
                 addr_input.clone()
             } else {
                 format!("{}|", addr_input)
@@ -594,14 +608,14 @@ impl Desktop {
                         y + 2,
                         c.w.saturating_sub(6),
                         20,
-                        (124, 78, 224),
-                        if hot { 82 } else { 36 },
+                        if aurora { pal.accent_soft } else { (124, 78, 224) },
+                        if hot { 110 } else { 52 },
                     );
                 }
-                self.draw_text_aa(c.x, y + 5, &c.name, 12, (17, 36, 52), c.w.saturating_sub(14));
+                self.draw_text_aa(c.x, y + 5, &c.name, 12, if aurora { pal.text } else { (17, 36, 52) }, c.w.saturating_sub(14));
                 if ci < last_idx {
                     for d in 0..4 {
-                        self.fill_rect(c.x + c.w - 11 + d, y + 9 + d, 1, 7 - 2 * d, (76, 62, 112));
+                        self.fill_rect(c.x + c.w - 11 + d, y + 9 + d, 1, 7 - 2 * d, if aurora { pal.text_muted } else { (76, 62, 112) });
                     }
                 }
             }
@@ -612,21 +626,25 @@ impl Desktop {
             for i in 0usize..11 {
                 let d = i.abs_diff(5).pow(2) + j.abs_diff(5).pow(2);
                 if (15..=27).contains(&d) {
-                    self.put_px(sx - 24 + i, y + 7 + j, 35, 106, 153);
+                    let (r, g, b) = if aurora { pal.text_muted } else { (35, 106, 153) };
+                    self.put_px(sx - 24 + i, y + 7 + j, r, g, b);
                     if q.is_empty() {
-                        self.put_px(end - 6 + i, y + 5 + j, 43, 110, 155);
+                        let (r, g, b) = if aurora { pal.text_muted } else { (43, 110, 155) };
+                        self.put_px(end - 6 + i, y + 5 + j, r, g, b);
                     }
                 }
             }
         }
         for i in 0..5 {
-            self.fill_rect(sx - 17 + i, y + 11 - i, 5 - i, 1, (30, 104, 151));
+            let (r, g, b) = if aurora { pal.text_muted } else { (30, 104, 151) };
+            self.fill_rect(sx - 17 + i, y + 11 - i, 5 - i, 1, (r, g, b));
             if q.is_empty() {
-                self.fill_rect(end + 3 + i, y + 14 + i, 2, 2, (41, 103, 144));
+                let (r, g, b) = if aurora { pal.text_muted } else { (41, 103, 144) };
+                self.fill_rect(end + 3 + i, y + 14 + i, 2, 2, (r, g, b));
             }
         }
         if !q.is_empty() {
-            self.draw_text_bold(end - 2, y + 4, "×", 15, (43, 91, 134), 14);
+            self.draw_text_bold(end - 2, y + 4, "×", 15, if aurora { pal.text } else { (43, 91, 134) }, 14);
         }
         let text = if q.is_empty() && !active {
             String::from("Pesquisar")
@@ -640,7 +658,8 @@ impl Desktop {
             y + 5,
             &text,
             12,
-            if active { (12, 37, 60) } else { (77, 102, 120) },
+            if aurora { if active { pal.text } else { pal.text_muted } }
+            else if active { (12, 37, 60) } else { (77, 102, 120) },
             end - sx - 15,
         );
     }

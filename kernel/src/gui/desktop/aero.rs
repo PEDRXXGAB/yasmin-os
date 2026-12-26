@@ -242,6 +242,7 @@ impl Desktop {
         let press_changed = self.pointer_pressed != ms.left_down;
         self.pointer_pressed = ms.left_down;
         if press_changed && self.is_aurora() {
+            self.move_cursor(ms.x, ms.y, sh);
             self.redraw_all(sh);
         }
         if self.aero.slider.is_some() {

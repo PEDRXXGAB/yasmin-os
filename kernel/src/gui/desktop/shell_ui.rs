@@ -335,7 +335,7 @@ impl Desktop {
             }
         };
         let size = 20usize.min(rect.h.saturating_sub(2));
-        let x = rect.x + 6;
+        let x = if rect.w < 88 { rect.x + rect.w.saturating_sub(size) / 2 } else { rect.x + 6 };
         let y = rect.y + rect.h.saturating_sub(size) / 2;
         qoi::blit_fit(self.back_buf, self.width, self.height, icon, x, y, size, size);
     }
@@ -346,7 +346,8 @@ impl Desktop {
         let start_x = if aurora {
             6 + self.bar_h.saturating_sub(4).max(22) + 12 + super::aurora::metrics::SPACE_2
         } else { 154 };
-        let reserved = if aurora { Self::TRAY_W + 52 + start_x } else { Self::TRAY_W + 211 };
+        let workspace_reserve = if aurora && self.width < 800 { 0 } else { 52 };
+        let reserved = if aurora { Self::TRAY_W + workspace_reserve + start_x } else { Self::TRAY_W + 211 };
         let max_stride = if aurora { 184 } else { 171 };
         let stride=(self.width.saturating_sub(reserved)/count).min(max_stride);
         let btn_w=stride.saturating_sub(2);
@@ -456,15 +457,15 @@ impl Desktop {
             if br.w<26{continue;}
             self.draw_taskbar_window_icon(*id, br);
             let lbl = id.taskbar_label();
-            if aurora {
+            if aurora && br.w >= 88 {
                 self.draw_text_aa(br.x + 26, br.y + 5, &lbl, 12, if is_act { pal.text } else if is_min { pal.text_muted } else { pal.text }, br.w.saturating_sub(30));
-            } else {
+            } else if !aurora {
                 self.draw_text_shadow(br.x + 26, br.y + 5, &lbl, 12, (248, 253, 255), br.w.saturating_sub(30));
             }
         }
 
         let ws=self.width.saturating_sub(Self::TRAY_W+52);
-        for i in 0..4{
+        for i in 0..(if aurora && self.width < 800 { 0 } else { 4 }) {
             let x=ws+i*12;
             let active_ws = self.active_workspace as usize == i;
             if aurora {

@@ -340,10 +340,17 @@ impl Desktop {
             let pal = self.ui_palette();
             for (i, b) in Self::caption_rects(r).into_iter().enumerate() {
                 let hot = self.caption_hot == Some((id, i)) && self.flip3d.is_none() && !self.menu_open;
+                let pressed = hot && self.aurora_control_pressed(b);
                 let cx = b.x + b.w / 2;
                 let cy = b.y + b.h / 2 + 1;
                 if hot {
-                    let bg = if i == 2 { pal.danger } else { pal.accent_soft };
+                    let bg = if i == 2 {
+                        if pressed { gfx::lerp_rgb(pal.danger, (0, 0, 0), 58) } else { pal.danger }
+                    } else if pressed {
+                        gfx::lerp_rgb(pal.accent_soft, pal.accent, 92)
+                    } else {
+                        pal.accent_soft
+                    };
                     // Circular Breeze button hover pill
                     let rad = 9i32;
                     for dy in -rad..=rad {

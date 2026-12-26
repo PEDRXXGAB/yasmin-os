@@ -2,6 +2,7 @@ use alloc::format;
 use alloc::string::{String, ToString};
 
 use super::{Desktop, WindowRect};
+use crate::gui::gfx;
 
 impl Desktop {
     pub(super) fn dialog_rect(&self) -> WindowRect {
@@ -43,7 +44,9 @@ impl Desktop {
             let close_x = r.x + r.w - border - 30;
             let chov = self.cursor_x >= close_x && self.cursor_x < close_x + 24 && self.cursor_y >= r.y + 4 && self.cursor_y < r.y + 24;
             if chov {
-                self.fill_rect(close_x, r.y + 4, 24, 20, pal.danger);
+                let close_rect = WindowRect { x: close_x, y: r.y + 4, w: 24, h: 20 };
+                let close_fill = if self.aurora_control_pressed(close_rect) { gfx::lerp_rgb(pal.danger, (0, 0, 0), 58) } else { pal.danger };
+                self.fill_aurora_round_rect(close_x, r.y + 4, 24, 20, close_fill, 245, 5);
             }
             self.draw_text_bold(close_x + 8, r.y + 7, "X", 11, if chov { (255, 255, 255) } else { pal.text }, 14);
             self.draw_text_bold(
@@ -153,8 +156,15 @@ impl Desktop {
         let ok_x = bx + bw - ok_w - 14;
         let ok_y = by + bh - foot_h + 9;
         let ok_hov = self.cursor_x >= ok_x && self.cursor_x < ok_x + ok_w && self.cursor_y >= ok_y && self.cursor_y < ok_y + ok_h;
-        crate::gui::gfx::draw_yasmin_pill(self.back_buf, self.width, self.height, ok_x, ok_y, ok_w, ok_h, true, ok_hov, self.dark_theme);
-        let ok_fg = if self.dark_theme { (248, 244, 255) } else { (68, 32, 152) };
+        let ok_rect = WindowRect { x: ok_x, y: ok_y, w: ok_w, h: ok_h };
+        let ok_pressed = aurora && ok_hov && self.aurora_control_pressed(ok_rect);
+        if aurora {
+            let fill = if ok_pressed { gfx::lerp_rgb(pal.accent, (0, 0, 0), 62) } else if ok_hov { pal.accent_hover } else { pal.accent };
+            self.fill_aurora_round_rect(ok_x, ok_y, ok_w, ok_h, fill, 250, 6);
+        } else {
+            crate::gui::gfx::draw_yasmin_pill(self.back_buf, self.width, self.height, ok_x, ok_y, ok_w, ok_h, true, ok_hov, self.dark_theme);
+        }
+        let ok_fg = if aurora { (255, 255, 255) } else if self.dark_theme { (248, 244, 255) } else { (68, 32, 152) };
         self.draw_text_bold(ok_x + 33, ok_y + 5, "OK", 14, ok_fg, 36);
     }
 
