@@ -68,7 +68,19 @@ pub fn is_fat32_bpb(sec: &[u8]) -> bool {
     let fat_sz_16 = rd_u16(sec, 22);
     let fat_sz_32 = rd_u32(sec, 36);
     let root_clus = rd_u32(sec, 44);
-    bps == 512 && spc > 0 && spc.is_power_of_two() && fat_sz_16 == 0 && fat_sz_32 > 0 && root_clus >= 2
+    let reserved = rd_u16(sec, 14);
+    let fats = sec[16];
+    let total = rd_u32(sec, 32);
+    bps == 512
+        && spc > 0
+        && spc <= 128
+        && spc.is_power_of_two()
+        && reserved > 0
+        && (1..=2).contains(&fats)
+        && fat_sz_16 == 0
+        && fat_sz_32 > 0
+        && total > 0
+        && root_clus >= 2
 }
 
 fn probe_fat32(lba: u64) -> bool {

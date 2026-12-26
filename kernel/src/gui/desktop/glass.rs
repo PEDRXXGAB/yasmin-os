@@ -42,8 +42,8 @@ impl Desktop {
                 return;
             }
             let border_col = if active { pal.border_focus } else { pal.border };
-            let head_col = if active { pal.header } else { pal.window_bg };
-            let radius = if max { 0 } else { 4 };
+            let head_col = if active { pal.header } else { pal.surface };
+            let radius = if max { 0 } else { super::aurora::metrics::SURFACE_RADIUS };
             // Titlebar + flat Breeze borders (fast path: skip rrect_coverage on interior pixels)
             for j in 0..h_vis {
                 let is_top_bar = j < top;
@@ -54,7 +54,7 @@ impl Desktop {
                     let row_col = if j == 0 {
                         border_col
                     } else if j == top.saturating_sub(1) {
-                        pal.border
+                        if active { pal.border_focus } else { pal.border }
                     } else {
                         head_col
                     };
@@ -91,7 +91,14 @@ impl Desktop {
             }
             if active && top >= 2 {
                 // Subtle accent top highlight bar + inner crystalline rim for Aurora active windows
-                self.fill_rect(r.x + 2, r.y, r.w.saturating_sub(4), 2, pal.accent);
+                let highlight_inset = if max { 2 } else { radius as usize };
+                self.fill_rect(
+                    r.x + highlight_inset,
+                    r.y,
+                    r.w.saturating_sub(highlight_inset * 2),
+                    2,
+                    pal.accent,
+                );
                 self.fill_rect_alpha(r.x + 1, r.y + 2, r.w.saturating_sub(2), 1, (255, 255, 255), if self.dark_theme { 26 } else { 118 });
             }
             return;

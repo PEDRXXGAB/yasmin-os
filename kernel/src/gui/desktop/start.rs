@@ -151,22 +151,28 @@ impl Desktop {
     }
 
     fn start_layout(&self) -> Menu {
+        let aurora = self.is_aurora();
+        let inset = if aurora { super::aurora::metrics::SPACE_2 } else { 7 };
+        let column_gap = if aurora { super::aurora::metrics::COLUMN_GAP } else { 6 };
+        let right_reserve = if aurora { super::aurora::metrics::SPACE_4 + super::aurora::metrics::SPACE_1 } else { 21 };
+        let left_height_reserve = if aurora { 48 } else { 47 };
+        let footer_reserve = if aurora { super::aurora::metrics::SPACE_4 * 2 } else { 32 };
         let left = WindowRect {
-            x: self.menu_x + 7,
-            y: self.menu_y + 8,
+            x: self.menu_x + inset,
+            y: self.menu_y + if aurora { inset } else { 8 },
             w: self.menu_w * 61 / 100,
-            h: self.menu_h - 47,
+            h: self.menu_h.saturating_sub(left_height_reserve),
         };
         let right = WindowRect {
-            x: left.x + left.w + 6,
-            y: self.menu_y,
-            w: self.menu_w - left.w - 21,
-            h: self.menu_h - 36,
+            x: left.x + left.w + column_gap,
+            y: self.menu_y + if aurora { super::aurora::metrics::SPACE_1 } else { 0 },
+            w: self.menu_w.saturating_sub(left.w + right_reserve),
+            h: self.menu_h.saturating_sub(36),
         };
         Menu {
             left,
             right,
-            base: self.menu_y + self.menu_h - 32,
+            base: self.menu_y + self.menu_h.saturating_sub(footer_reserve),
         }
     }
     pub fn dismiss_start(&mut self) {
@@ -231,6 +237,7 @@ impl Desktop {
         }
         if self.is_aurora() {
             let pal = self.ui_palette();
+            let radius = super::aurora::metrics::SURFACE_RADIUS as usize;
             gfx::draw_soft_shadow(
                 self.back_buf,
                 self.width,
@@ -243,7 +250,7 @@ impl Desktop {
                 true,
             );
             for j in 0..h {
-                let in_corner_y = j < 6 || j + 6 >= h;
+                let in_corner_y = j < radius || j + radius >= h;
                 if !in_corner_y && w > 2 {
                     let row_col = if j <= 2 { pal.accent } else { pal.window_bg };
                     self.blend_px(x, y + j, pal.border.0, pal.border.1, pal.border.2, 246);
@@ -252,7 +259,14 @@ impl Desktop {
                     continue;
                 }
                 for i in 0..w {
-                    let cov = gfx::rrect_coverage(i as i32, j as i32, w as i32, h as i32, 6, 2);
+                    let cov = gfx::rrect_coverage(
+                        i as i32,
+                        j as i32,
+                        w as i32,
+                        h as i32,
+                        radius as i32,
+                        2,
+                    );
                     if cov == 0 {
                         continue;
                     }
@@ -551,7 +565,14 @@ impl Desktop {
                 self.fill_rect(l.x + 1, y + 21, l.w - 2, 2, pal.accent);
             }
             if !search_active {
-                self.draw_text_aa(l.x + 8, y + 5, "Pesquisar apps (Kickoff)...", 11, pal.text_muted, l.w - 30);
+                self.draw_text_aa(
+                    l.x + 8,
+                    y + 5,
+                    "Pesquisar apps (Kickoff)...",
+                    super::aurora::metrics::FONT_SMALL,
+                    pal.text_muted,
+                    l.w - 30,
+                );
             } else {
                 self.draw_text_bold(l.x + 8, y + 5, &self.start_search.clone(), 12, pal.text, l.w - 30);
             }

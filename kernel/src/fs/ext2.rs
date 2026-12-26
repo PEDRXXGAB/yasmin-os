@@ -21,9 +21,62 @@ enum Ext2Backend {
 struct Ext2Fs {
     backend: Ext2Backend,
     block_size: usize,
+    blocks_count: u32,
+    inodes_count: u32,
+    group_count: u32,
     inodes_per_group: u32,
     inode_size: usize,
     first_data_block: u32,
+}
+
+#[derive(Clone, Copy)]
+struct Ext2Geometry {
+    block_size: usize,
+    blocks_count: u32,
+    inodes_count: u32,
+    blocks_per_group: u32,
+    group_count: u32,
+    inodes_per_group: u32,
+    inode_size: usize,
+    first_data_block: u32,
+}
+
+fn parse_geometry(sb: &[u8]) -> Option<Ext2Geometry> {
+    if sb.len() < 1024 || rd_u16(sb, 56) != EXT2_SUPER_MAGIC {
+        return None;
+    }
+    let log_bs = rd_u32(sb, 24);
+    if log_bs > 6 { return None; }
+    let block_size = 1024usize.checked_shl(log_bs)?;
+    let inodes_count = rd_u32(sb, 0);
+    let blocks_count = rd_u32(sb, 4);
+    let first_data_block = rd_u32(sb, 20);
+    let blocks_per_group = rd_u32(sb, 32);
+    let inodes_per_group = rd_u32(sb, 40);
+    if inodes_count < EXT2_ROOT_INO || blocks_count <= first_data_block
+        || blocks_per_group == 0 || inodes_per_group == 0
+    {
+        return None;
+    }
+    let rev_level = rd_u32(sb, 76);
+    let inode_size = if rev_level >= 1 { rd_u16(sb, 88) as usize } else { 128 };
+    if inode_size < 128 || inode_size > block_size || inode_size % 4 != 0 {
+        return None;
+    }
+    let groups = (u64::from(blocks_count - first_data_block)).div_ceil(u64::from(blocks_per_group));
+    let group_count = u32::try_from(groups).ok()?;
+    let inode_groups = u64::from(inodes_count).div_ceil(u64::from(inodes_per_group));
+    if group_count == 0 || inode_groups > u64::from(group_count) { return None; }
+    Some(Ext2Geometry {
+        block_size,
+        blocks_count,
+        inodes_count,
+        blocks_per_group,
+        group_count,
+        inodes_per_group,
+        inode_size,
+        first_data_block,
+    })
 }
 
 static EXT2: Mutex<Option<Ext2Fs>> = Mutex::new(None);
@@ -43,7 +96,7 @@ fn rd_u32(b: &[u8], off: usize) -> u32 {
 
 impl Ext2Fs {
     fn read_block(&self, block_num: u32, out: &mut [u8]) -> bool {
-        if block_num == 0 || out.len() < self.block_size {
+        if block_num == 0 || block_num >= self.blocks_count || out.len() < self.block_size {
             return false;
         }
         match self.backend {
@@ -68,7 +121,8 @@ impl Ext2Fs {
                     }
                 }
                 let sectors_per_block = (self.block_size / 512) as u64;
-                let lba = part_lba + (block_num as u64) * sectors_per_block;
+                let Some(lba) = (block_num as u64).checked_mul(sectors_per_block)
+                    .and_then(|off| part_lba.checked_add(off)) else { return false; };
                 if drivers::read_sectors(lba, sectors_per_block as u16, &mut out[..self.block_size]).is_err() {
                     return false;
                 }
@@ -87,7 +141,7 @@ impl Ext2Fs {
     }
 
     fn read_inode(&self, ino: u32) -> Option<Ext2Inode> {
-        if ino == 0 { return None; }
+        if ino == 0 || ino > self.inodes_count { return None; }
         {
             let ic = EXT2_INODE_CACHE.lock();
             if let Some(found) = ic.iter().find(|i| i.ino == ino) {
@@ -95,21 +149,22 @@ impl Ext2Fs {
             }
         }
         let group = (ino - 1) / self.inodes_per_group;
+        if group >= self.group_count { return None; }
         let index = ((ino - 1) % self.inodes_per_group) as usize;
 
-        let bgdt_block = self.first_data_block + 1;
+        let bgdt_block = self.first_data_block.checked_add(1)?;
         let mut blk = vec![0u8; self.block_size];
-        let desc_off = (group as usize) * 32;
-        let desc_blk = bgdt_block + (desc_off / self.block_size) as u32;
+        let desc_off = (group as usize).checked_mul(32)?;
+        let desc_blk = bgdt_block.checked_add(u32::try_from(desc_off / self.block_size).ok()?)?;
         if !self.read_block(desc_blk, &mut blk) { return None; }
         let in_blk_off = desc_off % self.block_size;
         if in_blk_off + 32 > self.block_size { return None; }
         let inode_table_blk = rd_u32(&blk, in_blk_off + 8);
 
-        let byte_off = index * self.inode_size;
-        let target_blk = inode_table_blk + (byte_off / self.block_size) as u32;
+        let byte_off = index.checked_mul(self.inode_size)?;
+        let target_blk = inode_table_blk.checked_add(u32::try_from(byte_off / self.block_size).ok()?)?;
         let off = byte_off % self.block_size;
-        if !self.read_block(target_blk, &mut blk) || off + 128 > self.block_size {
+        if !self.read_block(target_blk, &mut blk) || off.checked_add(128)? > self.block_size {
             return None;
         }
         let raw = &blk[off..off + 128];
@@ -165,9 +220,9 @@ impl Ext2Fs {
         self.indirect_pointer(indirect, drem % ptrs)
     }
 
-    fn read_inode_range(&self, inode: &Ext2Inode, offset: usize, dst: &mut [u8]) -> usize {
+    fn read_inode_range(&self, inode: &Ext2Inode, offset: usize, dst: &mut [u8]) -> Result<usize, ()> {
         let fsize = inode.size as usize;
-        if offset >= fsize || dst.is_empty() { return 0; }
+        if offset >= fsize || dst.is_empty() { return Ok(0); }
         let want = dst.len().min(fsize - offset);
         let mut done = 0usize;
         let mut blk = vec![0u8; self.block_size];
@@ -177,20 +232,26 @@ impl Ext2Fs {
             let bidx = cur / self.block_size;
             let boff = cur % self.block_size;
             let bnum = self.get_block_num(inode, bidx);
-            if boff == 0 && bnum != 0 && (want - done) >= self.block_size * 2 {
+            if boff == 0 && bnum != 0 && bnum < self.blocks_count && (want - done) >= self.block_size * 2 {
                 let max_run = ((want - done) / self.block_size).min(16);
                 let mut run = 1usize;
-                while run < max_run && self.get_block_num(inode, bidx + run) == bnum + run as u32 {
+                while run < max_run {
+                    let Some(expected) = bnum.checked_add(run as u32) else { break; };
+                    let next = self.get_block_num(inode, bidx + run);
+                    if next != expected || next >= self.blocks_count { break; }
                     run += 1;
                 }
                 if run >= 2 {
                     let bytes = run * self.block_size;
                     match self.backend {
                         Ext2Backend::Disk { part_lba } => {
-                            let lba = part_lba + (bnum as u64) * sectors_per_block;
-                            if drivers::read_sectors(lba, (run as u64 * sectors_per_block) as u16, &mut dst[done..done + bytes]).is_ok() {
-                                done += bytes;
-                                continue;
+                            let lba = (bnum as u64).checked_mul(sectors_per_block)
+                                .and_then(|off| part_lba.checked_add(off));
+                            if let Some(lba) = lba {
+                                if drivers::read_sectors(lba, (run as u64 * sectors_per_block) as u16, &mut dst[done..done + bytes]).is_ok() {
+                                    done += bytes;
+                                    continue;
+                                }
                             }
                         }
                         Ext2Backend::Memory(img) => {
@@ -213,22 +274,22 @@ impl Ext2Fs {
             } else if self.read_block(bnum, &mut blk) {
                 dst[done..done + take].copy_from_slice(&blk[boff..boff + take]);
             } else {
-                break;
+                return Err(());
             }
             done += take;
         }
-        done
+        Ok(done)
     }
 
-    fn read_inode_data(&self, inode: &Ext2Inode, max_bytes: usize) -> Vec<u8> {
+    fn read_inode_data(&self, inode: &Ext2Inode, max_bytes: usize) -> Option<Vec<u8>> {
         let want = (inode.size as usize).min(max_bytes);
-        if want == 0 { return Vec::new(); }
-        let mut out = Vec::with_capacity(want);
+        if want == 0 { return Some(Vec::new()); }
+        let mut out = Vec::new();
+        out.try_reserve_exact(want).ok()?;
         let mut blk = vec![0u8; self.block_size];
         let ptrs_per_blk = self.block_size / 4;
-
-        let mut push_blk = |bnum: u32, out: &mut Vec<u8>| -> bool {
-            if out.len() >= want { return false; }
+        let mut push_blk = |bnum: u32, out: &mut Vec<u8>| -> Result<bool, ()> {
+            if out.len() >= want { return Ok(false); }
             let rem = want - out.len();
             let take = rem.min(self.block_size);
             if bnum == 0 {
@@ -236,56 +297,103 @@ impl Ext2Fs {
             } else if self.read_block(bnum, &mut blk) {
                 out.extend_from_slice(&blk[..take]);
             } else {
-                return false;
+                return Err(());
             }
-            out.len() < want
+            Ok(out.len() < want)
         };
 
         // 12 blocos diretos
         for i in 0..12 {
-            if !push_blk(inode.i_block[i], &mut out) { return out; }
-        }
-        // Bloco indireto simples (i_block[12])
-        if inode.i_block[12] != 0 && out.len() < want {
-            let mut ind = vec![0u8; self.block_size];
-            if self.read_block(inode.i_block[12], &mut ind) {
-                for i in 0..ptrs_per_blk {
-                    if !push_blk(rd_u32(&ind, i * 4), &mut out) { return out; }
-                }
+            match push_blk(inode.i_block[i], &mut out) {
+                Ok(true) => {}
+                Ok(false) => return Some(out),
+                Err(()) => return None,
             }
         }
-        // Bloco indireto duplo (i_block[13]) — suporta arquivos grandes (glibc, libgtk, etc.)
-        if inode.i_block[13] != 0 && out.len() < want {
-            let mut dind = vec![0u8; self.block_size];
-            let mut ind = vec![0u8; self.block_size];
-            if self.read_block(inode.i_block[13], &mut dind) {
+        // Bloco indireto simples (i_block[12])
+        if out.len() < want {
+            if inode.i_block[12] == 0 {
+                for _ in 0..ptrs_per_blk {
+                    match push_blk(0, &mut out) {
+                        Ok(true) => {}
+                        Ok(false) => return Some(out),
+                        Err(()) => return None,
+                    }
+                }
+            } else {
+                let mut ind = vec![0u8; self.block_size];
+                if !self.read_block(inode.i_block[12], &mut ind) { return None; }
                 for i in 0..ptrs_per_blk {
-                    let ib = rd_u32(&dind, i * 4);
-                    if ib == 0 { continue; }
-                    if self.read_block(ib, &mut ind) {
-                        for j in 0..ptrs_per_blk {
-                            if !push_blk(rd_u32(&ind, j * 4), &mut out) { return out; }
-                        }
+                    match push_blk(rd_u32(&ind, i * 4), &mut out) {
+                        Ok(true) => {}
+                        Ok(false) => return Some(out),
+                        Err(()) => return None,
                     }
                 }
             }
         }
-        out
+        // Bloco indireto duplo (i_block[13]) — suporta arquivos grandes (glibc, libgtk, etc.)
+        if out.len() < want {
+            if inode.i_block[13] == 0 {
+                for _ in 0..ptrs_per_blk.saturating_mul(ptrs_per_blk) {
+                    match push_blk(0, &mut out) {
+                        Ok(true) => {}
+                        Ok(false) => return Some(out),
+                        Err(()) => return None,
+                    }
+                }
+            } else {
+                let mut dind = vec![0u8; self.block_size];
+                let mut ind = vec![0u8; self.block_size];
+                if !self.read_block(inode.i_block[13], &mut dind) { return None; }
+                for i in 0..ptrs_per_blk {
+                    let ib = rd_u32(&dind, i * 4);
+                    if ib == 0 {
+                        for _ in 0..ptrs_per_blk {
+                            match push_blk(0, &mut out) {
+                                Ok(true) => {}
+                                Ok(false) => return Some(out),
+                                Err(()) => return None,
+                            }
+                        }
+                        continue;
+                    }
+                    if self.read_block(ib, &mut ind) {
+                        for j in 0..ptrs_per_blk {
+                            match push_blk(rd_u32(&ind, j * 4), &mut out) {
+                                Ok(true) => {}
+                                Ok(false) => return Some(out),
+                                Err(()) => return None,
+                            }
+                        }
+                    } else {
+                        return None;
+                    }
+                }
+            }
+        }
+        if out.len() == want { Some(out) } else { None }
     }
 
     fn read_dir_entries(&self, inode: &Ext2Inode) -> Vec<(String, u32, bool)> {
         let mut res = Vec::new();
         if !inode.is_dir() { return res; }
-        let data = self.read_inode_data(inode, 256 * 1024);
+        let Some(data) = self.read_inode_data(inode, 256 * 1024) else { return res; };
         let mut off = 0usize;
         while off + 8 <= data.len() {
             let ino = rd_u32(&data, off);
             let rec_len = rd_u16(&data, off + 4) as usize;
             let name_len = data[off + 6] as usize;
             let ftype = data[off + 7];
-            if rec_len < 8 || off + rec_len > data.len() { break; }
-            if ino != 0 && name_len > 0 && off + 8 + name_len <= data.len() {
-                let name = String::from_utf8_lossy(&data[off + 8..off + 8 + name_len]).into_owned();
+            let Some(rec_end) = off.checked_add(rec_len) else { break; };
+            if rec_len < 8 || rec_len % 4 != 0 || rec_end > data.len()
+                || off / self.block_size != (rec_end - 1) / self.block_size
+            {
+                break;
+            }
+            let Some(name_end) = off.checked_add(8).and_then(|start| start.checked_add(name_len)) else { break; };
+            if ino != 0 && ino <= self.inodes_count && name_len > 0 && name_end <= rec_end {
+                let name = String::from_utf8_lossy(&data[off + 8..name_end]).into_owned();
                 if name != "." && name != ".." {
                     res.push((name, ino, ftype == 2));
                 }
@@ -316,7 +424,7 @@ impl Ext2Fs {
                 let target = if cur.size <= 60 {
                     String::from_utf8_lossy(&cur.raw_blocks[..cur.size as usize]).into_owned()
                 } else {
-                    let b = self.read_inode_data(&cur, 256);
+                    let b = self.read_inode_data(&cur, 256)?;
                     String::from_utf8_lossy(&b).into_owned()
                 };
                 let mut combined = String::new();
@@ -356,32 +464,26 @@ impl Ext2Inode {
 }
 
 pub fn mount_from_memory(img: &'static [u8]) -> bool {
-    if img.len() < 2048 {
-        return false;
-    }
-    let sb = &img[1024..2048];
-    if rd_u16(sb, 56) != EXT2_SUPER_MAGIC {
-        return false;
-    }
-    let log_bs = rd_u32(sb, 24);
-    let block_size = 1024usize << log_bs.min(4);
-    let inodes_per_group = rd_u32(sb, 40).max(1);
-    let first_data_block = rd_u32(sb, 20);
-    let rev_level = rd_u32(sb, 76);
-    let inode_size = if rev_level >= 1 { rd_u16(sb, 88).max(128) as usize } else { 128 };
+    if img.len() < 2048 { return false; }
+    let Some(g) = parse_geometry(&img[1024..2048]) else { return false; };
+    let Some(volume_bytes) = (g.blocks_count as usize).checked_mul(g.block_size) else { return false; };
+    if volume_bytes > img.len() { return false; }
     EXT2_BLOCK_CACHE.lock().clear();
     EXT2_INODE_CACHE.lock().clear();
     *EXT2.lock() = Some(Ext2Fs {
         backend: Ext2Backend::Memory(img),
-        block_size,
-        inodes_per_group,
-        inode_size,
-        first_data_block,
+        block_size: g.block_size,
+        blocks_count: g.blocks_count,
+        inodes_count: g.inodes_count,
+        group_count: g.group_count,
+        inodes_per_group: g.inodes_per_group,
+        inode_size: g.inode_size,
+        first_data_block: g.first_data_block,
     });
     serial_println!(
         "[EXT2] RootFS Linux montado direto da ISO em RAM ({} MB, block={}B)!",
         img.len() / (1024 * 1024),
-        block_size
+        g.block_size
     );
     true
 }
@@ -389,30 +491,30 @@ pub fn mount_from_memory(img: &'static [u8]) -> bool {
 pub fn mount_from_partitions(parts: &[Partition]) -> bool {
     let mut sb = [0u8; 1024];
     for p in parts {
-        if drivers::read_sectors(p.first_lba + 2, 2, &mut sb).is_err() {
+        let Some(sb_lba) = p.first_lba.checked_add(2) else { continue; };
+        if p.last_lba < sb_lba || drivers::read_sectors(sb_lba, 2, &mut sb).is_err() {
             continue;
         }
-        if rd_u16(&sb, 56) != EXT2_SUPER_MAGIC {
-            continue;
-        }
-        let log_bs = rd_u32(&sb, 24);
-        let block_size = 1024usize << log_bs.min(4);
-        let inodes_per_group = rd_u32(&sb, 40).max(1);
-        let first_data_block = rd_u32(&sb, 20);
-        let rev_level = rd_u32(&sb, 76);
-        let inode_size = if rev_level >= 1 { rd_u16(&sb, 88).max(128) as usize } else { 128 };
+        let Some(g) = parse_geometry(&sb) else { continue; };
+        let partition_sectors = p.last_lba.checked_sub(p.first_lba).and_then(|n| n.checked_add(1));
+        let Some(partition_bytes) = partition_sectors.and_then(|n| n.checked_mul(512)) else { continue; };
+        let Some(volume_bytes) = (g.blocks_count as u64).checked_mul(g.block_size as u64) else { continue; };
+        if volume_bytes > partition_bytes { continue; }
         EXT2_BLOCK_CACHE.lock().clear();
         EXT2_INODE_CACHE.lock().clear();
         *EXT2.lock() = Some(Ext2Fs {
             backend: Ext2Backend::Disk { part_lba: p.first_lba },
-            block_size,
-            inodes_per_group,
-            inode_size,
-            first_data_block,
+            block_size: g.block_size,
+            blocks_count: g.blocks_count,
+            inodes_count: g.inodes_count,
+            group_count: g.group_count,
+            inodes_per_group: g.inodes_per_group,
+            inode_size: g.inode_size,
+            first_data_block: g.first_data_block,
         });
         serial_println!(
             "[EXT2] RootFS Linux montado em /rootfs (Particao GPT #{}, LBA={}, block={}B)!",
-            p.index, p.first_lba, block_size
+            p.index, p.first_lba, g.block_size
         );
         return true;
     }
@@ -435,13 +537,13 @@ pub fn read_file(path: &str, max_bytes: usize) -> Option<Vec<u8>> {
     let fs = g.as_ref()?;
     let ino = fs.resolve_path(path, 0)?;
     if ino.is_dir() { return None; }
-    Some(fs.read_inode_data(&ino, max_bytes))
+    fs.read_inode_data(&ino, max_bytes)
 }
 
-pub fn read_range(ino_num: u32, offset: usize, dst: &mut [u8]) -> usize {
+pub fn read_range(ino_num: u32, offset: usize, dst: &mut [u8]) -> Result<usize, ()> {
     let g = EXT2.lock();
-    let Some(fs) = g.as_ref() else { return 0; };
-    let Some(inode) = fs.read_inode(ino_num) else { return 0; };
+    let Some(fs) = g.as_ref() else { return Err(()); };
+    let Some(inode) = fs.read_inode(ino_num) else { return Err(()); };
     fs.read_inode_range(&inode, offset, dst)
 }
 

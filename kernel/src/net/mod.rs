@@ -1124,6 +1124,12 @@ impl TcpStream {
     }
 }
 
+impl Drop for TcpStream {
+    fn drop(&mut self) {
+        self.close();
+    }
+}
+
 impl Read for TcpStream {
     fn read(&mut self, buf: &mut [u8]) -> Result<usize, Self::Error> {
         if buf.is_empty() {
@@ -1131,6 +1137,9 @@ impl Read for TcpStream {
         }
         if self.rx_buf.is_empty() && !self.closed {
             self.pump_rx(200);
+        }
+        if self.rx_buf.is_empty() && !self.closed {
+            return Err(NetIoErr);
         }
         let n = self.rx_buf.len().min(buf.len());
         for slot in &mut buf[..n] {

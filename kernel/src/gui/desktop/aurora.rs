@@ -81,7 +81,7 @@ impl UiPalette {
                 accent_hover: (82, 190, 244),
                 accent_soft: (41, 80, 107),
                 text: (239, 240, 241),       // #EFF0F1
-                text_muted: (161, 169, 177), // #A1A9B1
+                text_muted: (184, 192, 200), // brighter secondary text on dark surfaces
                 danger: (218, 68, 83),       // #DA4453
                 success: (39, 174, 96),      // #27AE60
                 panel_bg: (27, 30, 34),      // #1B1E22
@@ -100,7 +100,7 @@ impl UiPalette {
                 accent_hover: (41, 152, 212),
                 accent_soft: (211, 236, 249),
                 text: (35, 38, 41),          // #232629
-                text_muted: (112, 125, 138), // #707D8A
+                text_muted: (92, 105, 118),  // stronger contrast for small secondary text
                 danger: (218, 68, 83),       // #DA4453
                 success: (39, 174, 96),      // #27AE60
                 panel_bg: (239, 240, 241),
@@ -162,31 +162,67 @@ pub const AURORA_ACCENTS: [(&str, (u8, u8, u8), (u8, u8, u8), (u8, u8, u8)); 4] 
     ("Laranja Sunset", (243, 156, 18), (250, 182, 68), (94, 68, 28)),
 ];
 
-/// Procedural KDE Plasma / Breeze-inspired geometric Aurora wallpaper.
+/// Shared spacing scale for Aurora shell surfaces and controls.
+/// Values stay in framebuffer pixels so small screens can use the same rhythm.
+pub(super) mod metrics {
+    pub const SPACE_1: usize = 4;
+    pub const SPACE_2: usize = 8;
+    pub const SPACE_3: usize = 12;
+    pub const SPACE_4: usize = 16;
+    pub const COLUMN_GAP: usize = SPACE_2;
+    pub const SURFACE_RADIUS: i32 = 8;
+    pub const FONT_SMALL: u16 = 12;
+    pub const FONT_BODY: u16 = 13;
+    pub const FONT_TITLE: u16 = 14;
+}
+
+/// Procedural KDE Plasma / Breeze-inspired flowing Aurora wallpaper.
 #[allow(dead_code)]
+#[inline]
 pub fn aurora_wallpaper_pixel(x: usize, y: usize, w: usize, h: usize) -> (u8, u8, u8) {
     let w = w.max(1);
     let h = h.max(1);
-    let tx = (x * 255 / w) as u32;
-    let ty = (y * 255 / h) as u32;
-    // Deep slate-blue base -> cyan-blue lower-right glow
-    let base = crate::gui::gfx::lerp_rgb((18, 28, 52), (32, 86, 138), (tx * 2 + ty * 3) / 5);
-    // Diagonal Breeze ribbon band 1
-    let diag1 = (x as i32 * 3 - y as i32 * 4).abs();
-    let rib1 = if diag1 < 220 {
-        ((220 - diag1) as u32 * 62) / 220
-    } else {
-        0
+    let nx = (x.min(w - 1) as u32 * 1024) / w as u32;
+    let ny = (y.min(h - 1) as u32 * 1024) / h as u32;
+    let gradient = ((nx * 92 + ny * 118) / 1024).min(210);
+    let mut color = crate::gui::gfx::lerp_rgb((11, 17, 35), (25, 43, 72), gradient);
+
+    // Broad, overlapping light fields add depth without making the icon area noisy.
+    let glow = |cx: u32, cy: u32, radius: u32, strength: u32| {
+        let dx = nx.abs_diff(cx);
+        let dy = ny.abs_diff(cy);
+        let distance = dx + (dy * 3) / 4;
+        if distance >= radius { 0 } else {
+            let falloff = radius - distance;
+            (falloff * falloff * strength) / (radius * radius)
+        }
     };
-    let c1 = crate::gui::gfx::lerp_rgb(base, (61, 174, 233), rib1);
-    // Subtle violet geometric prism glow from upper-right
-    let diag2 = ((w as i32 - x as i32) * 2 + y as i32 * 3) - (w as i32);
-    let rib2 = if diag2.abs() < 260 {
-        ((260 - diag2.abs()) as u32 * 44) / 260
-    } else {
-        0
-    };
-    crate::gui::gfx::lerp_rgb(c1, (128, 86, 204), rib2)
+    color = crate::gui::gfx::lerp_rgb(color, (30, 111, 161), glow(760, 430, 760, 112));
+    color = crate::gui::gfx::lerp_rgb(color, (87, 68, 151), glow(360, 690, 590, 78));
+    color = crate::gui::gfx::lerp_rgb(color, (36, 137, 133), glow(950, 880, 470, 54));
+
+    // Two soft, bowed ribbons create an aurora flow instead of hard diagonal stripes.
+    let centered_x = nx as i32 - 512;
+    let bow = (centered_x * centered_x / 8192) as u32;
+    let ribbon_y = 650i32 - (nx as i32 * 9 / 16) + bow as i32;
+    let ribbon_dist = (ny as i32 - ribbon_y).unsigned_abs();
+    if ribbon_dist < 142 {
+        let falloff = 142 - ribbon_dist;
+        let intensity = falloff * falloff * 92 / (142 * 142);
+        color = crate::gui::gfx::lerp_rgb(color, (92, 193, 225), intensity);
+    }
+    let second_y = ribbon_y + 116;
+    let second_dist = (ny as i32 - second_y).unsigned_abs();
+    if second_dist < 92 {
+        let falloff = 92 - second_dist;
+        let intensity = falloff * falloff * 47 / (92 * 92);
+        color = crate::gui::gfx::lerp_rgb(color, (126, 105, 192), intensity);
+    }
+
+    // Gentle edge shading keeps desktop labels readable across the whole wallpaper.
+    let edge = nx.min(1024 - nx).min(ny.min(1024 - ny));
+    let shade = if edge < 150 { (150 - edge) * 30 / 150 } else { 0 };
+    crate::gui::gfx::lerp_rgb(color, (7, 11, 24), shade)
 }
 
 impl Desktop {
@@ -194,30 +230,10 @@ impl Desktop {
     pub(super) fn apply_shell_default_wallpaper(&mut self) {
         let (w, h) = (self.width, self.height);
         if self.is_aurora() {
-            let w_i = w as i32;
-            let w_max = w.max(1);
-            let h_max = h.max(1);
             for y in 0..h {
                 let row = y * w;
-                let ty = (y * 255 / h_max) as u32;
-                let y_i = y as i32;
-                let y4 = y_i * 4;
-                let y3_minus_w = y_i * 3 - w_i;
                 for x in 0..w {
-                    let tx = (x * 255 / w_max) as u32;
-                    let base = crate::gui::gfx::lerp_rgb((18, 28, 52), (32, 86, 138), (tx * 2 + ty * 3) / 5);
-                    let diag1 = (x as i32 * 3 - y4).abs();
-                    let c1 = if diag1 < 220 {
-                        crate::gui::gfx::lerp_rgb(base, (61, 174, 233), ((220 - diag1) as u32 * 62) / 220)
-                    } else {
-                        base
-                    };
-                    let diag2 = ((w_i - x as i32) * 2 + y3_minus_w).abs();
-                    let (r, g, b) = if diag2 < 260 {
-                        crate::gui::gfx::lerp_rgb(c1, (128, 86, 204), ((260 - diag2) as u32 * 44) / 260)
-                    } else {
-                        c1
-                    };
+                    let (r, g, b) = aurora_wallpaper_pixel(x, y, w, h);
                     self.bg_buf[row + x] = super::pack_rgb24(r, g, b);
                 }
             }

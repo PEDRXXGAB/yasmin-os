@@ -23,6 +23,7 @@ struct DrbgState {
     counter: u64,
     blocks_since_reseed: u64,
     seeded: bool,
+    secure_seeded: bool,
 }
 
 static STATE: Mutex<DrbgState> = Mutex::new(DrbgState {
@@ -30,6 +31,7 @@ static STATE: Mutex<DrbgState> = Mutex::new(DrbgState {
     counter: 0,
     blocks_since_reseed: 0,
     seeded: false,
+    secure_seeded: false,
 });
 
 static WEAK_WARNED: AtomicBool = AtomicBool::new(false);
@@ -106,6 +108,7 @@ fn reseed_locked(st: &mut DrbgState) {
     let strong = gather_entropy(&mut h);
     st.key.copy_from_slice(&h.finalize());
     st.blocks_since_reseed = 0;
+    st.secure_seeded |= strong;
     st.seeded = true;
     if !strong && !WEAK_WARNED.swap(true, Ordering::Relaxed) {
         crate::serial_println!(
@@ -131,6 +134,10 @@ pub fn fill(dst: &mut [u8]) {
     if !st.seeded || st.blocks_since_reseed >= RESEED_INTERVAL {
         reseed_locked(&mut st);
     }
+    fill_locked(&mut st, dst);
+}
+
+fn fill_locked(st: &mut DrbgState, dst: &mut [u8]) {
     for chunk in dst.chunks_mut(32) {
         let mut h = Sha256::new();
         h.update(st.key);
@@ -147,6 +154,15 @@ pub fn fill(dst: &mut [u8]) {
     h.update(st.counter.to_le_bytes());
     st.key.copy_from_slice(&h.finalize());
     st.counter = st.counter.wrapping_add(1);
+}
+
+/// True only after the DRBG has incorporated a successful RDSEED/RDRAND sample.
+pub fn secure_seeded() -> bool {
+    let mut st = STATE.lock();
+    if !st.secure_seeded {
+        reseed_locked(&mut st);
+    }
+    st.secure_seeded
 }
 
 pub fn is_hw_seeded() -> bool {

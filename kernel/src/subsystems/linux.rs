@@ -171,20 +171,22 @@ pub fn try_handle_demand_page_fault(fault_addr: u64) -> bool {
     let win_len = (4096..limit).step_by(4096)
         .find(|&offset| vmm::user_page_present(page + offset as u64))
         .unwrap_or(limit);
-    let Some(added) = vmm::map_user_range_in_cr3(cr3, win_start, win_len) else {
-        return false;
-    };
-    sched::with_current_mut(|p| p.pages_mapped += added);
-
     let rel = (win_start - m.start) as usize;
     let mut buf = alloc::vec![0u8; win_len];
     if rel < m.file_bytes {
         let want = (m.file_bytes - rel).min(win_len);
-        let got = crate::fs::ext2::read_range(m.ino, m.file_off + rel, &mut buf[..want]);
+        let Some(file_off) = m.file_off.checked_add(rel) else { return false; };
+        let Ok(got) = crate::fs::ext2::read_range(m.ino, file_off, &mut buf[..want]) else {
+            return false;
+        };
         if got < win_len {
             buf[got..].fill(0);
         }
     }
+    let Some(added) = vmm::map_user_range_in_cr3(cr3, win_start, win_len) else {
+        return false;
+    };
+    sched::with_current_mut(|p| p.pages_mapped += added);
     unsafe {
         core::ptr::copy_nonoverlapping(buf.as_ptr(), win_start as *mut u8, win_len);
     }
@@ -606,28 +608,43 @@ struct LoadedElfImage {
     argc: usize,
 }
 
-fn load_elf_image(name: &str, elf: &[u8], args: &[&str], env: Option<&[&str]>) -> Result<LoadedElfImage, &'static str> {
+fn validate_elf_header(elf: &[u8]) -> Result<(u16, u64, usize, usize, usize), &'static str> {
     if elf.len() < 64 || &elf[0..4] != b"\x7FELF" {
-        return Err("NAO E UM EXECUTAVEL ELF VALIDO");
+        return Err("arquivo nao e um ELF64 valido (cabecalho ausente ou magic incorreto)");
     }
-    if elf[4] != 2 || elf[5] != 1 {
-        return Err("SOMENTE ELF 64-BIT LITTLE-ENDIAN SUPORTADO");
+    if elf[4] != 2 || elf[5] != 1 || elf[6] != 1 || rd_u32(elf, 20) != 1 {
+        return Err("ELF deve ser 64-bit, little-endian e versao 1");
     }
     if rd_u16(elf, 18) != 62 {
-        return Err("ARQUITETURA DIFERENTE DE AMD64 (X86_64)");
+        return Err("ELF usa arquitetura diferente de AMD64 (x86_64)");
     }
-
     let e_type = rd_u16(elf, 16);
-    let base_bias: u64 = if e_type == 3 { 0x0040_0000 } else { 0 };
-    let main_entry_rip = rd_u64(elf, 24).checked_add(base_bias).ok_or("ENTRY POINT ELF INVALIDO")?;
-    if main_entry_rip < 0x1000 || main_entry_rip >= USER_ADDR_LIMIT {
-        return Err("ENTRY POINT FORA DO ESPACO DE USUARIO");
+    if e_type != 2 && e_type != 3 {
+        return Err("ELF deve ser ET_EXEC ou ET_DYN");
     }
-    let phoff = rd_u64(elf, 32) as usize;
+    if rd_u16(elf, 52) < 64 {
+        return Err("cabecalho ELF64 menor que o formato minimo");
+    }
+    let phoff = usize::try_from(rd_u64(elf, 32)).map_err(|_| "offset da tabela ELF invalido")?;
     let phentsize = rd_u16(elf, 54) as usize;
     let phnum = rd_u16(elf, 56) as usize;
     if phnum == 0 || phnum > 64 || phentsize < 56 {
-        return Err("TABELA DE SEGMENTOS ELF INVALIDA");
+        return Err("tabela de segmentos ELF invalida");
+    }
+    let table_len = phentsize.checked_mul(phnum).ok_or("tabela de segmentos ELF excede os limites")?;
+    let table_end = phoff.checked_add(table_len).ok_or("tabela de segmentos ELF excede os limites")?;
+    if table_end > elf.len() {
+        return Err("tabela de segmentos ELF truncada");
+    }
+    Ok((e_type, rd_u64(elf, 24), phoff, phentsize, phnum))
+}
+
+fn load_elf_image(name: &str, elf: &[u8], args: &[&str], env: Option<&[&str]>) -> Result<LoadedElfImage, &'static str> {
+    let (e_type, file_entry, phoff, phentsize, phnum) = validate_elf_header(elf)?;
+    let base_bias: u64 = if e_type == 3 { 0x0040_0000 } else { 0 };
+    let main_entry_rip = file_entry.checked_add(base_bias).ok_or("entry point ELF excede os limites")?;
+    if main_entry_rip < 0x1000 || main_entry_rip >= USER_ADDR_LIMIT {
+        return Err("entry point ELF fora do espaco de usuario");
     }
 
     let cr3_phys = vmm::create_user_cr3().ok_or("SEM RAM PARA TABELA CR3 DO PROCESSO")?;
@@ -635,7 +652,9 @@ fn load_elf_image(name: &str, elf: &[u8], args: &[&str], env: Option<&[&str]>) -
     let mut highest_end = 0x0040_0000u64;
     let mut lowest_vaddr = u64::MAX;
     let mut loaded_segments = 0usize;
+    let mut entry_is_executable = false;
     let mut copy_jobs: Vec<(usize, u64, usize)> = Vec::new();
+    let mut segment_permissions: Vec<(u64, usize, bool, bool)> = Vec::new();
     let mut interp_path: Option<String> = None;
 
     for i in 0..phnum {
@@ -649,38 +668,97 @@ fn load_elf_image(name: &str, elf: &[u8], args: &[&str], env: Option<&[&str]>) -
         }
         let p_type = rd_u32(elf, off);
         if p_type == 3 {
-            // PT_INTERP: caminho do carregador dinamico ELF (ex: /lib64/ld-linux-x86-64.so.2 ou /linux/yld.so)
-            let p_offset = rd_u64(elf, off + 8) as usize;
-            let p_filesz = rd_u64(elf, off + 32) as usize;
-            if p_offset.checked_add(p_filesz).is_some_and(|e| e <= elf.len()) && p_filesz > 0 {
-                let raw = &elf[p_offset..p_offset + p_filesz];
-                let end = raw.iter().position(|&b| b == 0).unwrap_or(raw.len());
-                interp_path = Some(String::from_utf8_lossy(&raw[..end]).into_owned());
+            if interp_path.is_some() {
+                vmm::destroy_user_cr3(cr3_phys);
+                return Err("ELF declara mais de um PT_INTERP");
             }
+            // PT_INTERP: caminho do carregador dinamico ELF (ex: /lib64/ld-linux-x86-64.so.2 ou /linux/yld.so)
+            let Some(p_offset) = usize::try_from(rd_u64(elf, off + 8)).ok() else {
+                vmm::destroy_user_cr3(cr3_phys);
+                return Err("PT_INTERP offset invalido");
+            };
+            let Some(p_filesz) = usize::try_from(rd_u64(elf, off + 32)).ok() else {
+                vmm::destroy_user_cr3(cr3_phys);
+                return Err("PT_INTERP tamanho invalido");
+            };
+            let Some(p_end) = p_offset.checked_add(p_filesz) else {
+                vmm::destroy_user_cr3(cr3_phys);
+                return Err("PT_INTERP excede os limites");
+            };
+            if p_filesz == 0 || p_filesz > 4096 || p_end > elf.len() {
+                vmm::destroy_user_cr3(cr3_phys);
+                return Err("PT_INTERP truncado ou grande demais");
+            }
+            let raw = &elf[p_offset..p_end];
+            let Some(end) = raw.iter().position(|&b| b == 0) else {
+                vmm::destroy_user_cr3(cr3_phys);
+                return Err("PT_INTERP sem terminador NUL");
+            };
+            interp_path = Some(String::from_utf8_lossy(&raw[..end]).into_owned());
             continue;
         }
         if p_type != 1 {
             continue;
         }
 
-        let p_offset = rd_u64(elf, off + 8) as usize;
-        let Some(p_vaddr) = rd_u64(elf, off + 16).checked_add(base_bias) else {
+        let Some(p_offset) = usize::try_from(rd_u64(elf, off + 8)).ok() else {
             vmm::destroy_user_cr3(cr3_phys);
-            return Err("ENDERECO VIRTUAL ELF INVALIDO");
+            return Err("offset de segmento ELF invalido");
         };
-        let p_filesz = rd_u64(elf, off + 32) as usize;
-        let p_memsz = rd_u64(elf, off + 40) as usize;
+        let file_vaddr = rd_u64(elf, off + 16);
+        let Some(p_vaddr) = file_vaddr.checked_add(base_bias) else {
+            vmm::destroy_user_cr3(cr3_phys);
+            return Err("endereco virtual de segmento ELF invalido");
+        };
+        let Some(p_filesz) = usize::try_from(rd_u64(elf, off + 32)).ok() else {
+            vmm::destroy_user_cr3(cr3_phys);
+            return Err("tamanho em arquivo do segmento ELF invalido");
+        };
+        let Some(p_memsz) = usize::try_from(rd_u64(elf, off + 40)).ok() else {
+            vmm::destroy_user_cr3(cr3_phys);
+            return Err("tamanho em memoria do segmento ELF invalido");
+        };
+        let p_flags = rd_u32(elf, off + 4);
+        let p_align = rd_u64(elf, off + 48);
+        let writable = p_flags & 2 != 0;
+        let executable = p_flags & 1 != 0;
 
-        if p_vaddr < 0x1000
-            || p_memsz < p_filesz
-            || p_vaddr.checked_add(p_memsz as u64).is_none_or(|e| e >= USER_ADDR_LIMIT)
-        {
+        let Some(seg_end) = p_vaddr.checked_add(p_memsz as u64) else {
             vmm::destroy_user_cr3(cr3_phys);
-            return Err("ENDERECO VIRTUAL FORA DO ESPACO DE USUARIO");
+            return Err("intervalo virtual de segmento ELF excede os limites");
+        };
+        let Some(file_end) = p_offset.checked_add(p_filesz) else {
+            vmm::destroy_user_cr3(cr3_phys);
+            return Err("intervalo em arquivo do segmento ELF excede os limites");
+        };
+        if p_memsz == 0 || p_memsz < p_filesz || p_vaddr < 0x1000 || seg_end >= USER_ADDR_LIMIT {
+            vmm::destroy_user_cr3(cr3_phys);
+            return Err("segmento ELF vazio, inconsistente ou fora do espaco de usuario");
         }
-        if p_offset.checked_add(p_filesz).is_none_or(|e| e > elf.len()) {
+        if p_align > 1 && (!p_align.is_power_of_two() || file_vaddr % p_align != rd_u64(elf, off + 8) % p_align) {
             vmm::destroy_user_cr3(cr3_phys);
-            return Err("SEGMENTO ELF FORA DO ARQUIVO");
+            return Err("alinhamento do segmento ELF invalido");
+        }
+        if writable && executable {
+            vmm::destroy_user_cr3(cr3_phys);
+            return Err("segmento ELF solicita escrita e execucao simultaneas");
+        }
+        if file_end > elf.len() {
+            vmm::destroy_user_cr3(cr3_phys);
+            return Err("segmento ELF fora do arquivo");
+        }
+        let page_start = p_vaddr & !0xFFF;
+        let Some(page_end) = seg_end.checked_add(0xFFF).map(|end| end & !0xFFF) else {
+            vmm::destroy_user_cr3(cr3_phys);
+            return Err("intervalo de segmento ELF excede os limites");
+        };
+        if segment_permissions.iter().any(|(old_addr, old_size, _, _)| {
+            let old_start = *old_addr & !0xFFF;
+            let old_end = old_addr.saturating_add(*old_size as u64).saturating_add(0xFFF) & !0xFFF;
+            page_start < old_end && old_start < page_end
+        }) {
+            vmm::destroy_user_cr3(cr3_phys);
+            return Err("segmentos ELF compartilham paginas com permissoes ambiguas");
         }
 
         let Some(added) = vmm::map_user_range_in_cr3(cr3_phys, p_vaddr, p_memsz) else {
@@ -691,10 +769,13 @@ fn load_elf_image(name: &str, elf: &[u8], args: &[&str], env: Option<&[&str]>) -
         if p_filesz > 0 {
             copy_jobs.push((p_offset, p_vaddr, p_filesz));
         }
+        segment_permissions.push((p_vaddr, p_memsz, writable, !executable));
+        if executable && main_entry_rip >= p_vaddr && main_entry_rip < seg_end {
+            entry_is_executable = true;
+        }
 
-        let seg_end = (p_vaddr + (p_memsz as u64) + 0xFFF) & !0xFFF;
-        if seg_end > highest_end {
-            highest_end = seg_end;
+        if page_end > highest_end {
+            highest_end = page_end;
         }
         if p_offset == 0 && p_vaddr < lowest_vaddr {
             lowest_vaddr = p_vaddr;
@@ -702,9 +783,17 @@ fn load_elf_image(name: &str, elf: &[u8], args: &[&str], env: Option<&[&str]>) -
         loaded_segments += 1;
     }
 
-    if loaded_segments == 0 {
+    if loaded_segments == 0 || !entry_is_executable {
         vmm::destroy_user_cr3(cr3_phys);
-        return Err("ELF SEM SEGMENTOS CARREGAVEIS (PT_LOAD)");
+        return Err(if loaded_segments == 0 {
+            "ELF sem segmentos carregaveis (PT_LOAD)"
+        } else {
+            "entry point ELF nao esta em segmento executavel"
+        });
+    }
+    if !vmm::nx_supported() {
+        vmm::destroy_user_cr3(cr3_phys);
+        return Err("ELF recusado: suporte NX indisponivel para proteger dados contra execucao");
     }
 
     // Carregamento do interpretador dinamico (PT_INTERP) quando presente!
@@ -712,6 +801,7 @@ fn load_elf_image(name: &str, elf: &[u8], args: &[&str], env: Option<&[&str]>) -
     let mut interp_base: u64 = 0;
     let mut interp_bytes: Vec<u8> = Vec::new();
     let mut interp_copy_jobs: Vec<(usize, u64, usize)> = Vec::new();
+    let mut interp_permissions: Vec<(u64, usize, bool, bool)> = Vec::new();
 
     if let Some(ref ipath) = interp_path {
         let candidates = [ipath.as_str(), "/LINUX/YLD.SO", "/LIB64/LD-LINUX.SO"];
@@ -730,35 +820,97 @@ fn load_elf_image(name: &str, elf: &[u8], args: &[&str], env: Option<&[&str]>) -
         }
         if let Some((used_path, ibuf)) = loaded_interp {
             const INTERP_LOAD_BASE: u64 = 0x0000_7fff_0000_0000;
-            let i_type = rd_u16(&ibuf, 16);
+            let Ok((i_type, i_entry_file, i_phoff, i_phent, i_phnum)) = validate_elf_header(&ibuf) else {
+                vmm::destroy_user_cr3(cr3_phys);
+                return Err("interpretador PT_INTERP possui cabecalho ELF invalido");
+            };
             let i_bias = if i_type == 3 { INTERP_LOAD_BASE } else { 0 };
-            let i_entry = rd_u64(&ibuf, 24) + i_bias;
-            let i_phoff = rd_u64(&ibuf, 32) as usize;
-            let i_phent = rd_u16(&ibuf, 54) as usize;
-            let i_phnum = rd_u16(&ibuf, 56) as usize;
+            let Some(i_entry) = i_entry_file.checked_add(i_bias) else {
+                vmm::destroy_user_cr3(cr3_phys);
+                return Err("entry point do interpretador excede os limites");
+            };
+            let mut interp_entry_ok = false;
             for j in 0..i_phnum {
-                let ioff = i_phoff + j * i_phent;
-                if ioff + 56 > ibuf.len() || rd_u32(&ibuf, ioff) != 1 { continue; }
-                let po = rd_u64(&ibuf, ioff + 8) as usize;
-                let pv = rd_u64(&ibuf, ioff + 16) + i_bias;
-                let pf = rd_u64(&ibuf, ioff + 32) as usize;
-                let pm = rd_u64(&ibuf, ioff + 40) as usize;
-                if po + pf <= ibuf.len() && pv >= 0x1000 && pv + (pm as u64) < USER_ADDR_LIMIT {
-                    if let Some(added) = vmm::map_user_range_in_cr3(cr3_phys, pv, pm) {
-                        pages_mapped += added;
-                        if pf > 0 { interp_copy_jobs.push((po, pv, pf)); }
-                    }
+                let Some(ioff) = j.checked_mul(i_phent).and_then(|d| i_phoff.checked_add(d)) else {
+                    vmm::destroy_user_cr3(cr3_phys);
+                    return Err("tabela do interpretador ELF excede os limites");
+                };
+                if rd_u32(&ibuf, ioff) != 1 { continue; }
+                let Some(po) = usize::try_from(rd_u64(&ibuf, ioff + 8)).ok() else {
+                    vmm::destroy_user_cr3(cr3_phys);
+                    return Err("offset de segmento do interpretador invalido");
+                };
+                let file_pv = rd_u64(&ibuf, ioff + 16);
+                let Some(pv) = file_pv.checked_add(i_bias) else {
+                    vmm::destroy_user_cr3(cr3_phys);
+                    return Err("endereco virtual do interpretador excede os limites");
+                };
+                let Some(pf) = usize::try_from(rd_u64(&ibuf, ioff + 32)).ok() else {
+                    vmm::destroy_user_cr3(cr3_phys);
+                    return Err("tamanho em arquivo do interpretador invalido");
+                };
+                let Some(pm) = usize::try_from(rd_u64(&ibuf, ioff + 40)).ok() else {
+                    vmm::destroy_user_cr3(cr3_phys);
+                    return Err("tamanho em memoria do interpretador invalido");
+                };
+                let flags = rd_u32(&ibuf, ioff + 4);
+                let writable = flags & 2 != 0;
+                let executable = flags & 1 != 0;
+                let align = rd_u64(&ibuf, ioff + 48);
+                let Some(pv_end) = pv.checked_add(pm as u64) else {
+                    vmm::destroy_user_cr3(cr3_phys);
+                    return Err("intervalo virtual do interpretador excede os limites");
+                };
+                let Some(po_end) = po.checked_add(pf) else {
+                    vmm::destroy_user_cr3(cr3_phys);
+                    return Err("intervalo em arquivo do interpretador excede os limites");
+                };
+                if pm == 0 || pm < pf || pv < 0x1000 || pv_end >= USER_ADDR_LIMIT || po_end > ibuf.len()
+                    || (writable && executable)
+                    || (align > 1 && (!align.is_power_of_two() || file_pv % align != rd_u64(&ibuf, ioff + 8) % align))
+                {
+                    vmm::destroy_user_cr3(cr3_phys);
+                    return Err("segmento do interpretador invalido ou W+X");
+                }
+                let page_start = pv & !0xFFF;
+                let Some(page_end) = pv_end.checked_add(0xFFF).map(|end| end & !0xFFF) else {
+                    vmm::destroy_user_cr3(cr3_phys);
+                    return Err("intervalo de segmento do interpretador excede os limites");
+                };
+                let overlaps = segment_permissions.iter().chain(interp_permissions.iter()).any(|(old_addr, old_size, _, _)| {
+                    let old_start = *old_addr & !0xFFF;
+                    let old_end = old_addr.saturating_add(*old_size as u64).saturating_add(0xFFF) & !0xFFF;
+                    page_start < old_end && old_start < page_end
+                });
+                if overlaps {
+                    vmm::destroy_user_cr3(cr3_phys);
+                    return Err("segmentos do interpretador compartilham paginas com permissoes ambiguas");
+                }
+                let Some(added) = vmm::map_user_range_in_cr3(cr3_phys, pv, pm) else {
+                    vmm::destroy_user_cr3(cr3_phys);
+                    return Err("memoria insuficiente para mapear interpretador ELF");
+                };
+                pages_mapped += added;
+                if pf > 0 { interp_copy_jobs.push((po, pv, pf)); }
+                interp_permissions.push((pv, pm, writable, !executable));
+                if executable && i_entry >= pv && i_entry < pv_end {
+                    interp_entry_ok = true;
                 }
             }
+            if !interp_entry_ok {
+                vmm::destroy_user_cr3(cr3_phys);
+                return Err("entry point do interpretador nao esta em segmento executavel");
+            }
             interp_bytes = ibuf;
-            interp_base = INTERP_LOAD_BASE;
+            interp_base = i_bias;
             entry_rip = i_entry;
             serial_println!(
                 "[ELF Dynamic Loader] PT_INTERP '{}' carregado via '{}' em {:#x} (entry={:#x}, main_entry={:#x})",
                 ipath, used_path, interp_base, entry_rip, main_entry_rip
             );
         } else {
-            serial_println!("[ELF Dynamic Loader] Aviso: PT_INTERP '{}' nao encontrado; executando entry direto.", ipath);
+            vmm::destroy_user_cr3(cr3_phys);
+            return Err("interpretador PT_INTERP nao encontrado");
         }
     }
 
@@ -954,6 +1106,13 @@ fn load_elf_image(name: &str, elf: &[u8], args: &[&str], env: Option<&[&str]>) -
         vmm::switch_cr3(prev_cr3);
         rsp
     };
+    for &(addr, size, writable, no_exec) in segment_permissions.iter().chain(interp_permissions.iter()) {
+        if vmm::protect_user_range(cr3_phys, addr, size, writable, no_exec).is_err() {
+            vmm::destroy_user_cr3(cr3_phys);
+            if was_en { interrupts::enable(); }
+            return Err("falha ao aplicar permissoes seguras aos segmentos ELF");
+        }
+    }
     if was_en {
         interrupts::enable();
     }
@@ -1040,6 +1199,7 @@ pub fn handle_syscall(regs: &mut SyscallRegs) -> i64 {
                         return n as i64;
                     }
                     ReadPoll::ConsoleOutErr => return EBADF,
+                    ReadPoll::IoError => return -5,
                     ReadPoll::WouldBlock => {
                         if vfs::pipe_flags(&handle, None) & 0x800 != 0 { return -11; }
                         sched::yield_current();
@@ -1465,6 +1625,7 @@ pub fn handle_syscall(regs: &mut SyscallRegs) -> i64 {
                     }
                     n as i64
                 }
+                ReadPoll::IoError => -5,
                 _ => -11,
             }
         }
@@ -2604,7 +2765,10 @@ pub fn handle_syscall(regs: &mut SyscallRegs) -> i64 {
             let arg_refs: Vec<&str> = arg_strings.iter().map(|s| s.as_str()).collect();
             let img = match load_elf_image(&path, &buf, &arg_refs, Some(&env)) {
                 Ok(im) => im,
-                Err(_) => return -8, // -ENOEXEC
+                Err(reason) => {
+                    serial_println!("[ELF] exec '{}' rejeitado: {}", path, reason);
+                    return -8; // -ENOEXEC
+                }
             };
             let (old_cr3, old_shared, pid) = sched::with_current_mut(|p| {
                 let oc = p.cr3_phys;
@@ -2890,6 +3054,7 @@ pub fn handle_syscall(regs: &mut SyscallRegs) -> i64 {
                         n as i64
                     }
                 }
+                ReadPoll::IoError => -5,
                 _ => EBADF,
             };
             let _ = vfs::lseek(&h, saved as i64, vfs::SEEK_SET);
@@ -3245,6 +3410,7 @@ pub fn handle_syscall(regs: &mut SyscallRegs) -> i64 {
                 },
                 ReadPoll::WouldBlock => -11,
                 ReadPoll::ConsoleOutErr => EBADF,
+                ReadPoll::IoError => -5,
             }
         }
         // SYS_fadvise64(221) -> 0

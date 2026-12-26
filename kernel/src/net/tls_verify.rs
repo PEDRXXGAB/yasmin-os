@@ -102,35 +102,41 @@ fn parse_tbs(cert_der: &[u8]) -> Option<TbsInfo<'_>> {
 
 /// OID 2.5.29.19 (basicConstraints) codificado.
 const OID_BASIC_CONSTRAINTS: &[u8] = &[0x55, 0x1D, 0x13];
+const OID_KEY_USAGE: &[u8] = &[0x55, 0x1D, 0x0F];
+
+fn extension_value<'a>(cert_der: &'a [u8], wanted_oid: &[u8]) -> Option<&'a [u8]> {
+    let info = parse_tbs(cert_der)?;
+    let mut exts = info.extensions?;
+    while let Some(ext) = read_tlv(exts) {
+        if ext.tag != 0x30 { return None; }
+        exts = ext.rest;
+        let oid = expect(ext.value, 0x06)?;
+        let mut value = oid.rest;
+        if value.first() == Some(&0x01) {
+            value = read_tlv(value)?.rest;
+        }
+        let octets = expect(value, 0x04)?;
+        if oid.value == wanted_oid {
+            if !octets.rest.is_empty() { return None; }
+            return Some(octets.value);
+        }
+    }
+    None
+}
 
 /// `true` se o certificado declara `basicConstraints cA=TRUE`.
 fn is_ca(cert_der: &[u8]) -> bool {
-    let Some(info) = parse_tbs(cert_der) else { return false };
-    let Some(mut exts) = info.extensions else { return false };
-    while let Some(ext) = read_tlv(exts) {
-        exts = ext.rest;
-        if ext.tag != 0x30 {
-            return false;
-        }
-        let Some(oid) = expect(ext.value, 0x06) else { return false };
-        if oid.value != OID_BASIC_CONSTRAINTS {
-            continue;
-        }
-        let mut q = oid.rest;
-        if q.first() == Some(&0x01) {
-            match read_tlv(q) {
-                Some(t) => q = t.rest, // critical BOOLEAN
-                None => return false,
-            }
-        }
-        let Some(octets) = expect(q, 0x04) else { return false };
-        let Some(seq) = expect(octets.value, 0x30) else { return false };
-        return match read_tlv(seq.value) {
-            Some(b) if b.tag == 0x01 => b.value.first().is_some_and(|v| *v != 0),
-            _ => false, // cA ausente => DEFAULT FALSE
-        };
-    }
-    false
+    let Some(raw) = extension_value(cert_der, OID_BASIC_CONSTRAINTS) else { return false; };
+    let Some(seq) = expect(raw, 0x30) else { return false; };
+    let Some(first) = read_tlv(seq.value) else { return false; };
+    first.tag == 0x01 && first.value == [0xFF]
+}
+
+/// CAs que assinam certificados precisam declarar keyCertSign no KeyUsage.
+fn can_sign_certificates(cert_der: &[u8]) -> bool {
+    let Some(raw) = extension_value(cert_der, OID_KEY_USAGE) else { return false; };
+    let Some(bits) = expect(raw, 0x03) else { return false; };
+    bits.rest.is_empty() && bits.value.len() >= 2 && bits.value[0] <= 7 && (bits.value[1] & 0x04) != 0
 }
 
 // ------------------------------------------------------------- Verificador
@@ -152,12 +158,14 @@ impl<CS: TlsCipherSuite, Clock: TlsClock> YasminVerifier<CS, Clock> {
         self.roots
             .iter()
             .copied()
-            .find(|r| parse_tbs(r).is_some_and(|ri| ri.subject == last.subject))
+            .find(|r| is_ca(r) && can_sign_certificates(r)
+                && parse_tbs(r).is_some_and(|ri| ri.subject == last.subject))
             .or_else(|| {
                 self.roots
                     .iter()
                     .copied()
-                    .find(|r| parse_tbs(r).is_some_and(|ri| ri.subject == last.issuer))
+                    .find(|r| is_ca(r) && can_sign_certificates(r)
+                        && parse_tbs(r).is_some_and(|ri| ri.subject == last.issuer))
             })
     }
 }
@@ -187,7 +195,7 @@ impl<CS: TlsCipherSuite, Clock: TlsClock> TlsVerifier<CS> for YasminVerifier<CS,
         }
         let n = cert.entries.len();
         // Todo certificado acima da folha precisa ser CA.
-        if ders[1..n].iter().any(|d| !is_ca(d)) {
+        if ders[1..n].iter().any(|d| !is_ca(d) || !can_sign_certificates(d)) {
             return Err(TlsError::InvalidCertificate);
         }
         let root = self.pick_root(ders[n - 1]).ok_or(TlsError::InvalidCertificate)?;

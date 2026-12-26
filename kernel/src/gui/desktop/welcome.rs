@@ -465,7 +465,7 @@ impl Desktop {
         r: WindowRect,
         sh: &Shell,
     ) -> ClickAction {
-        let top = Self::window_top_chrome_h(WindowId::SysMonitor);
+        let top = self.window_top_chrome_h(WindowId::SysMonitor);
         let Some(l) = Layout::new(
             r.x + 8,
             r.y + top,

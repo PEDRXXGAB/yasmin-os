@@ -1,4 +1,5 @@
 use alloc::format;
+use alloc::collections::BTreeSet;
 use alloc::string::{String, ToString};
 use alloc::vec;
 use alloc::vec::Vec;
@@ -106,35 +107,13 @@ impl Fat32Volume {
             .iter()
             .find(|p| p.is_fat32 && !p.type_name.contains("EFI") && !p.name.contains("EFI"))
             .or_else(|| parts.iter().find(|p| p.is_fat32))?;
-        let part_lba = part.first_lba;
-
-        let mut bpb = [0u8; 512];
-        drivers::read_sectors(part_lba, 1, &mut bpb).ok()?;
-        if !partition::is_fat32_bpb(&bpb) {
-            return None;
-        }
-
-        let sectors_per_cluster = bpb[13] as u32;
-        let reserved_sectors = rd_u16(&bpb, 14) as u64;
-        let num_fats = bpb[16] as u64;
-        let total_sectors = rd_u32(&bpb, 32) as u64;
-        let fat_size_32 = rd_u32(&bpb, 36) as u64;
-        let root_cluster = rd_u32(&bpb, 44);
-
-        let fat_start_lba = part_lba + reserved_sectors;
-        let data_start_lba = fat_start_lba + num_fats * fat_size_32;
-
-        let label = core::str::from_utf8(&bpb[71..82]).unwrap_or("YASMIN_C").trim().to_string();
+        let vol = mount_partition(part)?;
         serial_println!(
             "[FAT32] Unidade C:\\ montada (R/W)! Label='{}' | Particao {} #{} | LBA={} | SPC={} | {} MB",
-            label, part.scheme.label(), part.index, part_lba, sectors_per_cluster,
-            (total_sectors * 512) / (1024 * 1024)
+            vol.label, part.scheme.label(), part.index, vol.part_lba, vol.sectors_per_cluster,
+            (vol.total_sectors * 512) / (1024 * 1024)
         );
-
-        Some(Self {
-            label, part_lba, total_sectors, sectors_per_cluster, num_fats, fat_size_32,
-            fat_start_lba, data_start_lba, root_cluster,
-        })
+        Some(vol)
     }
 
     pub fn mount_at_lba(part_lba: u64) -> Option<Self> {
@@ -149,8 +128,20 @@ impl Fat32Volume {
         let total_sectors = rd_u32(&bpb, 32) as u64;
         let fat_size_32 = rd_u32(&bpb, 36) as u64;
         let root_cluster = rd_u32(&bpb, 44);
-        let fat_start_lba = part_lba + reserved_sectors;
-        let data_start_lba = fat_start_lba + num_fats * fat_size_32;
+        let fat_start_lba = part_lba.checked_add(reserved_sectors)?;
+        let data_start_lba = fat_start_lba.checked_add(num_fats.checked_mul(fat_size_32)?)?;
+        let metadata_sectors = data_start_lba.checked_sub(part_lba)?;
+        let data_sectors = total_sectors.checked_sub(metadata_sectors)?;
+        let clusters = data_sectors / u64::from(sectors_per_cluster.max(1));
+        let fat_entries = fat_size_32.checked_mul(128)?;
+        let needed_entries = clusters.checked_add(2)?;
+        let _volume_last_lba = part_lba.checked_add(total_sectors.checked_sub(1)?)?;
+        if sectors_per_cluster == 0 || sectors_per_cluster > 128 || !sectors_per_cluster.is_power_of_two()
+            || num_fats == 0 || fat_size_32 == 0 || total_sectors <= metadata_sectors
+            || fat_entries < needed_entries || u64::from(root_cluster) < 2 || u64::from(root_cluster) >= needed_entries
+        {
+            return None;
+        }
         let label = core::str::from_utf8(&bpb[71..82]).unwrap_or("EFI").trim().to_string();
         Some(Self {
             label, part_lba, total_sectors, sectors_per_cluster, num_fats, fat_size_32,
@@ -719,14 +710,21 @@ impl Fat32Volume {
         }
         let cb = self.cluster_bytes();
         let mut buf = vec![0u8; cb];
+        let mut seen = BTreeSet::new();
 
         let mut cur = Some(entry.first_cluster);
         while let Some(c) = cur {
             if out.len() >= target_size { break; }
+            if !seen.insert(c) {
+                return Err("Cadeia FAT32 contem ciclo");
+            }
             self.read_cluster(c, &mut buf)?;
             let take = (target_size - out.len()).min(cb);
             out.extend_from_slice(&buf[..take]);
             cur = self.next_cluster(c);
+        }
+        if out.len() != target_size {
+            return Err("Cadeia FAT32 termina antes do tamanho declarado");
         }
         Ok(out)
     }
@@ -756,8 +754,11 @@ pub fn mount_partition(p: &partition::Partition) -> Option<Fat32Volume> {
     let data_sectors = vol.total_sectors.checked_sub(metadata)?;
     let clusters = data_sectors / u64::from(vol.sectors_per_cluster);
     let end = p.first_lba.checked_add(vol.total_sectors.checked_sub(1)?)?;
-    if end > p.last_lba || vol.fat_start_lba <= p.first_lba || vol.num_fats == 0
-        || vol.fat_size_32 * 128 < clusters + 2 || u64::from(vol.root_cluster) >= clusters + 2
+    let required_clusters = clusters.checked_add(2)?;
+    let fat_entries = vol.fat_size_32.checked_mul(128)?;
+    if p.last_lba < p.first_lba || end > p.last_lba || vol.fat_start_lba <= p.first_lba
+        || vol.num_fats == 0 || fat_entries < required_clusters
+        || u64::from(vol.root_cluster) < 2 || u64::from(vol.root_cluster) >= required_clusters
     {
         return None;
     }

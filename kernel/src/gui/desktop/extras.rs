@@ -383,7 +383,7 @@ impl Desktop {
         }
         let rows = ((self.rects[WindowId::Store.index()]
             .h
-            .saturating_sub(Self::window_top_chrome_h(WindowId::Store) + 8 + 60))
+            .saturating_sub(self.window_top_chrome_h(WindowId::Store) + 8 + 60))
             / 30)
             .max(1);
         match ev {
@@ -412,7 +412,7 @@ impl Desktop {
         use crate::packages::CATALOG;
         let bh = self.rects[WindowId::Store.index()]
             .h
-            .saturating_sub(Self::window_top_chrome_h(WindowId::Store) + 8);
+            .saturating_sub(self.window_top_chrome_h(WindowId::Store) + 8);
         let rows = (bh.saturating_sub(60) / 30).max(1);
         if my >= by + bh - 28 {
             if mx < bx + 84 {

@@ -499,7 +499,7 @@ impl Desktop {
         rows
     }
     pub(super) fn draw_explorer_navigation(&mut self, r: WindowRect) {
-        let y = r.y + 32;
+        let y = r.y + if self.is_aurora() { 36 } else { 32 };
         let sx = r.x + r.w - 10 - 196.min(r.w / 4);
         let ax = r.x + 69;
         let active = self.explorer.view.searching;

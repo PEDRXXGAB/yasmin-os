@@ -216,6 +216,7 @@ impl Desktop {
         let title_col = if aurora { pal.text } else if dark { (186, 226, 252) } else { (20, 76, 134) };
         let sub_col = if aurora { pal.text_muted } else if dark { (172, 196, 218) } else { (78, 102, 122) };
         let sep_col = if aurora { pal.border } else if dark { (48, 72, 92) } else { (196, 216, 232) };
+        let content_inset = if aurora { super::aurora::metrics::SPACE_4 } else { 18 };
 
         self.fill_rect(bx + 1, by + 27, bw.saturating_sub(2), bh.saturating_sub(28), bg);
         self.draw_vista_command_bar(
@@ -228,8 +229,15 @@ impl Desktop {
                 "Painel de Controle   •   Configurações do Yasmin OS"
             },
         );
-        self.draw_text_bold(bx + 18, by + 36, "Ajustar as configurações do computador", 15, heading_col, bw.saturating_sub(186));
-        self.draw_text_aa(bx + 18, by + 56, "Escolha uma categoria abaixo para personalizar o sistema", 11, sub_hdr_col, bw.saturating_sub(186));
+        self.draw_text_bold(bx + content_inset, by + 36, "Ajustar as configurações do computador", 15, heading_col, bw.saturating_sub(186));
+        self.draw_text_aa(
+            bx + content_inset,
+            by + 56,
+            "Escolha uma categoria abaixo para personalizar o sistema",
+            if aurora { super::aurora::metrics::FONT_SMALL } else { 11 },
+            sub_hdr_col,
+            bw.saturating_sub(186),
+        );
         // Botao rapido Aero <-> Aurora no canto superior direito
         let sw_x = bx + bw.saturating_sub(152);
         let sw_y = by + 38;
@@ -253,7 +261,13 @@ impl Desktop {
                 self.fill_rect(cx + 2, sw_y + 6, 12, 12, *col);
             }
         }
-        self.fill_rect(bx + 18, by + 70, bw.saturating_sub(36), 1, sep_col);
+        self.fill_rect(
+            bx + content_inset,
+            by + 70,
+            bw.saturating_sub(content_inset * 2),
+            1,
+            sep_col,
+        );
 
         let mode_sub = if self.tablet_mode {
             if aurora { "Ativo: Tablet (trocar p/ Desktop)" } else { "Ativo: Modo Tablet (trocar p/ Aero)" }

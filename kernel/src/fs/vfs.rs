@@ -31,6 +31,7 @@ pub const SEEK_END: i32 = 2;
 // Codigos negativos errno Linux x86_64
 pub const ENOENT: i64 = -2;
 pub const EBADF: i64 = -9;
+pub const EIO: i64 = -5;
 #[allow(dead_code)]
 pub const EAGAIN: i64 = -11;
 pub const EACCES: i64 = -13;
@@ -390,6 +391,7 @@ pub enum ReadPoll {
     Ready(usize),
     WouldBlock,
     ConsoleOutErr,
+    IoError,
 }
 
 pub enum WritePoll {
@@ -1252,7 +1254,7 @@ pub fn open(cwd: &str, raw_path: &str, flags: u32) -> Result<FileHandle, i64> {
             let data = if truncate {
                 Vec::new()
             } else {
-                fat32::read_file(&ent, MAX_VFS_FILE_SIZE).map_err(|_| EACCES)?
+                fat32::read_file(&ent, MAX_VFS_FILE_SIZE).map_err(|_| EIO)?
             };
             let append = (flags & O_APPEND) != 0;
             let pos = if append { data.len() } else { 0 };
@@ -1414,9 +1416,13 @@ pub fn poll_read(handle: &FileHandle, dst: &mut [u8]) -> ReadPoll {
             if *pos >= *size || dst.is_empty() {
                 return ReadPoll::Ready(0);
             }
-            let n = crate::fs::ext2::read_range(*ino, *pos, dst);
-            *pos += n;
-            ReadPoll::Ready(n)
+            match crate::fs::ext2::read_range(*ino, *pos, dst) {
+                Ok(n) => {
+                    *pos += n;
+                    ReadPoll::Ready(n)
+                }
+                Err(()) => ReadPoll::IoError,
+            }
         }
     }
 }

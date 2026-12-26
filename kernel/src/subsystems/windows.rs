@@ -1244,6 +1244,7 @@ pub fn handle_win32_call(regs: &SyscallRegs) -> i64 {
                         return 1;
                     }
                     ReadPoll::ConsoleOutErr => return 0,
+                    ReadPoll::IoError => return 0,
                     ReadPoll::WouldBlock => sched::yield_current(),
                 }
             }

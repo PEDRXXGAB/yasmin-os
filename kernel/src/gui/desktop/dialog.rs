@@ -18,8 +18,9 @@ impl Desktop {
     pub(super) fn draw_dialog_box(&mut self) {
         let Some(dlg) = self.dialog.clone() else { return; };
         let r = self.dialog_rect();
-        let title_h = 31usize;
-        let border = 8usize;
+        let aurora = self.is_aurora();
+        let title_h = if aurora { super::aurora::metrics::SPACE_4 * 2 } else { 31 };
+        let border = if aurora { super::aurora::metrics::SPACE_2 } else { 8 };
 
         for layer in (1..=6).rev() {
             self.fill_rect_alpha(
@@ -32,7 +33,6 @@ impl Desktop {
             );
         }
 
-        let aurora = self.is_aurora();
         let pal = self.ui_palette();
         if aurora {
             self.fill_rect(r.x, r.y, r.w, r.h, pal.border);
@@ -46,7 +46,14 @@ impl Desktop {
                 self.fill_rect(close_x, r.y + 4, 24, 20, pal.danger);
             }
             self.draw_text_bold(close_x + 8, r.y + 7, "X", 11, if chov { (255, 255, 255) } else { pal.text }, 14);
-            self.draw_text_bold(r.x + 14, r.y + 8, &dlg.title, 13, pal.text, r.w.saturating_sub(74));
+            self.draw_text_bold(
+                r.x + super::aurora::metrics::SPACE_3,
+                r.y + super::aurora::metrics::SPACE_2,
+                &dlg.title,
+                super::aurora::metrics::FONT_TITLE,
+                pal.text,
+                r.w.saturating_sub(74),
+            );
         } else {
             self.blur_rect(r.x, r.y, r.w, r.h, 5);
             for y in r.y..(r.y + r.h).min(self.bar_y) {

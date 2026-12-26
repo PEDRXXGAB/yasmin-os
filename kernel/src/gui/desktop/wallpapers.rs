@@ -460,7 +460,7 @@ impl Desktop {
 
     pub(super) fn personalize_gallery_bounds(&self) -> Option<(WindowRect, bool)> {
         let window = self.rects[super::WindowId::Personalize.index()];
-        let top = Self::window_top_chrome_h(super::WindowId::Personalize);
+        let top = self.window_top_chrome_h(super::WindowId::Personalize);
         let (w, h) = (window.w.saturating_sub(16), window.h.saturating_sub(top + 8));
         if w < 388 || h < 318 {
             return None;

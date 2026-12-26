@@ -26,8 +26,8 @@ impl TlsClock for RtcClock {
         const JAN_2024: u64 = 1_704_067_200;
         let now = crate::drivers::rtc::unix_seconds(crate::arch::idt::ticks());
         if now < JAN_2024 {
-            crate::serial_println!("[TLS] AVISO: relogio RTC invalido; validade dos certificados nao checada");
-            None
+            crate::serial_println!("[TLS] relogio RTC invalido; conexao recusada para validar datas de certificados");
+            Some(0)
         } else {
             Some(now)
         }
@@ -58,17 +58,65 @@ pub fn reserve_slot() -> Result<i32, &'static str> {
     Ok((idx + 10) as i32)
 }
 
-pub fn connect_reserved(sock_id: i32, ip: [u8; 4], port: u16) -> Result<(), &'static str> {
-    if port == 0 {
-        return Err("PORTA INVALIDA");
+fn release_reserved(sock_id: i32) {
+    if sock_id < 10 || (sock_id - 10) as usize >= MAX_SOCKETS { return; }
+    let mut table = SOCKETS.lock();
+    let slot = &mut table[(sock_id - 10) as usize];
+    if matches!(slot, SocketSlot::Reserved) {
+        *slot = SocketSlot::Empty;
     }
+}
+
+fn install_reserved(sock_id: i32, entry: SocketSlot) -> Result<(), &'static str> {
+    if sock_id < 10 || (sock_id - 10) as usize >= MAX_SOCKETS {
+        close_slot_value(entry);
+        return Err("SOCKET INVALIDO");
+    }
+    let idx = (sock_id - 10) as usize;
+    let mut pending = Some(entry);
+    let installed = {
+        let mut table = SOCKETS.lock();
+        if matches!(table[idx], SocketSlot::Reserved) {
+            table[idx] = pending.take().ok_or("SOCKET INVALIDO")?;
+            true
+        } else {
+            false
+        }
+    };
+    if installed { Ok(()) } else {
+        if let Some(entry) = pending { close_slot_value(entry); }
+        Err("RESERVA DE SOCKET CANCELADA")
+    }
+}
+
+fn close_slot_value(entry: SocketSlot) {
+    match entry {
+        SocketSlot::Tcp(mut tcp) => tcp.close(),
+        SocketSlot::Tls(mut tls) => { let _ = tls.conn.close(); }
+        SocketSlot::Empty | SocketSlot::Reserved => {}
+    }
+}
+
+pub fn connect_reserved(sock_id: i32, ip: [u8; 4], port: u16) -> Result<(), &'static str> {
     if sock_id < 10 || (sock_id - 10) as usize >= MAX_SOCKETS {
         return Err("SOCKET INVALIDO");
     }
     let idx = (sock_id - 10) as usize;
-    let tcp = TcpStream::connect(ip, port)?;
-    SOCKETS.lock()[idx] = SocketSlot::Tcp(tcp);
-    Ok(())
+    if !matches!(SOCKETS.lock()[idx], SocketSlot::Reserved) {
+        return Err("SOCKET NAO RESERVADO");
+    }
+    if port == 0 {
+        release_reserved(sock_id);
+        return Err("PORTA INVALIDA");
+    }
+    let tcp = match TcpStream::connect(ip, port) {
+        Ok(tcp) => tcp,
+        Err(e) => {
+            release_reserved(sock_id);
+            return Err(e);
+        }
+    };
+    install_reserved(sock_id, SocketSlot::Tcp(tcp))
 }
 
 pub fn accept(local_port: u16, timeout_ms: u64) -> Result<i32, &'static str> {
@@ -87,6 +135,9 @@ pub fn accept(local_port: u16, timeout_ms: u64) -> Result<i32, &'static str> {
     };
     let mut table = SOCKETS.lock();
     let Some(idx) = table.iter().position(|s| matches!(s, SocketSlot::Empty)) else {
+        drop(table);
+        let mut tcp = tcp;
+        tcp.close();
         return Err("LIMITE DE SOCKETS ATINGIDO");
     };
     table[idx] = SocketSlot::Tcp(tcp);
@@ -97,7 +148,20 @@ pub fn connect(ip: [u8; 4], port: u16, use_tls: bool, server_name: Option<&str>)
     if port == 0 {
         return Err("PORTA INVALIDA");
     }
-    let tcp = TcpStream::connect(ip, port)?;
+    let sni = if use_tls {
+        let Some(sni) = server_name.filter(|s| !s.is_empty() && s.len() <= 253) else {
+            return Err("TLS EXIGE NOME DO SERVIDOR VALIDO");
+        };
+        if !crate::rng::secure_seeded() {
+            return Err("TLS BLOQUEADO: FALTA ENTROPIA CRIPTOGRAFICA DE HARDWARE");
+        }
+        Some(sni)
+    } else { None };
+    let sock_id = reserve_slot()?;
+    let tcp = match TcpStream::connect(ip, port) {
+        Ok(tcp) => tcp,
+        Err(e) => { release_reserved(sock_id); return Err(e); }
+    };
 
     let entry = if use_tls {
         let mut rbuf = vec![0u8; TLS_BUF_SIZE].into_boxed_slice();
@@ -108,22 +172,14 @@ pub fn connect(ip: [u8; 4], port: u16, use_tls: bool, server_name: Option<&str>)
 
         let mut conn = TlsConnection::new(tcp, rslice, wslice);
         let mut cfg = TlsConfig::new();
-        if let Some(sni) = server_name {
-            if !sni.is_empty() {
-                cfg = cfg.with_server_name(sni);
-            }
-        }
-        let sni = match server_name {
-            Some(s) if !s.is_empty() => s,
-            // Sem nome não há como verificar a identidade do servidor.
-            _ => return Err("TLS EXIGE NOME DO SERVIDOR (SNI)"),
-        };
-        let _ = sni;
+        cfg = cfg.with_server_name(sni.unwrap_or_default());
         let mut provider: Box<VerifyingProvider<Aes128GcmSha256, RtcClock, KernelRng>> =
             Box::new(VerifyingProvider::new(KernelRng, crate::net::ca_roots::ROOTS));
         let ctx = TlsContext::new(&cfg, &mut *provider);
         if let Err(e) = conn.open(ctx) {
             crate::serial_println!("[TLS] Handshake/verificacao falhou: {:?}", e);
+            let _ = conn.close();
+            release_reserved(sock_id);
             return Err(match e {
                 embedded_tls::blocking::TlsError::InvalidCertificate => "CERTIFICADO TLS INVALIDO OU NAO CONFIAVEL",
                 _ => "FALHA NO HANDSHAKE TLS 1.3",
@@ -138,12 +194,8 @@ pub fn connect(ip: [u8; 4], port: u16, use_tls: bool, server_name: Option<&str>)
         SocketSlot::Tcp(tcp)
     };
 
-    let mut table = SOCKETS.lock();
-    let Some(idx) = table.iter().position(|s| matches!(s, SocketSlot::Empty)) else {
-        return Err("LIMITE DE SOCKETS ATINGIDO");
-    };
-    table[idx] = entry;
-    Ok((idx + 10) as i32)
+    install_reserved(sock_id, entry)?;
+    Ok(sock_id)
 }
 
 pub fn send(sock_id: i32, data: &[u8]) -> Result<usize, &'static str> {
@@ -159,7 +211,7 @@ pub fn send(sock_id: i32, data: &[u8]) -> Result<usize, &'static str> {
         SocketSlot::Tcp(t) => t.write(data).map_err(|_| "ERRO ENVIO TCP"),
         SocketSlot::Tls(t) => {
             let n = t.conn.write(data).map_err(|_| "ERRO ENVIO TLS")?;
-            let _ = t.conn.flush();
+            t.conn.flush().map_err(|_| "ERRO FLUSH TLS")?;
             Ok(n)
         }
         SocketSlot::Empty | SocketSlot::Reserved => Err("SOCKET FECHADO"),
@@ -234,6 +286,11 @@ pub fn close(sock_id: i32) {
 
 /// Faz uma requisicao HTTPS (TLS 1.3) GET completa e retorna a resposta textual!
 pub fn https_get(host: &str, port: u16, path: &str) -> Result<String, &'static str> {
+    if host.is_empty() || host.len() > 253 || host.bytes().any(|b| b <= 0x20 || b >= 0x7f)
+        || path.len() > 2048 || path.bytes().any(|b| b == b'\r' || b == b'\n' || b == 0)
+    {
+        return Err("HOST OU CAMINHO HTTPS INVALIDO");
+    }
     let ip = net::resolve_dns(host)?;
     let sid = connect(ip, port, true, Some(host))?;
     let clean_path = if path.starts_with('/') { path.to_string() } else { format!("/{}", path) };
@@ -255,10 +312,14 @@ pub fn https_get(host: &str, port: u16, path: &str) -> Result<String, &'static s
                 if resp.len() + n <= 16384 {
                     resp.extend_from_slice(&buf[..n]);
                 } else {
-                    break;
+                    close(sid);
+                    return Err("RESPOSTA HTTPS EXCEDE O LIMITE");
                 }
             }
-            Err(_) => break,
+            Err(e) => {
+                close(sid);
+                return Err(e);
+            }
         }
     }
     close(sid);

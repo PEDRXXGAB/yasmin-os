@@ -6,10 +6,17 @@ use crate::gui::{gfx, qoi};
 use crate::shell::Shell;
 
 impl Desktop {
-    pub(super) fn window_top_chrome_h(id: WindowId) -> usize {
-        match id {
-            WindowId::Explorer | WindowId::SysMonitor => 64,
-            _ => 30,
+    pub(super) fn window_top_chrome_h(&self, id: WindowId) -> usize {
+        if self.is_aurora() {
+            match id {
+                WindowId::Explorer | WindowId::SysMonitor => 68,
+                _ => 34,
+            }
+        } else {
+            match id {
+                WindowId::Explorer | WindowId::SysMonitor => 64,
+                _ => 30,
+            }
         }
     }
 
@@ -79,7 +86,7 @@ impl Desktop {
             r.h = r.h.saturating_sub(shrink_y).max(120);
         }
         let is_active = self.flip3d.is_some() || self.top_visible_window() == Some(id);
-        let top_h = Self::window_top_chrome_h(id);
+        let top_h = self.window_top_chrome_h(id);
         let border = 8usize;
 
         // 1. Sombra suave DWM
@@ -128,9 +135,9 @@ impl Desktop {
             let pal = self.ui_palette();
             self.draw_text_aa(
                 r.x + 34,
-                r.y + 7,
+                r.y + super::aurora::metrics::SPACE_2 + 1,
                 &title_str,
-                13,
+                super::aurora::metrics::FONT_TITLE,
                 if is_active { pal.text } else { pal.text_muted },
                 r.w.saturating_sub(if tabs { 280 } else { 148 }),
             );
@@ -147,7 +154,7 @@ impl Desktop {
                 if aurora {
                     self.fill_rect(bx, r.y + 3, 43, 19, if hov { pal.accent } else { pal.border });
                     self.fill_rect(bx + 1, r.y + 4, 41, 17, if hov { pal.accent_soft } else { pal.surface });
-                    self.draw_text_aa(bx + 5, r.y + 6, label, 11, pal.text, 37);
+                    self.draw_text_aa(bx + 5, r.y + 5, label, super::aurora::metrics::FONT_SMALL, pal.text, 37);
                 } else {
                     self.fill_rect_alpha(bx, r.y + 3, 43, 19, if hov { (48, 128, 188) } else { (29, 59, 82) }, if hov { 180 } else { 116 });
                     self.fill_rect_alpha(bx + 1, r.y + 4, 41, 17, if hov { (246, 252, 255) } else { (233, 246, 255) }, if hov { 205 } else { 152 });
@@ -159,7 +166,7 @@ impl Desktop {
 
         // 6. Barra de Navegacao DWM sobre o vidro (orbs 4x supersampled < e > + breadcrumb translucido!)
         if id==WindowId::Explorer {self.draw_explorer_navigation(r);} else if id==WindowId::SysMonitor {
-            let nav_y = r.y + 30;
+            let nav_y = r.y + 34;
             for i in 0..2 {
                 let bx = r.x + 10 + 28 * i;
                 if (bx..bx + 26).contains(&self.cursor_x) && (nav_y..nav_y + 26).contains(&self.cursor_y) {
@@ -177,12 +184,12 @@ impl Desktop {
             self.fill_rect_alpha(addr_x, nav_y + 2, addr_w, 22, (48, 86, 118), 165);
             self.fill_rect_alpha(addr_x + 1, nav_y + 3, addr_w.saturating_sub(2), 20, (255, 255, 255), 218);
             let breadcrumb=String::from("Sistema e Manutenção  >  Central de Boas-Vindas");
-            self.draw_text_aa(addr_x + 10, nav_y + 6, &breadcrumb, 12, (20, 44, 72), addr_w.saturating_sub(18));
+            self.draw_text_aa(addr_x + 10, nav_y + 6, &breadcrumb, super::aurora::metrics::FONT_SMALL, (20, 44, 72), addr_w.saturating_sub(18));
 
             let sx = addr_x + addr_w + 6;
             self.fill_rect_alpha(sx, nav_y + 2, srch_w, 22, (48, 86, 118), 165);
             self.fill_rect_alpha(sx + 1, nav_y + 3, srch_w.saturating_sub(2), 20, (255, 255, 255), 224);
-            self.draw_text_aa(sx + 9, nav_y + 6, "Pesquisar", 12, (118, 138, 156), srch_w.saturating_sub(28));
+            self.draw_text_aa(sx + 9, nav_y + 6, "Pesquisar", super::aurora::metrics::FONT_SMALL, (83, 99, 114), srch_w.saturating_sub(28));
             let (lx, ly) = ((sx + srch_w - 15) as i32, (nav_y + 11) as i32);
             for d in 0..5 {
                 gfx::blend_px(self.back_buf, self.width, self.height, lx + d, ly - 4, (54, 126, 188), 240);
@@ -271,7 +278,7 @@ impl Desktop {
             let pal = self.ui_palette();
             self.fill_rect(bx + 1, by + 1, bw.saturating_sub(2), h, pal.header);
             self.fill_rect(bx + 1, by + h, bw.saturating_sub(2), 1, pal.border);
-            self.draw_text_aa(bx + 14, by + 6, text, 12, pal.text, bw.saturating_sub(48));
+            self.draw_text_aa(bx + 14, by + 6, text, super::aurora::metrics::FONT_BODY, pal.text, bw.saturating_sub(48));
             let (qx, qy) = (bx + bw.saturating_sub(24), by + 6);
             self.fill_rect(qx, qy, 16, 16, pal.accent);
             self.draw_text_bold(qx + 5, qy + 1, "?", 11, (255, 255, 255), 10);
