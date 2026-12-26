@@ -940,12 +940,19 @@ impl Desktop {
             if !self.taskbar_order.is_empty() {
                 cx += 6;
             }
-            // Open window icons
+            // Open window icons (click active window minimizes it; otherwise focus/restore)
             let open_count = self.taskbar_order.len().min(6);
             for o_idx in 0..open_count {
                 if mx >= cx && mx < cx + 38 {
                     if let Some(&id) = self.taskbar_order.get(o_idx) {
-                        self.open_or_focus(id, sh);
+                        if !self.is_tablet_start_visible()
+                            && self.top_visible_window() == Some(id)
+                            && self.win_workspace[id.index()] == self.active_workspace
+                        {
+                            self.minimize_window(id, sh);
+                        } else {
+                            self.open_or_focus(id, sh);
+                        }
                     }
                     return Some(ClickAction::None);
                 }

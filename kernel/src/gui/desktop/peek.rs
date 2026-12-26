@@ -92,6 +92,7 @@ impl Peek {
 impl Desktop {
     fn peek_allowed(&self) -> bool {
         self.screen_mode == ScreenMode::Desktop
+            && !self.is_hyper()
             && !self.screensaver_active
             && !self.menu_open
             && !self.snipping

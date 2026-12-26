@@ -291,9 +291,9 @@ impl Desktop {
         }
         self.menu_open = false;
 
-        // Right-click the desktop indicators to open the workspace overview.
-        if my >= self.bar_y {
-            let first=self.width.saturating_sub(Self::TRAY_W+52);
+        // Right-click the desktop indicators to open the workspace overview (Aero/Aurora only).
+        if !self.is_hyper() && my >= self.bar_y {
+            let first=self.width.saturating_sub(self.tray_width()+52);
             if !(self.is_aurora() && self.width < 800) && (first..first+48).contains(&mx){
                 self.context_menu=None;
                 self.visual.overview=!self.visual.overview;

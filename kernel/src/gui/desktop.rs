@@ -536,6 +536,9 @@ pub struct Desktop {
     pub boot_count: usize,
     pub tray_popup: Option<TrayPopup>,
     pub start_search: String,
+    start_rows: Vec<(String, String)>,
+    start_selected: usize,
+    start_offset: usize,
     pub update_repo: String,
     pub update_status: String,
     pub update_progress: u8,
@@ -844,6 +847,9 @@ impl Desktop {
             boot_count: 1,
             tray_popup: None,
             start_search: String::new(),
+            start_rows: Vec::new(),
+            start_selected: 0,
+            start_offset: 0,
             update_repo: String::from("pedrxxgab/yasmin-os"),
             update_status: String::from("Clique abaixo para verificar novas versões no GitHub."),
             update_progress: 0,
@@ -2266,6 +2272,10 @@ impl Desktop {
         if self.flip3d.is_some(){self.rotate_flip(delta<0,sh);return;}
         if self.picker_scroll(delta,sh){return;}
         if self.screen_mode != ScreenMode::Desktop || delta == 0 { return; }
+        if self.menu_open && self.is_aurora() {
+            self.move_start_selection(delta > 0, sh);
+            return;
+        }
         if self.handle_tablet_scroll(delta, sh) || self.scroll_theme_gallery(delta, sh) {
             return;
         }
@@ -2367,12 +2377,20 @@ impl Desktop {
             self.tablet.power_menu = false;
             if !self.maximized[idx] && id != WindowId::RunDialog && id != WindowId::Osk {
                 self.saved_rects[idx] = self.rects[idx];
-                self.rects[idx] = WindowRect { x: 0, y: 0, w: self.width, h: self.bar_y };
+                self.rects[idx] = if self.is_hyper() {
+                    let top = hyper::HYPER_TOP_H;
+                    let bot = hyper::HYPER_DOCK_H + hyper::HYPER_DOCK_MARGIN_B + 4;
+                    WindowRect { x: 0, y: top, w: self.width, h: self.height.saturating_sub(top + bot) }
+                } else {
+                    WindowRect { x: 0, y: 0, w: self.width, h: self.bar_y }
+                };
                 self.maximized[idx] = true;
                 if let WindowId::App(slot) = id {
                     self.sync_app_size(slot);
                 }
             }
+        } else if self.is_hyper() && !self.maximized[idx] && self.rects[idx].y < hyper::HYPER_TOP_H {
+            self.rects[idx].y = hyper::HYPER_TOP_H + 6;
         }
         if was_hidden {
             self.win_anim[idx] = if self.visual.reduce_motion{255}else{36};
@@ -2652,6 +2670,9 @@ impl Desktop {
         if self.top_visible_window()==Some(WindowId::Explorer) && self.tray_popup.is_none() {
             self.explorer_hover(mx,my,sh);
         }
+        if self.is_hyper() {
+            return;
+        }
         // Hover Aero Peek na barra de tarefas
         let mut new_tb_hover = None;
         if my >= self.bar_y {
@@ -2786,15 +2807,17 @@ impl Desktop {
         // 3. Barra de Tarefas (Quick Launch + Bandeja Interativa + Botoes — Aero/Aurora)
         if !self.is_hyper() && my >= self.bar_y {
             if self.handle_tray_icon_click(mx, sh) { return ClickAction::None; }
-            if mx >= 50 && mx <= 74 { self.explorer.refresh(); self.open_or_focus(WindowId::Explorer, sh); return ClickAction::None; }
-            if mx >= 75 && mx <= 97 { self.open_or_focus(WindowId::Console, sh); return ClickAction::None; }
-            if mx >= 98 && mx <= 120 {
-                return self.launch_internet(sh);
+            if self.desktop_shell == DesktopShell::Aero {
+                if mx >= 50 && mx <= 74 { self.explorer.refresh(); self.open_or_focus(WindowId::Explorer, sh); return ClickAction::None; }
+                if mx >= 75 && mx <= 97 { self.open_or_focus(WindowId::Console, sh); return ClickAction::None; }
+                if mx >= 98 && mx <= 120 {
+                    return self.launch_internet(sh);
+                }
+                if mx >= 121 && mx <= 144 { self.step_flip3d(sh); return ClickAction::None; }
             }
-            if mx >= 121 && mx <= 144 { self.step_flip3d(sh); return ClickAction::None; }
             // Seletor de Areas de Trabalho Virtuais [1][2][3][4] (antes da bandeja)
             let ws_x0 = self.width.saturating_sub(self.tray_width() + 52);
-            if mx >= ws_x0 && mx < ws_x0 + 48 {
+            if !(self.is_aurora() && self.width < 800) && (ws_x0..ws_x0 + 48).contains(&mx) {
                 let ws = ((mx - ws_x0) / 12).min(3) as u8;
                 self.select_workspace(ws,sh);
                 return ClickAction::None;
@@ -2822,30 +2845,27 @@ impl Desktop {
 
             let border = 8usize;
             let top_h = self.window_top_chrome_h(id);
-            let close_x = r.x + r.w - border - 43;
-            let max_x = close_x - 27;
-            let min_x = max_x - 27;
-
-            if matches!(id,WindowId::Explorer|WindowId::Console) && my>=r.y+2 && my<r.y+24 && mx>=min_x-132 && mx<min_x {
-                let key=match (mx-(min_x-132))/44{0=>KeyEvent::NewTab,1=>KeyEvent::NextTab,_=>KeyEvent::CloseTab};
-                self.files_key(key,sh);return ClickAction::None;
-            }
-            if my >= r.y + 1 && my < r.y + 22 {
-                if mx >= close_x && mx < close_x + 43 {
-                    if let WindowId::App(slot) = id {
-                        match app_host::request_close_slot(slot) {
-                            Some(Ok(pid)) => crate::sched::wake_pid(pid),
-                            Some(Err(pid)) => { let _ = crate::sched::kill_pid(pid); }
-                            None => self.close_window(id, sh),
-                        }
-                    } else {
-                        self.close_window(id, sh);
-                    }
+            if matches!(id, WindowId::Explorer | WindowId::Console) {
+                if let Some(i) = Self::tab_buttons(r).iter().position(|b| b.contains(mx, my)) {
+                    self.files_key([KeyEvent::NewTab, KeyEvent::NextTab, KeyEvent::CloseTab][i], sh);
                     return ClickAction::None;
                 }
-                if mx >= max_x && mx < max_x + 27 { self.toggle_maximize(id, sh); return ClickAction::None; }
-                if mx >= min_x && mx < min_x + 27 { self.minimize_window(id,sh); return ClickAction::None; }
             }
+            let [minimize, maximize, close] = Self::caption_rects(r);
+            if close.contains(mx, my) {
+                if let WindowId::App(slot) = id {
+                    match app_host::request_close_slot(slot) {
+                        Some(Ok(pid)) => crate::sched::wake_pid(pid),
+                        Some(Err(pid)) => { let _ = crate::sched::kill_pid(pid); }
+                        None => self.close_window(id, sh),
+                    }
+                } else {
+                    self.close_window(id, sh);
+                }
+                return ClickAction::None;
+            }
+            if maximize.contains(mx, my) { self.toggle_maximize(id, sh); return ClickAction::None; }
+            if minimize.contains(mx, my) { self.minimize_window(id, sh); return ClickAction::None; }
 
             if id==WindowId::Explorer && (r.y+30..r.y+top_h).contains(&my){
                 self.explorer_navigation_click(mx,r,sh);
