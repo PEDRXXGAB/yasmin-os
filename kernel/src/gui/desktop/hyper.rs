@@ -438,8 +438,11 @@ impl Desktop {
         self.fill_aurora_round_rect(r.x, r.y, r.w, r.h, (58, 64, 96), 210, 22);
         self.fill_aurora_round_rect(r.x + 1, r.y + 1, r.w - 2, r.h - 2, (28, 30, 44), 248, 21);
 
-        // Top compact header: user pill + settings gear + power button
-        self.draw_text_bold(r.x + 18, r.y + 14, &self.user_name, 12, (238, 240, 250), 150);
+        // Top compact header: user pill + Compat/Dev pill + settings gear + power button
+        self.draw_text_bold(r.x + 18, r.y + 14, &self.user_name, 12, (238, 240, 250), 96);
+        let cmp_x = r.x + r.w - 144;
+        self.fill_aurora_round_rect(cmp_x, r.y + 10, 58, 24, (54, 62, 96), 255, 12);
+        self.draw_text_bold(cmp_x + 8, r.y + 15, "Compat.", 10, (226, 232, 252), 46);
         let cfg_x = r.x + r.w - 78;
         self.fill_aurora_round_rect(cfg_x, r.y + 10, 28, 24, (48, 52, 76), 255, 12);
         self.draw_text_bold(cfg_x + 8, r.y + 14, "*", 12, (226, 232, 252), 14);
@@ -626,10 +629,16 @@ impl Desktop {
         if self.hyper_quick_open {
             let r = self.hyper_quick_rect();
             if mx >= r.x && mx < r.x + r.w && my >= r.y && my < r.y + r.h {
-                // Header settings & lock/power buttons
+                // Header Compat/Dev Center, settings & lock buttons
                 if my >= r.y + 8 && my < r.y + 36 {
+                    let cmp_x = r.x + r.w - 144;
                     let cfg_x = r.x + r.w - 78;
                     let pwr_x = r.x + r.w - 44;
+                    if mx >= cmp_x && mx < cmp_x + 58 {
+                        self.hyper_quick_open = false;
+                        self.open_dev_center(super::puter_pack::DevTab::SdkSyscalls, sh);
+                        return Some(ClickAction::None);
+                    }
                     if mx >= cfg_x && mx < cfg_x + 28 {
                         self.hyper_quick_open = false;
                         self.open_or_focus(WindowId::ControlPanel, sh);

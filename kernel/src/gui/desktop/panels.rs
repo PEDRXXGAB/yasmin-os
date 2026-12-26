@@ -207,7 +207,7 @@ impl Desktop {
     }
 
     pub(super) fn draw_control_panel_content(&mut self, bx: usize, by: usize, bw: usize, bh: usize) {
-        let aurora = self.is_aurora();
+        let aurora = self.is_aurora() || self.is_hyper();
         let pal = self.ui_palette();
         let dark = self.dark_theme;
         let bg = if aurora { pal.window_bg } else if dark { (20, 28, 38) } else { (255, 255, 255) };

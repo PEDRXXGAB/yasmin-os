@@ -323,7 +323,8 @@ impl Desktop {
 
     pub(super) fn draw_store_content(&mut self, bx: usize, by: usize, bw: usize, bh: usize) {
         use crate::packages::{self, CATALOG};
-        let (bg, sel_bg, id_fg, desc_fg, hint_fg) = if self.is_aurora() {
+        let modern = self.is_aurora() || self.is_hyper();
+        let (bg, sel_bg, id_fg, desc_fg, hint_fg) = if modern {
             let pal = self.ui_palette();
             (pal.window_bg, pal.accent_soft, pal.accent, pal.text_muted, pal.text)
         } else if self.dark_theme {
@@ -336,16 +337,25 @@ impl Desktop {
         let mask = packages::installed();
         let rows = bh.saturating_sub(60) / 30;
         let offset = self.store_page * rows.max(1);
+        let pill_rad = if self.is_hyper() { 10 } else if modern { 5 } else { 0 };
         for (row, (id, _, desc)) in CATALOG.iter().skip(offset).take(rows).enumerate() {
             let y = by + 34 + row * 30;
             if self.store_selection == offset + row {
-                self.fill_rect(bx + 4, y - 2, bw - 8, 24, sel_bg);
+                if modern {
+                    self.fill_aurora_round_rect(bx + 6, y - 2, bw - 12, 24, sel_bg, 255, pill_rad);
+                } else {
+                    self.fill_rect(bx + 4, y - 2, bw - 8, 24, sel_bg);
+                }
             }
             self.draw_text_bold(bx + 12, y, id, 12, id_fg, 74);
             self.draw_text_aa(bx + 90, y, desc, 10, desc_fg, bw.saturating_sub(248));
             let installed = mask.is_ok_and(|m| m & (1 << (offset + row)) != 0);
             let pill_bg = if installed { (34, 124, 194) } else { (38, 146, 84) };
-            self.fill_rect(bx + bw - 154, y - 1, 68, 20, pill_bg);
+            if modern {
+                self.fill_aurora_round_rect(bx + bw - 154, y - 1, 68, 20, pill_bg, 255, pill_rad);
+            } else {
+                self.fill_rect(bx + bw - 154, y - 1, 68, 20, pill_bg);
+            }
             self.draw_text_bold(
                 bx + bw - 144,
                 y + 1,
@@ -355,7 +365,11 @@ impl Desktop {
                 56,
             );
             if installed {
-                self.fill_rect(bx + bw - 80, y - 1, 68, 20, (176, 52, 46));
+                if modern {
+                    self.fill_aurora_round_rect(bx + bw - 80, y - 1, 68, 20, (176, 52, 46), 255, pill_rad);
+                } else {
+                    self.fill_rect(bx + bw - 80, y - 1, 68, 20, (176, 52, 46));
+                }
                 self.draw_text_bold(bx + bw - 72, y + 1, "Remover", 11, (255, 255, 255), 58);
             }
         }
