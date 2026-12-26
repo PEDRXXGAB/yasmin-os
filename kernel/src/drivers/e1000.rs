@@ -6,7 +6,6 @@ use core::sync::atomic::{fence, Ordering};
 use spin::Mutex;
 
 use crate::drivers::pci;
-use crate::memory::pmm::{PAGE_SIZE, PMM};
 use crate::memory::vmm;
 use crate::serial_println;
 
@@ -75,14 +74,7 @@ unsafe impl Send for E1000Nic {}
 static NIC: Mutex<Option<E1000Nic>> = Mutex::new(None);
 
 fn alloc_dma_pages(pages: usize) -> Option<(u64, u64)> {
-    let mut guard = PMM.lock();
-    let pmm = guard.as_mut()?;
-    let phys = pmm.alloc_contiguous(pages)?;
-    let virt = pmm.phys_to_virt(phys);
-    unsafe {
-        core::ptr::write_bytes(virt as *mut u8, 0, pages * (PAGE_SIZE as usize));
-    }
-    Some((phys, virt))
+    super::dma::alloc_zeroed_pages(pages)
 }
 
 impl E1000Nic {

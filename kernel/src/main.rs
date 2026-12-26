@@ -155,6 +155,12 @@ pub unsafe extern "C" fn kmain() -> ! {
                 fs::installer::register_boot_target(slice);
             } else if path.ends_with("BOOTX64.EFI") {
                 boot_efi = Some(slice);
+            } else if path.ends_with("YASMINA.ELF") {
+                fs::installer::register_boot_slot(1);
+                kern_bin = Some(slice);
+            } else if path.ends_with("YASMINB.ELF") {
+                fs::installer::register_boot_slot(2);
+                kern_bin = Some(slice);
             } else if path.ends_with("yasmin-kernel") || path.ends_with("YASMIN.ELF") {
                 kern_bin = Some(slice);
             } else if path.ends_with("limine.conf") {
@@ -171,6 +177,7 @@ pub unsafe extern "C" fn kmain() -> ! {
     let nvme_ok = drivers::nvme::init().is_some();
     if ahci_ok || nvme_ok {
         let _ = fs::fat32::init_drive_c();
+        fs::acl::load();
         // Sonda particoes secundarias ext2 / exFAT e monta RootFS Linux em /rootfs!
         let parts = fs::partition::scan_disk();
         // Em Live Boot pela ISO com rootfs.ext2 embutido, prioriza o RootFS da ISO;
@@ -244,6 +251,7 @@ pub unsafe extern "C" fn kmain() -> ! {
     }
     perf::init();
     serial_println!("[OK] Desktop Multitarefa Yasmin OS {} pronto!", OS_VERSION);
+    fs::installer::confirm_boot_slot();
 
     let mut writer_restart = None;
     let mut last_sec = 0u64;

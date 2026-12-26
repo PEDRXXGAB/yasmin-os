@@ -1,5 +1,6 @@
 pub mod ahci;
 pub mod audio;
+pub mod dma;
 pub mod e1000;
 pub mod keyboard;
 pub mod mouse;

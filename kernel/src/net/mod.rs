@@ -50,6 +50,7 @@ fn nic_link_up() -> bool {
 
 const ETH_TYPE_ARP: u16 = 0x0806;
 const ETH_TYPE_IPV4: u16 = 0x0800;
+const ETH_TYPE_IPV6: u16 = 0x86DD;
 const IP_PROTO_ICMP: u8 = 1;
 const IP_PROTO_TCP: u8 = 6;
 const IP_PROTO_UDP: u8 = 17;
@@ -63,6 +64,10 @@ pub struct NetStatus {
     pub mask: [u8; 4],
     pub gateway: [u8; 4],
     pub dns: [u8; 4],
+    pub ipv6_ok: bool,
+    pub ipv6: [u8; 16],
+    pub ipv6_gateway: [u8; 16],
+    pub ipv6_dns: [u8; 16],
     pub rx_packets: u64,
     pub tx_packets: u64,
 }
@@ -81,6 +86,10 @@ struct NetStack {
     mask: [u8; 4],
     gateway: [u8; 4],
     dns: [u8; 4],
+    ipv6: [u8; 16],
+    ipv6_gateway: [u8; 16],
+    ipv6_dns: [u8; 16],
+    ipv6_ok: bool,
     dhcp_ok: bool,
     arp_cache: Vec<([u8; 4], [u8; 6])>,
     dns_cache: Vec<(String, [u8; 4], u64)>,
@@ -90,8 +99,40 @@ struct NetStack {
 }
 
 static NET: Mutex<Option<NetStack>> = Mutex::new(None);
-static FIREWALL_BLOCK_INBOUND: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+static FIREWALL_BLOCK_INBOUND: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(true);
 static FIREWALL_BLOCKED_COUNT: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
+static FIREWALL_ALLOWED_COUNT: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
+
+const FW_INBOUND: u8 = 0;
+const FW_OUTBOUND: u8 = 1;
+
+#[derive(Clone)]
+pub struct FirewallEvent {
+    pub tick: u64,
+    pub pid: u64,
+    pub app: String,
+    pub inbound: bool,
+    pub remote: [u8; 4],
+    pub port: u16,
+    pub allowed: bool,
+}
+
+#[derive(Clone)]
+struct FirewallRule { app: String, direction: u8, port: u16, allow: bool }
+
+#[derive(Clone)]
+pub struct TrackedConnection {
+    pub pid: u64,
+    pub app: String,
+    pub inbound: bool,
+    pub remote: [u8; 4],
+    pub local_port: u16,
+    pub remote_port: u16,
+}
+
+static FIREWALL_RULES: Mutex<Vec<FirewallRule>> = Mutex::new(Vec::new());
+static FIREWALL_EVENTS: Mutex<VecDeque<FirewallEvent>> = Mutex::new(VecDeque::new());
+static CONNECTIONS: Mutex<Vec<TrackedConnection>> = Mutex::new(Vec::new());
 
 pub fn set_firewall_enabled(on: bool) {
     FIREWALL_BLOCK_INBOUND.store(on, core::sync::atomic::Ordering::Relaxed);
@@ -103,6 +144,54 @@ pub fn is_firewall_enabled() -> bool {
 
 pub fn firewall_blocked_count() -> u64 {
     FIREWALL_BLOCKED_COUNT.load(core::sync::atomic::Ordering::Relaxed)
+}
+
+pub fn firewall_allowed_count() -> u64 { FIREWALL_ALLOWED_COUNT.load(core::sync::atomic::Ordering::Relaxed) }
+
+pub fn firewall_events() -> Vec<FirewallEvent> { FIREWALL_EVENTS.lock().iter().cloned().collect() }
+
+pub fn tracked_connections() -> Vec<TrackedConnection> { CONNECTIONS.lock().clone() }
+
+/// Rule is app-specific (or "*"); port 0 matches every port for that direction.
+pub fn set_firewall_rule(app: &str, inbound: bool, port: u16, allow: bool) -> Result<(), &'static str> {
+    let app = app.trim();
+    if app.is_empty() || app.len() > 64 || app.contains('|') || app.contains('\r') || app.contains('\n') { return Err("REGRA_FIREWALL_INVALIDA"); }
+    let direction = if inbound { FW_INBOUND } else { FW_OUTBOUND };
+    let mut rules = FIREWALL_RULES.lock();
+    if let Some(rule) = rules.iter_mut().find(|r| r.app.eq_ignore_ascii_case(app) && r.direction == direction && r.port == port) {
+        rule.allow = allow;
+        return Ok(());
+    }
+    if rules.len() >= 128 { return Err("LIMITE_REGRAS_FIREWALL"); }
+    rules.push(FirewallRule { app: String::from(app), direction, port, allow });
+    Ok(())
+}
+
+fn firewall_check(inbound: bool, remote: [u8; 4], port: u16, pid: u64, app: &str) -> bool {
+    let direction = if inbound { FW_INBOUND } else { FW_OUTBOUND };
+    let enabled = is_firewall_enabled();
+    let rule = if enabled {
+        FIREWALL_RULES.lock().iter().rev()
+            .find(|r| r.direction == direction && (r.app == "*" || r.app.eq_ignore_ascii_case(app)) && (r.port == 0 || r.port == port))
+            .map(|r| r.allow)
+    } else { None };
+    let allowed = rule.unwrap_or(!enabled || !inbound);
+    if allowed { FIREWALL_ALLOWED_COUNT.fetch_add(1, core::sync::atomic::Ordering::Relaxed); }
+    else { FIREWALL_BLOCKED_COUNT.fetch_add(1, core::sync::atomic::Ordering::Relaxed); }
+    let mut events = FIREWALL_EVENTS.lock();
+    if events.len() >= 64 { events.pop_front(); }
+    events.push_back(FirewallEvent { tick: idt::ticks(), pid, app: String::from(app), inbound, remote, port, allowed });
+    allowed
+}
+
+fn track_connection(connection: TrackedConnection) {
+    let mut list = CONNECTIONS.lock();
+    if list.len() >= 128 { list.remove(0); }
+    list.push(connection);
+}
+
+fn untrack_connection(pid: u64, local_port: u16, remote: [u8; 4], remote_port: u16) {
+    CONNECTIONS.lock().retain(|c| !(c.pid == pid && c.local_port == local_port && c.remote == remote && c.remote_port == remote_port));
 }
 
 fn be16(b: &[u8], off: usize) -> u16 {

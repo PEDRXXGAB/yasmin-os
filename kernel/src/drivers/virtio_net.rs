@@ -8,7 +8,7 @@ use spin::Mutex;
 use x86_64::instructions::port::Port;
 
 use crate::drivers::pci;
-use crate::memory::pmm::{PAGE_SIZE, PMM};
+use crate::memory::pmm::PAGE_SIZE;
 use crate::serial_println;
 
 const REG_HOST_FEATURES: u16 = 0x00;
@@ -90,14 +90,7 @@ fn align_up(val: usize, align: usize) -> usize {
 }
 
 fn alloc_dma_pages(pages: usize) -> Option<(u64, u64)> {
-    let mut guard = PMM.lock();
-    let pmm = guard.as_mut()?;
-    let phys = pmm.alloc_contiguous(pages)?;
-    let virt = pmm.phys_to_virt(phys);
-    unsafe {
-        core::ptr::write_bytes(virt as *mut u8, 0, pages * (PAGE_SIZE as usize));
-    }
-    Some((phys, virt))
+    super::dma::alloc_zeroed_pages(pages)
 }
 
 impl VirtQueue {

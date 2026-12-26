@@ -3,7 +3,7 @@ use core::sync::atomic::{Ordering, fence};
 use spin::Mutex;
 
 use crate::drivers::{keyboard, mouse, pci};
-use crate::memory::pmm::{PAGE_SIZE, PMM};
+use crate::memory::pmm::PAGE_SIZE;
 use crate::memory::vmm;
 use crate::serial_println;
 
@@ -99,12 +99,7 @@ pub struct XhciController {
 static XHCI_CTRL: Mutex<Option<XhciController>> = Mutex::new(None);
 
 fn alloc_zeroed_dma_page() -> Option<(u64, u64)> {
-    let mut guard = PMM.lock();
-    let pmm = guard.as_mut()?;
-    let phys = pmm.alloc_frame()?;
-    let virt = pmm.phys_to_virt(phys);
-    unsafe { core::ptr::write_bytes(virt as *mut u8, 0, PAGE_SIZE as usize); }
-    Some((phys, virt))
+    super::dma::alloc_zeroed_pages(1)
 }
 
 impl XhciController {

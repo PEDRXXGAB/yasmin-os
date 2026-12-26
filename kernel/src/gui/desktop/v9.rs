@@ -16,7 +16,7 @@ impl Desktop {
     pub(super) fn draw_devmgr_content(&mut self, bx: usize, by: usize, bw: usize, bh: usize) {
         self.fill_vgrad(bx + 1, by + 1, bw.saturating_sub(2), 46, (34, 96, 158), (18, 56, 102));
         self.draw_text_bold(bx + 16, by + 8, "Gerenciador de Dispositivos do Yasmin OS", 13, (255, 255, 255), bw - 32);
-        self.draw_text_aa(bx + 16, by + 26, "Hardware real detectado via ACPI, SMP, UEFI GOP e Barramento PCI", 10, (206, 236, 255), bw - 32);
+        self.draw_text_aa(bx + 16, by + 26, "SMP: workers nos APs | escalonador de processos no BSP", 10, (206, 236, 255), bw - 32);
 
         let bg = if self.dark_theme { (22, 28, 38) } else { (249, 251, 255) };
         let hdr_col = if self.dark_theme { (148, 202, 255) } else { (22, 74, 134) };
@@ -24,7 +24,7 @@ impl Desktop {
         self.fill_rect(bx + 1, by + 47, bw.saturating_sub(2), bh.saturating_sub(48), bg);
 
         let mut rows: alloc::vec::Vec<(bool, String)> = alloc::vec::Vec::new();
-        rows.push((true, format!("> Processadores ({} nucleos SMP online)", smp::online_cpus())));
+        rows.push((true, format!("> Processadores ({} de {} nucleos online)", smp::online_cpus(), smp::total_cpus())));
         rows.push((false, format!("    {}", self.cpu_brand)));
         rows.push((true, String::from("> Adaptadores de Video")));
         rows.push((false, format!("    UEFI GOP Framebuffer ({}x{} 32-bit)", self.width, self.height)));
@@ -40,7 +40,8 @@ impl Desktop {
             }
         };
         rows.push((false, dsk));
-        rows.push((false, format!("    USB xHCI: {} dispositivo(s) HID | Audio: {}", crate::drivers::xhci::connected_hids(), audio::device_name())));
+        let (dma_allocs, dma_bytes) = crate::drivers::dma::stats();
+        rows.push((false, format!("    USB xHCI: {} HID | Audio: {} | DMA: {} allocs / {} KiB total", crate::drivers::xhci::connected_hids(), audio::device_name(), dma_allocs, dma_bytes / 1024)));
         rows.push((true, String::from("> Adaptadores de Rede & Barramento PCI")));
         let nic_desc = if crate::drivers::virtio_net::is_active() && e1000::mac_address().is_none() {
             format!(
@@ -56,11 +57,25 @@ impl Desktop {
         rows.push((false, nic_desc));
 
         for d in pci::devices_snapshot().iter().take(6) {
-            rows.push((false, format!("    PCI {:02X}:{:02X}.{}  {} {} ({:04X}:{:04X})", d.bus, d.dev, d.func, d.vendor_name(), d.class_name(), d.vendor_id, d.device_id)));
+            let irq = if d.interrupt_pin == 0 || d.interrupt_line == 0xFF { String::from("sem IRQ INTx") }
+                else { format!("IRQ {} / INT{}", d.interrupt_line, d.interrupt_pin) };
+            let bar = if d.bars[0] == 0 { String::from("BAR0 n/d") }
+                else if d.bars[0] & 1 != 0 { format!("BAR0 I/O {:#06X}", d.bars[0] & 0xFFFC) }
+                else {
+                    let base = if (d.bars[0] >> 1) & 3 == 2 {
+                        ((d.bars[1] as u64) << 32) | u64::from(d.bars[0] & 0xFFFF_FFF0)
+                    } else { u64::from(d.bars[0] & 0xFFFF_FFF0) };
+                    format!("BAR0 MMIO {:#010X}", base)
+                };
+            rows.push((false, format!(
+                "    PCI {:02X}:{:02X}.{} {} ({:04X}:{:04X}) CMD={:04X} {} {}",
+                d.bus, d.dev, d.func, d.class_name(), d.vendor_id, d.device_id, d.command, irq, bar
+            )));
         }
 
         let (mx, my) = (self.cursor_x, self.cursor_y);
-        for (i, (hdr, txt)) in rows.iter().take(15).enumerate() {
+        let visible_rows = (bh.saturating_sub(56) / 18).min(rows.len());
+        for (i, (hdr, txt)) in rows.iter().take(visible_rows).enumerate() {
             let ry = by + 56 + i * 18;
             let hov = mx >= bx + 10 && mx < bx + bw - 10 && my >= ry && my < ry + 18;
             if hov {

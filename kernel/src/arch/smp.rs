@@ -1,4 +1,4 @@
-use core::sync::atomic::{AtomicPtr, AtomicU64, AtomicUsize, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicPtr, AtomicU64, AtomicUsize, Ordering};
 
 use crate::serial_println;
 
@@ -48,31 +48,67 @@ static ONLINE_CPUS: AtomicUsize = AtomicUsize::new(1);
 static AP_JOBS_DONE: AtomicUsize = AtomicUsize::new(0);
 static AP_JOB_FN: AtomicU64 = AtomicU64::new(0);
 static AP_JOB_ARG: AtomicU64 = AtomicU64::new(0);
+static AP_JOB_GENERATION: AtomicU64 = AtomicU64::new(0);
+static AP_JOB_EXPECTED: AtomicUsize = AtomicUsize::new(0);
+static AP_JOB_ACTIVE: AtomicBool = AtomicBool::new(false);
 
-/// Envia uma funcao de trabalho paralelo para execucao nos nucleos secundarios (APs)
+/// Envia um trabalho para cada AP online. Retorna false se outro trabalho ainda estiver rodando.
+/// O callback recebe o processor_id e o argumento compartilhado; use wait_ap_jobs para aguardar.
 #[allow(dead_code)]
-pub fn dispatch_ap_job(func: fn(u64), arg: u64) {
+pub fn dispatch_ap_job(func: fn(u32, u64), arg: u64) -> bool {
+    let online = ONLINE_CPUS.load(Ordering::Acquire);
+    if online <= 1 {
+        func(0, arg);
+        AP_JOBS_DONE.store(1, Ordering::Release);
+        AP_JOB_EXPECTED.store(1, Ordering::Release);
+        return true;
+    }
+    if AP_JOB_ACTIVE.compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire).is_err() {
+        return false;
+    }
+    AP_JOBS_DONE.store(0, Ordering::Relaxed);
+    AP_JOB_EXPECTED.store(online - 1, Ordering::Relaxed);
     AP_JOB_ARG.store(arg, Ordering::Release);
     AP_JOB_FN.store(func as usize as u64, Ordering::Release);
+    AP_JOB_GENERATION.fetch_add(1, Ordering::Release);
+    true
 }
 
-#[allow(dead_code)]
 pub fn ap_jobs_completed() -> usize {
     AP_JOBS_DONE.load(Ordering::Relaxed)
 }
 
+pub fn wait_ap_jobs(max_spins: u32) -> bool {
+    let expected = AP_JOB_EXPECTED.load(Ordering::Acquire);
+    for _ in 0..max_spins {
+        if AP_JOBS_DONE.load(Ordering::Acquire) >= expected { return true; }
+        core::hint::spin_loop();
+    }
+    AP_JOBS_DONE.load(Ordering::Acquire) >= expected
+}
+
+fn startup_job(_cpu_id: u32, _arg: u64) {}
+
 /// Ponto de entrada executado em hardware real em cada nucleo secundario (AP)!
 unsafe extern "C" fn ap_entry(info: *const RawMpInfo) -> ! {
     crate::arch::enable_sse();
-    let lapic_id = if !info.is_null() { unsafe { (*info).lapic_id } } else { 1 };
+    let processor_id = if !info.is_null() { unsafe { (*info).processor_id } } else { 1 };
+    let mut last_generation = AP_JOB_GENERATION.load(Ordering::Acquire);
     ONLINE_CPUS.fetch_add(1, Ordering::SeqCst);
     loop {
-        let f_addr = AP_JOB_FN.swap(0, Ordering::AcqRel);
-        if f_addr != 0 {
+        let generation = AP_JOB_GENERATION.load(Ordering::Acquire);
+        if generation != last_generation {
+            last_generation = generation;
+            let f_addr = AP_JOB_FN.load(Ordering::Acquire);
             let arg = AP_JOB_ARG.load(Ordering::Acquire);
-            let f: fn(u64) = unsafe { core::mem::transmute(f_addr as usize) };
-            f(arg ^ (lapic_id as u64));
-            AP_JOBS_DONE.fetch_add(1, Ordering::Relaxed);
+            if f_addr != 0 {
+                let f: fn(u32, u64) = unsafe { core::mem::transmute(f_addr as usize) };
+                f(processor_id, arg);
+                let done = AP_JOBS_DONE.fetch_add(1, Ordering::AcqRel) + 1;
+                if done >= AP_JOB_EXPECTED.load(Ordering::Acquire) {
+                    AP_JOB_ACTIVE.store(false, Ordering::Release);
+                }
+            }
         }
         core::hint::spin_loop();
     }
@@ -115,6 +151,11 @@ pub fn init(mp_resp: *const RawMpResponse) {
         count,
         bsp_id
     );
+    if dispatch_ap_job(startup_job, 0) {
+        let completed = wait_ap_jobs(5_000_000);
+        serial_println!("[SMP] Worker pool inicial: {}/{} concluídos.", ap_jobs_completed(), AP_JOB_EXPECTED.load(Ordering::Relaxed));
+        if !completed { serial_println!("[SMP] Um AP não respondeu ao primeiro trabalho; pool marcado como ocupado para evitar sobrescrita."); }
+    }
 }
 
 pub fn online_cpus() -> usize {

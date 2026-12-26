@@ -84,6 +84,9 @@ pub struct TaskSlot {
     pub priority: TaskPriority,
     pub last_event_tick: u64,
     pub pid: u64,
+    pub uid: u32,
+    pub gid: u32,
+    pub umask: u16,
     pub name: String,
     pub cr3_phys: u64,
     pub kstack_phys: u64,
@@ -123,6 +126,9 @@ impl TaskSlot {
             priority: TaskPriority::Normal,
             last_event_tick: 0,
             pid: 0,
+            uid: 0,
+            gid: 0,
+            umask: 0o022,
             name: String::new(),
             cr3_phys: 0,
             kstack_phys: 0,
@@ -317,6 +323,9 @@ pub fn register_spawned_task(
     cmdline: &str,
     stdio_override: Option<[Option<FileHandle>; 3]>,
 ) -> Result<u64, &'static str> {
+    let parent_pid = current_pid();
+    let (parent_uid, parent_gid) = current_uid_gid();
+    let parent_umask = current_umask();
     let (kstack_phys, kstack_virt) = {
         let mut pmm_guard = PMM.lock();
         let pmm = pmm_guard.as_mut().ok_or("PMM INDISPONIVEL")?;
@@ -370,6 +379,9 @@ pub fn register_spawned_task(
             priority: TaskPriority::Normal,
             last_event_tick: 0,
             pid,
+            uid: if parent_uid == 0 { 1000 } else { parent_uid },
+            gid: if parent_uid == 0 { 1000 } else { parent_gid },
+            umask: parent_umask,
             name: name.to_string(),
             cr3_phys,
             kstack_phys,
@@ -397,6 +409,7 @@ pub fn register_spawned_task(
         };
 
         ACTIVE_USER_PROCS.fetch_add(1, Ordering::Relaxed);
+        crate::subsystems::pledge::inherit(parent_pid, pid);
         Ok(pid)
     })
 }
@@ -938,6 +951,7 @@ pub fn reap_zombies() -> Vec<ReapedProc> {
         };
 
         let ((cr3, suppress_report, kstack_phys, pid, name, kind, exit_code, resolved_imports, output, message_box, had_gui_window, launched_from_shell), cr3_still_used) = zombie_data;
+        crate::subsystems::pledge::clear_pid(pid);
         let pages_freed = if !cr3_still_used { vmm::destroy_user_cr3(cr3) } else { 0 };
         if kstack_phys != 0 {
             if let Some(ref mut pmm) = *PMM.lock() {
@@ -1011,6 +1025,25 @@ pub fn with_current_mut<R>(f: impl FnOnce(&mut TaskSlot) -> R) -> Option<R> {
 pub fn current_pid() -> u64 {
     let sched = SCHED.lock();
     sched.tasks[sched.current].pid
+}
+
+pub fn current_uid_gid() -> (u32, u32) {
+    let sched = SCHED.lock();
+    let task = &sched.tasks[sched.current];
+    (task.uid, task.gid)
+}
+
+pub fn current_umask() -> u16 {
+    let sched = SCHED.lock();
+    sched.tasks[sched.current].umask
+}
+
+pub fn set_current_umask(mask: u16) -> u16 {
+    let mut sched = SCHED.lock();
+    let cur = sched.current;
+    let old = sched.tasks[cur].umask;
+    sched.tasks[cur].umask = mask & 0o777;
+    old
 }
 
 pub fn current_name() -> String {

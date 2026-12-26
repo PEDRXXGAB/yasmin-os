@@ -47,12 +47,7 @@ struct AudioState {
 static AUDIO: Mutex<Option<AudioState>> = Mutex::new(None);
 
 fn alloc_dma_pages(pages: usize) -> Option<(u64, u64)> {
-    let mut guard = PMM.lock();
-    let pmm = guard.as_mut()?;
-    let phys = pmm.alloc_contiguous(pages)?;
-    let virt = pmm.phys_to_virt(phys);
-    unsafe { core::ptr::write_bytes(virt as *mut u8, 0, pages * PAGE_SIZE as usize); }
-    Some((phys, virt))
+    super::dma::alloc_zeroed_pages_below(pages, 0x1_0000_0000)
 }
 
 fn delay_loops(n: u32) {

@@ -14,7 +14,9 @@ pub mod flags {
     pub const PROC: u32 = 1 << 5;
     pub const GUI: u32 = 1 << 6;
     pub const EXEC: u32 = 1 << 7;
-    pub const ALL: u32 = STDIO | RPATH | WPATH | CPATH | INET | PROC | GUI | EXEC;
+    pub const DEVICE: u32 = 1 << 8;
+    pub const SERVICE: u32 = 1 << 9;
+    pub const ALL: u32 = STDIO | RPATH | WPATH | CPATH | INET | PROC | GUI | EXEC | DEVICE | SERVICE;
 }
 
 #[derive(Clone)]
@@ -48,6 +50,8 @@ pub fn parse_promises(raw: &str) -> u32 {
             "proc" => flags::PROC,
             "gui" => flags::GUI,
             "exec" => flags::EXEC,
+            "device" | "dev" => flags::DEVICE,
+            "service" => flags::SERVICE,
             _ => 0,
         };
     }
@@ -66,6 +70,8 @@ pub fn format_promises(mask: u32) -> String {
         (flags::PROC, "proc"),
         (flags::GUI, "gui"),
         (flags::EXEC, "exec"),
+        (flags::DEVICE, "device"),
+        (flags::SERVICE, "service"),
     ] {
         if mask & bit != 0 {
             if !out.is_empty() {
@@ -121,8 +127,12 @@ pub fn unveil(pid: u64, prefix: &str, perms: &str) -> Result<(), &'static str> {
         p.locked = true;
         return Ok(());
     }
+    if !prefix.starts_with('/') || prefix.len() > 4096 { return Err("EINVAL: unveil() exige caminho absoluto valido"); }
+    if perms.chars().any(|c| !matches!(c, 'r' | 'w' | 'x')) { return Err("EINVAL: permissão unveil inválida"); }
+    if p.rules.len() >= 128 { return Err("ENOSPC: limite de regras unveil atingido"); }
+    let normalized = prefix.replace('\\', "/").to_ascii_uppercase();
     let rule = UnveilRule {
-        prefix: String::from(prefix),
+        prefix: normalized,
         read: perms.contains('r'),
         write: perms.contains('w'),
         exec: perms.contains('x'),
@@ -148,8 +158,38 @@ pub fn check_unveil(pid: u64, path: &str, want_write: bool) -> bool {
         return !p.locked;
     }
     p.rules.iter().any(|r| {
-        path.starts_with(r.prefix.as_str()) && if want_write { r.write } else { r.read }
+        let prefix = r.prefix.trim_end_matches('/');
+        let within = prefix.is_empty() || path.eq_ignore_ascii_case(prefix)
+            || (path.len() > prefix.len()
+                && path.get(..prefix.len()).is_some_and(|head| head.eq_ignore_ascii_case(prefix))
+                && path.as_bytes().get(prefix.len()) == Some(&b'/'));
+        within && if want_write { r.write } else { r.read }
     })
+}
+
+pub fn check_unveil_exec(pid: u64, path: &str) -> bool {
+    let list = POLICIES.lock();
+    let Some(p) = list.iter().find(|p| p.pid == pid) else { return true; };
+    if p.rules.is_empty() { return !p.locked; }
+    p.rules.iter().any(|r| {
+        let prefix = r.prefix.trim_end_matches('/');
+        let within = path.eq_ignore_ascii_case(prefix)
+            || (path.len() > prefix.len()
+                && path.get(..prefix.len()).is_some_and(|head| head.eq_ignore_ascii_case(prefix))
+                && path.as_bytes().get(prefix.len()) == Some(&b'/'));
+        within && r.exec
+    })
+}
+
+/// Inherit restrictions when a process creates a child. Capabilities only decrease.
+pub fn inherit(parent: u64, child: u64) {
+    if parent == child { return; }
+    let mut list = POLICIES.lock();
+    if list.iter().any(|p| p.pid == child) { return; }
+    if let Some(mut policy) = list.iter().find(|p| p.pid == parent).cloned() {
+        policy.pid = child;
+        list.push(policy);
+    }
 }
 
 pub fn clear_pid(pid: u64) {

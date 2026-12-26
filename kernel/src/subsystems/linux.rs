@@ -218,17 +218,20 @@ fn write_cstr_buf(dst: &mut [u8], s: &str) {
 /// Escreve `struct stat` de 144 bytes no layout exato da ABI Linux x86_64!
 fn write_linux_stat(user_ptr: u64, st: &VfsStat) -> i64 {
     let mut buf = [0u8; 144];
-    let mode: u32 = if st.is_dir {
-        0o040755 // S_IFDIR | 0755
+    let file_type: u32 = if st.is_dir {
+        0o040000 // S_IFDIR
     } else if st.is_dev {
-        0o020666 // S_IFCHR | 0666
+        0o020000 // S_IFCHR
     } else {
-        0o100644 // S_IFREG | 0644
+        0o100000 // S_IFREG
     };
+    let mode = file_type | u32::from(st.mode & 0o7777);
     buf[0..8].copy_from_slice(&1u64.to_le_bytes());              // st_dev
     buf[8..16].copy_from_slice(&st.ino.to_le_bytes());           // st_ino
     buf[16..24].copy_from_slice(&1u64.to_le_bytes());            // st_nlink
     buf[24..28].copy_from_slice(&mode.to_le_bytes());            // st_mode
+    buf[28..32].copy_from_slice(&st.uid.to_le_bytes());          // st_uid
+    buf[32..36].copy_from_slice(&st.gid.to_le_bytes());          // st_gid
     buf[48..56].copy_from_slice(&(st.size as i64).to_le_bytes());// st_size
     buf[56..64].copy_from_slice(&4096i64.to_le_bytes());         // st_blksize
     buf[64..72].copy_from_slice(&((st.size.div_ceil(512)) as i64).to_le_bytes()); // st_blocks
@@ -260,6 +263,13 @@ pub fn spawn_elf(name: &str, elf: &[u8], launched_from_shell: bool) -> Result<u6
 }
 
 pub fn spawn_linux_path(path: &str, from_shell: bool) -> Result<u64, &'static str> {
+    let pid = sched::current_pid();
+    let canonical = vfs::components_to_unix(&vfs::normalize_components("/", path));
+    if !crate::subsystems::pledge::check_pledge(pid, crate::subsystems::pledge::flags::EXEC)
+        || !crate::subsystems::pledge::check_unveil_exec(pid, &canonical)
+    {
+        return Err("EPERM: exec bloqueado pela política do processo");
+    }
     let bytes = vfs::ramfs_read_file(path)
         .or_else(|| crate::fs::ext2::read_file(path, 16 * 1024 * 1024))
         .ok_or("Binario Linux nao encontrado em /usr ou /rootfs")?;
@@ -1181,6 +1191,7 @@ pub fn handle_syscall(regs: &mut SyscallRegs) -> i64 {
         // SYS_read(fd, buf, count)
         0 => {
             let fd = regs.rdi as usize;
+            if fd <= 2 && !crate::subsystems::pledge::check_pledge(sched::current_pid(), crate::subsystems::pledge::flags::STDIO) { return -1; }
             let buf_ptr = regs.rsi;
             let count = (regs.rdx as usize).min(32768);
             if count == 0 {
@@ -1214,6 +1225,7 @@ pub fn handle_syscall(regs: &mut SyscallRegs) -> i64 {
         // SYS_write(fd, buf, count)
         1 => {
             let fd = regs.rdi as usize;
+            if fd <= 2 && !crate::subsystems::pledge::check_pledge(sched::current_pid(), crate::subsystems::pledge::flags::STDIO) { return -1; }
             let buf_ptr = regs.rsi;
             let count = (regs.rdx as usize).min(32768);
             if count == 0 {
@@ -1266,7 +1278,7 @@ pub fn handle_syscall(regs: &mut SyscallRegs) -> i64 {
             };
             let flags = regs.rsi as u32;
             let cwd = sched::current_cwd();
-            match vfs::open(&cwd, &path, flags) {
+            match vfs::open_with_mode(&cwd, &path, flags, regs.rdx as u16) {
                 Ok(handle) => sched::alloc_fd(handle).map_or(EMFILE, |fd| fd as i64),
                 Err(errno) => errno,
             }
@@ -1411,6 +1423,8 @@ pub fn handle_syscall(regs: &mut SyscallRegs) -> i64 {
             let addr_len = (regs.rdx as usize).clamp(2, 128);
             let Some(addr) = uaccess::read_bytes(regs.rsi, addr_len) else { return EFAULT; };
             let family = u16::from_le_bytes([addr[0], addr[1]]);
+            let capability = if family == 1 { crate::subsystems::pledge::flags::SERVICE } else { crate::subsystems::pledge::flags::INET };
+            if !crate::subsystems::pledge::check_pledge(sched::current_pid(), capability) { return -1; }
             if family == 1 && addr.len() > 2 {
                 let raw = &addr[2..];
                 let path = if raw[0] == 0 {
@@ -1436,6 +1450,7 @@ pub fn handle_syscall(regs: &mut SyscallRegs) -> i64 {
 
         // SYS_listen(fd, backlog)
         50 => {
+            if !crate::subsystems::pledge::check_pledge(sched::current_pid(), crate::subsystems::pledge::flags::SERVICE) { return -1; }
             if sched::get_fd(regs.rdi as usize).is_some() { 0 } else { EBADF }
         }
 
@@ -1463,6 +1478,7 @@ pub fn handle_syscall(regs: &mut SyscallRegs) -> i64 {
 
         // SYS_accept(fd, addr, addrlen) | SYS_accept4(fd, addr, addrlen, flags)
         43 | 288 => {
+            if !crate::subsystems::pledge::check_pledge(sched::current_pid(), crate::subsystems::pledge::flags::SERVICE) { return -1; }
             let Some(h) = sched::get_fd(regs.rdi as usize) else { return EBADF; };
             let bound = {
                 let g = h.lock();
@@ -1487,6 +1503,9 @@ pub fn handle_syscall(regs: &mut SyscallRegs) -> i64 {
             if domain == 2 && !crate::subsystems::pledge::check_pledge(sched::current_pid(), crate::subsystems::pledge::flags::INET) {
                 return -1; // EPERM: blocked by pledge()
             }
+            if domain == 1 && !crate::subsystems::pledge::check_pledge(sched::current_pid(), crate::subsystems::pledge::flags::SERVICE) {
+                return -1; // EPERM: local IPC service capability is absent
+            }
             let handle = match (domain, sock_type) {
                 (1, _) => vfs::create_unix_socket(), // AF_UNIX (Wayland/X11 IPC)
                 (2, 2) => vfs::create_udp_socket(),  // AF_INET SOCK_DGRAM (DNS glibc!)
@@ -1501,13 +1520,16 @@ pub fn handle_syscall(regs: &mut SyscallRegs) -> i64 {
 
         // SYS_connect(fd, addr, addrlen)
         42 => {
-            if !crate::subsystems::pledge::check_pledge(sched::current_pid(), crate::subsystems::pledge::flags::INET) {
-                return -1; // EPERM: blocked by pledge()
-            }
             let Some(h) = sched::get_fd(regs.rdi as usize) else { return EBADF; };
             let addr_len = (regs.rdx as usize).clamp(2, 128);
             let Some(addr) = uaccess::read_bytes(regs.rsi, addr_len) else { return EFAULT; };
             let family = u16::from_le_bytes([addr[0], addr[1]]);
+            let required = if family == 1 {
+                crate::subsystems::pledge::flags::SERVICE
+            } else {
+                crate::subsystems::pledge::flags::INET
+            };
+            if !crate::subsystems::pledge::check_pledge(sched::current_pid(), required) { return -1; }
             if family == 1 && addr.len() > 2 {
                 // AF_UNIX: sockaddr_un { sun_family(2), sun_path(108) }
                 let raw = &addr[2..];
@@ -1792,6 +1814,7 @@ pub fn handle_syscall(regs: &mut SyscallRegs) -> i64 {
 
         // SYS_socketpair(domain, type, protocol, sv[2]) -> par de pipes/sockets IPC!
         53 => {
+            if !crate::subsystems::pledge::check_pledge(sched::current_pid(), crate::subsystems::pledge::flags::SERVICE) { return -1; }
             let sv_ptr = regs.r10;
             if !vmm::user_range_ok(sv_ptr, 8, true) { return EFAULT; }
             let (r_h, w_h) = vfs::socket_pair();
@@ -1862,7 +1885,7 @@ pub fn handle_syscall(regs: &mut SyscallRegs) -> i64 {
                 _ => 0,  // PR_SET_NAME(15), PR_SET_NO_NEW_PRIVS(38), others
             }
         }
-        95 => 0o022,
+        95 => sched::set_current_umask(regs.rdi as u16) as i64,
         110 | 111 => 1,
 
         // SYS_gettimeofday(96) — Usado por GLib/GTK3/Firefox!
@@ -1879,12 +1902,13 @@ pub fn handle_syscall(regs: &mut SyscallRegs) -> i64 {
             0
         }
 
-        // SYS_getresuid(118) | SYS_getresgid(120) — Preenche ruid=euid=suid=0 para GTK3 nao detectar setuid!
+        // SYS_getresuid(118) | SYS_getresgid(120)
         118 | 120 => {
-            let z = 0u32.to_le_bytes();
-            if regs.rdi != 0 { let _ = uaccess::write_bytes(regs.rdi, &z); }
-            if regs.rsi != 0 { let _ = uaccess::write_bytes(regs.rsi, &z); }
-            if regs.rdx != 0 { let _ = uaccess::write_bytes(regs.rdx, &z); }
+            let (uid, gid) = sched::current_uid_gid();
+            let value = if regs.rax == 118 { uid } else { gid };
+            for ptr in [regs.rdi, regs.rsi, regs.rdx] {
+                if ptr != 0 && !uaccess::write_u32(ptr, value) { return EFAULT; }
+            }
             0
         }
 
@@ -2678,13 +2702,17 @@ pub fn handle_syscall(regs: &mut SyscallRegs) -> i64 {
             }
         }
 
-        // SYS_mkdir(path, mode)
-        83 => {
-            let Some(path) = uaccess::read_cstr(regs.rdi, 256) else {
+        // SYS_mkdir(path, mode) | SYS_mkdirat(dirfd, path, mode)
+        83 | 258 => {
+            let (path_ptr, mode) = if regs.rax == 83 { (regs.rdi, regs.rsi) } else {
+                if regs.rdi as i64 != -100 { return -95; }
+                (regs.rsi, regs.rdx)
+            };
+            let Some(path) = uaccess::read_cstr(path_ptr, 256) else {
                 return EFAULT;
             };
             let cwd = sched::current_cwd();
-            vfs::mkdir(&cwd, &path).map_or_else(|e| e, |_| 0)
+            vfs::mkdir_with_mode(&cwd, &path, mode as u16).map_or_else(|e| e, |_| 0)
         }
 
         // SYS_rmdir(path)
@@ -2715,6 +2743,7 @@ pub fn handle_syscall(regs: &mut SyscallRegs) -> i64 {
         // SYS_writev(fd, iov, iovcnt) - usado pelo printf/puts da glibc e musl!
         20 => {
             let fd = regs.rdi as usize;
+            if fd <= 2 && !crate::subsystems::pledge::check_pledge(sched::current_pid(), crate::subsystems::pledge::flags::STDIO) { return -1; }
             let iov_ptr = regs.rsi;
             let iovcnt = (regs.rdx as usize).min(64);
             let Some(handle) = sched::get_fd(fd) else { return EBADF; };
@@ -2858,7 +2887,10 @@ pub fn handle_syscall(regs: &mut SyscallRegs) -> i64 {
         }
 
         // SYS_getuid(102) | SYS_getgid(104) | SYS_geteuid(107) | SYS_getegid(108)
-        102 | 104 | 107 | 108 => 0,
+        102 | 104 | 107 | 108 => {
+            let (uid, gid) = sched::current_uid_gid();
+            if matches!(regs.rax, 102 | 107) { uid as i64 } else { gid as i64 }
+        }
 
         // SYS_arch_prctl(code, addr) - Configura IA32_FS_BASE real para TLS da glibc/musl!
         158 => {
@@ -3025,20 +3057,8 @@ pub fn handle_syscall(regs: &mut SyscallRegs) -> i64 {
                 return EFAULT;
             };
             let flags = regs.rdx as u32;
-            let pid = sched::current_pid();
-            let want_write = (flags & 3) != 0;
-            let req_pledge = if want_write {
-                crate::subsystems::pledge::flags::WPATH
-            } else {
-                crate::subsystems::pledge::flags::RPATH
-            };
-            if !crate::subsystems::pledge::check_pledge(pid, req_pledge)
-                || !crate::subsystems::pledge::check_unveil(pid, &path, want_write)
-            {
-                return -1; // EPERM: blocked by pledge()/unveil()
-            }
             let cwd = sched::current_cwd();
-            let res = match vfs::open(&cwd, &path, flags) {
+            let res = match vfs::open_with_mode(&cwd, &path, flags, regs.r10 as u16) {
                 Ok(handle) => sched::alloc_fd(handle).map_or(EMFILE, |fd| fd as i64),
                 Err(errno) => errno,
             };
@@ -3200,6 +3220,7 @@ pub fn handle_syscall(regs: &mut SyscallRegs) -> i64 {
         // Syscalls de Rede, Sockets & TLS para Apps Ring 3 (510..515) e Instalador (520)!
         510 => {
             // yasmin_net_resolve(host_ptr) -> u32 IPv4 (big-endian) ou 0
+            if !crate::subsystems::pledge::check_pledge(sched::current_pid(), crate::subsystems::pledge::flags::INET) { return -1; }
             let Some(host) = uaccess::read_cstr(regs.rdi, 128) else { return 0; };
             match net::resolve_dns(&host) {
                 Ok(ip) => u32::from_be_bytes(ip) as i64,
@@ -3208,6 +3229,7 @@ pub fn handle_syscall(regs: &mut SyscallRegs) -> i64 {
         }
         511 => {
             // yasmin_sock_connect(ip_be_u32, port, use_tls, host_ptr)
+            if !crate::subsystems::pledge::check_pledge(sched::current_pid(), crate::subsystems::pledge::flags::INET) { return -1; }
             let ip = (regs.rdi as u32).to_be_bytes();
             let port = regs.rsi as u16;
             let use_tls = regs.rdx != 0;
@@ -3219,6 +3241,7 @@ pub fn handle_syscall(regs: &mut SyscallRegs) -> i64 {
         }
         512 => {
             // yasmin_sock_send(sock_id, buf_ptr, len)
+            if !crate::subsystems::pledge::check_pledge(sched::current_pid(), crate::subsystems::pledge::flags::INET) { return -1; }
             let sid = regs.rdi as i32;
             let len = (regs.rdx as usize).min(16384);
             let Some(bytes) = uaccess::read_bytes(regs.rsi, len) else { return EFAULT; };
@@ -3229,6 +3252,7 @@ pub fn handle_syscall(regs: &mut SyscallRegs) -> i64 {
         }
         513 => {
             // yasmin_sock_recv(sock_id, buf_ptr, len)
+            if !crate::subsystems::pledge::check_pledge(sched::current_pid(), crate::subsystems::pledge::flags::INET) { return -1; }
             let sid = regs.rdi as i32;
             let len = (regs.rdx as usize).min(16384);
             if !vmm::user_range_ok(regs.rsi, len, true) { return EFAULT; }
@@ -3248,6 +3272,7 @@ pub fn handle_syscall(regs: &mut SyscallRegs) -> i64 {
         }
         515 => {
             // yasmin_net_ping(host_ptr) -> rtt_ms ou -1
+            if !crate::subsystems::pledge::check_pledge(sched::current_pid(), crate::subsystems::pledge::flags::INET) { return -1; }
             let Some(host) = uaccess::read_cstr(regs.rdi, 128) else { return -1; };
             match net::ping(&host, 1) {
                 Ok((_, rtts)) => rtts.first().copied().flatten().map_or(-1, |ms| ms as i64),
@@ -3256,6 +3281,7 @@ pub fn handle_syscall(regs: &mut SyscallRegs) -> i64 {
         }
         516 => {
             // yasmin_play_tone(freq_hz, duration_ms) -> audio real no Intel AC'97 DMA!
+            if !crate::subsystems::pledge::check_pledge(sched::current_pid(), crate::subsystems::pledge::flags::DEVICE) { return -1; }
             let freq = (regs.rdi as u32).clamp(60, 8000);
             let ms = (regs.rsi as u32).clamp(20, 600);
             crate::drivers::audio::play_tone(freq, ms);
@@ -3263,12 +3289,14 @@ pub fn handle_syscall(regs: &mut SyscallRegs) -> i64 {
         }
         517 => {
             // yasmin_tcp_accept(local_port, timeout_ms) -> sock_id ou -1
+            if !crate::subsystems::pledge::check_pledge(sched::current_pid(), crate::subsystems::pledge::flags::INET) { return -1; }
             let port = regs.rdi as u16;
             let tmo = regs.rsi.clamp(10, 2000);
             net::socket::accept(port, tmo).map_or(-1, |id| id as i64)
         }
         518 => {
             // yasmin_clip_set(ptr, len) -> 0 se OK
+            if !crate::subsystems::pledge::check_pledge(sched::current_pid(), crate::subsystems::pledge::flags::GUI) { return -1; }
             let len = (regs.rsi as usize).min(4096);
             if let Some(bytes) = uaccess::read_bytes(regs.rdi, len) {
                 if let Ok(s) = core::str::from_utf8(&bytes) {
@@ -3280,6 +3308,7 @@ pub fn handle_syscall(regs: &mut SyscallRegs) -> i64 {
         }
         519 => {
             // yasmin_clip_get(buf_ptr, max_len) -> bytes escritos
+            if !crate::subsystems::pledge::check_pledge(sched::current_pid(), crate::subsystems::pledge::flags::GUI) { return -1; }
             let max_len = (regs.rsi as usize).min(4096);
             if max_len == 0 || !vmm::user_range_ok(regs.rdi, max_len, true) {
                 return EFAULT;
@@ -3295,6 +3324,7 @@ pub fn handle_syscall(regs: &mut SyscallRegs) -> i64 {
         }
         520 => {
             // yasmin_install_system(out_buf_ptr, max_len) -> 0 se OK
+            if sched::current_uid_gid().0 != 0 { return -13; }
             let max_len = (regs.rsi as usize).min(4096);
             if max_len > 0 && !vmm::user_range_ok(regs.rdi, max_len, true) { return EFAULT; }
             match installer::install_system_layout() {
@@ -3321,6 +3351,7 @@ pub fn handle_syscall(regs: &mut SyscallRegs) -> i64 {
         }
         // Choose a path in the desktop. Modes: 0=open text, 1=save text, 2=save BMP.
         531 => {
+            if !crate::subsystems::pledge::check_pledge(sched::current_pid(), crate::subsystems::pledge::flags::GUI) { return -1; }
             let Some(slot)=sched::current_win_slot() else{return -1;};
             let cap=(regs.rdx as usize).min(1024);
             if regs.rdi>2 || cap<2 || !vmm::user_range_ok(regs.rsi,cap,true){return -1;}
@@ -3345,8 +3376,27 @@ pub fn handle_syscall(regs: &mut SyscallRegs) -> i64 {
         }
         530 => {
             // yasmin_audio_play_tone(freq_hz, duration_ms)
+            if !crate::subsystems::pledge::check_pledge(sched::current_pid(), crate::subsystems::pledge::flags::DEVICE) { return -1; }
             crate::drivers::audio::play_tone(regs.rdi as u32, regs.rsi as u32);
             0
+        }
+        522 => {
+            // yasmin_pledge(mask) - capacidades só podem ser reduzidas.
+            crate::subsystems::pledge::pledge(sched::current_pid(), regs.rdi as u32).map_or(-1, |mask| mask as i64)
+        }
+        523 => {
+            // yasmin_unveil(path, perms); path vazio bloqueia novas regras.
+            let Some(path) = uaccess::read_cstr(regs.rdi, 4096) else { return EFAULT; };
+            let perms = if regs.rsi == 0 { String::new() } else {
+                let Some(s) = uaccess::read_cstr(regs.rsi, 8) else { return EFAULT; };
+                s
+            };
+            crate::subsystems::pledge::unveil(sched::current_pid(), &path, &perms).map_or(-1, |_| 0)
+        }
+        524 => {
+            // yasmin_acl_set(path, is_user, id, rwx_bits) - ACL nomeada do VFS.
+            let Some(path) = uaccess::read_cstr(regs.rdi, 4096) else { return EFAULT; };
+            vfs::set_named_acl(&path, regs.rsi != 0, regs.rdx as u32, regs.r10 as u8).map_or_else(|e| e, |_| 0)
         }
 
         // SYS_flock(73) — SQLite / Firefox profile lock
@@ -3369,8 +3419,30 @@ pub fn handle_syscall(regs: &mut SyscallRegs) -> i64 {
             }
             0
         }
-        // SYS_chmod(90) | SYS_fchmod(91) | SYS_chown(92) | SYS_fchown(93) | SYS_lchown(94) | SYS_fchownat(260) | SYS_fchmodat(268)
-        90 | 91 | 92 | 93 | 94 | 260 | 268 => 0,
+        // Path metadata is stored in the persistent VFS ACL database.
+        90 | 92 | 94 => {
+            let Some(path) = uaccess::read_cstr(regs.rdi, 4096) else { return EFAULT; };
+            let cwd = sched::current_cwd();
+            if regs.rax == 90 {
+                vfs::chmod_path(&cwd, &path, regs.rsi as u16).map_or_else(|e| e, |_| 0)
+            } else {
+                vfs::chown_path(&cwd, &path, regs.rsi as u32, regs.rdx as u32).map_or_else(|e| e, |_| 0)
+            }
+        }
+        // SYS_fchmod/fchown need descriptor-to-path tracking, which FAT32 handles do not expose yet.
+        91 | 93 => -95,
+        // SYS_fchownat(dirfd, path, owner, group, flags)
+        260 => {
+            let Some(path) = uaccess::read_cstr(regs.rsi, 4096) else { return EFAULT; };
+            let cwd = sched::current_cwd();
+            vfs::chown_path(&cwd, &path, regs.rdx as u32, regs.r10 as u32).map_or_else(|e| e, |_| 0)
+        }
+        // SYS_fchmodat(dirfd, path, mode, flags)
+        268 => {
+            let Some(path) = uaccess::read_cstr(regs.rsi, 4096) else { return EFAULT; };
+            let cwd = sched::current_cwd();
+            vfs::chmod_path(&cwd, &path, regs.rdx as u16).map_or_else(|e| e, |_| 0)
+        }
         // SYS_getrusage(98)
         98 => {
             if regs.rsi != 0 {

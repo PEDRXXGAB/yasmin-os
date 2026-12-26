@@ -46,6 +46,47 @@ pub const ESPIPE: i64 = -29;
 pub const EPIPE: i64 = -32;
 pub const ENOTEMPTY: i64 = -39;
 
+fn process_path_allowed(cwd: &str, raw_path: &str, flags: u32, creating: bool) -> bool {
+    let pid = crate::sched::current_pid();
+    let comps = normalize_components(cwd, raw_path);
+    let path = components_to_unix(&comps);
+    let writing = flags & O_ACCMODE != O_RDONLY || flags & (O_TRUNC | O_APPEND) != 0;
+    let mut required = if writing { crate::subsystems::pledge::flags::WPATH }
+        else { crate::subsystems::pledge::flags::RPATH };
+    if creating { required |= crate::subsystems::pledge::flags::CPATH; }
+    if !crate::subsystems::pledge::check_pledge(pid, required)
+        || !crate::subsystems::pledge::check_unveil(pid, &path, writing || creating)
+    {
+        return false;
+    }
+    if comps.first().is_some_and(|part| part == "DEV")
+        && !crate::subsystems::pledge::check_pledge(pid, crate::subsystems::pledge::flags::DEVICE)
+    {
+        return false;
+    }
+    if comps.first().is_some_and(|part| part == "PROC")
+        && !crate::subsystems::pledge::check_pledge(pid, crate::subsystems::pledge::flags::PROC)
+    {
+        return false;
+    }
+    let (uid, gid) = crate::sched::current_uid_gid();
+    let is_dir = flags & O_DIRECTORY != 0 || raw_path.ends_with('/') || raw_path.ends_with('\\');
+    let requested = (if writing { 2 } else { 4 }) | if is_dir { 1 } else { 0 };
+    if !crate::fs::acl::check(&path, uid, gid, requested, is_dir) { return false; }
+    let mut parent = String::new();
+    let parts: Vec<&str> = path.split('/').filter(|part| !part.is_empty()).collect();
+    for part in parts.iter().take(parts.len().saturating_sub(1)) {
+        parent.push('/');
+        parent.push_str(part);
+        if !crate::fs::acl::check(&parent, uid, gid, 1, true) { return false; }
+    }
+    if creating {
+        let parent = path.rsplit_once('/').map(|(p, _)| if p.is_empty() { "/" } else { p }).unwrap_or("/");
+        if !crate::fs::acl::check(parent, uid, gid, 3, true) { return false; }
+    }
+    true
+}
+
 pub const MAX_FDS: usize = 512;
 const MAX_VFS_FILE_SIZE: usize = 16 * 1024 * 1024; // 16 MB por arquivo em buffer VFS (suporta libcairo/libgtk-3!)
 pub const PIPE_CAPACITY: usize = 64 * 1024;
@@ -56,6 +97,9 @@ pub struct VfsStat {
     pub is_dev: bool,
     pub size: u64,
     pub ino: u64,
+    pub uid: u32,
+    pub gid: u32,
+    pub mode: u16,
 }
 
 pub struct PipeState {
@@ -215,6 +259,11 @@ user_pref("gfx.webrender.compositor", false);
 }
 
 pub fn rename_overlay(from: &str, to: &str) -> Result<(), i64> {
+    if !process_path_allowed("/", from, O_WRONLY, true)
+        || !process_path_allowed("/", to, O_WRONLY | O_CREAT, true)
+    {
+        return Err(EACCES);
+    }
     if !is_writable_unix_overlay(from) || !is_writable_unix_overlay(to) { return Err(-18); }
     if unix_dir(to) { return Err(EISDIR); }
     let mut files = RAMFS.lock();
@@ -225,6 +274,9 @@ pub fn rename_overlay(from: &str, to: &str) -> Result<(), i64> {
         let (_, data) = files.swap_remove(index);
         files.retain(|(path, _)| path != to);
         files.push((String::from(to), data));
+        let old_key = components_to_unix(&normalize_components("/", from));
+        let new_key = components_to_unix(&normalize_components("/", to));
+        crate::fs::acl::rename(&old_key, &new_key).map_err(|_| EIO)?;
     }
     Ok(())
 }
@@ -732,16 +784,34 @@ fn resolve_parent_cluster(comps: &[String]) -> Result<(u32, Option<&str>), i64> 
     Ok((cur, Some(comps[comps.len() - 1].as_str())))
 }
 
+fn path_exists(cwd: &str, raw_path: &str) -> bool {
+    let trimmed = raw_path.trim();
+    if is_writable_unix_overlay(trimmed) {
+        return unix_dir(trimmed.trim_end_matches('/')) || RAMFS.lock().iter().any(|(p, _)| p == trimmed.trim_end_matches('/'));
+    }
+    if crate::fs::ext2::is_mounted() && crate::fs::ext2::stat_path(trimmed).is_some() { return true; }
+    let comps = normalize_components(cwd, raw_path);
+    if comps.is_empty() || check_virtual_dev(&comps).is_some() { return true; }
+    if comps.first().is_some_and(|c| c == "PROC") || (comps.len() >= 2 && comps[0] == "DEV" && comps[1] == "SHM") { return true; }
+    let Ok((parent, leaf)) = resolve_parent_cluster(&comps) else { return false; };
+    match leaf { None => true, Some(name) => fat32::find_entry(parent, name).is_some() }
+}
+
 pub fn stat(cwd: &str, raw_path: &str) -> Result<VfsStat, i64> {
+    if !process_path_allowed(cwd, raw_path, O_RDONLY, false) { return Err(EACCES); }
     let trimmed = raw_path.trim();
     if is_writable_unix_overlay(trimmed) && !trimmed.starts_with("/run/user/0/wayland-") {
         let trimmed=trimmed.trim_end_matches('/');
         if unix_dir(trimmed) {
-            return Ok(VfsStat { is_dir: true, is_dev: false, size: 4096, ino: regular_inode(RAMDISK_CLUSTER, trimmed) });
+            let path = components_to_unix(&normalize_components(cwd, trimmed));
+            let (uid, gid, mode) = crate::fs::acl::metadata(&path, true, 1000, 1000);
+            return Ok(VfsStat { is_dir: true, is_dev: false, size: 4096, ino: regular_inode(RAMDISK_CLUSTER, trimmed), uid, gid, mode });
         }
         let fs = RAMFS.lock();
         if let Some((_, d)) = fs.iter().find(|(n, _)| n == trimmed) {
-            return Ok(VfsStat { is_dir: false, is_dev: false, size: d.len() as u64, ino: regular_inode(RAMDISK_CLUSTER, trimmed) });
+            let path = components_to_unix(&normalize_components(cwd, trimmed));
+            let (uid, gid, mode) = crate::fs::acl::metadata(&path, false, 1000, 1000);
+            return Ok(VfsStat { is_dir: false, is_dev: false, size: d.len() as u64, ino: regular_inode(RAMDISK_CLUSTER, trimmed), uid, gid, mode });
         }
         return Err(ENOENT);
     }
@@ -754,7 +824,7 @@ pub fn stat(cwd: &str, raw_path: &str) -> Result<VfsStat, i64> {
             || trimmed.starts_with("/opt/"))
     {
         if let Some((is_dir, size, ino)) = crate::fs::ext2::stat_path(trimmed) {
-            return Ok(VfsStat { is_dir, is_dev: false, size, ino });
+            return Ok(VfsStat { is_dir, is_dev: false, size, ino, uid: 0, gid: 0, mode: if is_dir { 0o755 } else { 0o644 } });
         }
     }
     let comps = normalize_components(cwd, raw_path);
@@ -764,6 +834,7 @@ pub fn stat(cwd: &str, raw_path: &str) -> Result<VfsStat, i64> {
             is_dev: true,
             size: 0,
             ino: 9999,
+            uid: 0, gid: 0, mode: 0o666,
         });
     }
     if (comps.len() == 2 && comps[0] == "PROC")
@@ -775,26 +846,27 @@ pub fn stat(cwd: &str, raw_path: &str) -> Result<VfsStat, i64> {
             is_dev: true,
             size: 128,
             ino: 9997,
+            uid: 0, gid: 0, mode: 0o444,
         });
     }
     if comps.len() == 1 && comps[0] == "RAM" {
-        return Ok(VfsStat { is_dir: true, is_dev: false, size: 4096, ino: 9995 });
+        return Ok(VfsStat { is_dir: true, is_dev: false, size: 4096, ino: 9995, uid: 0, gid: 0, mode: 0o755 });
     }
     if comps.len() == 2 && comps[0] == "DEV" && comps[1] == "SHM" {
-        return Ok(VfsStat { is_dir: true, is_dev: false, size: 4096, ino: 9994 });
+        return Ok(VfsStat { is_dir: true, is_dev: false, size: 4096, ino: 9994, uid: 0, gid: 0, mode: 0o1777 });
     }
     if comps.len() == 3 && comps[0] == "DEV" && comps[1] == "SHM" {
         let fs = RAMFS.lock();
         let key = format!("SHM_{}", comps[2]);
         if let Some((_, d)) = fs.iter().find(|(n, _)| n.eq_ignore_ascii_case(&key)) {
-            return Ok(VfsStat { is_dir: false, is_dev: false, size: d.len() as u64, ino: 9993 });
+            return Ok(VfsStat { is_dir: false, is_dev: false, size: d.len() as u64, ino: 9993, uid: 0, gid: 0, mode: 0o666 });
         }
         return Err(ENOENT);
     }
     if comps.len() == 2 && comps[0] == "RAM" {
         let fs = RAMFS.lock();
         if let Some((_, d)) = fs.iter().find(|(n, _)| n.eq_ignore_ascii_case(&comps[1])) {
-            return Ok(VfsStat { is_dir: false, is_dev: false, size: d.len() as u64, ino: 9996 });
+            return Ok(VfsStat { is_dir: false, is_dev: false, size: d.len() as u64, ino: 9996, uid: 0, gid: 0, mode: 0o644 });
         }
         return Err(ENOENT);
     }
@@ -804,6 +876,7 @@ pub fn stat(cwd: &str, raw_path: &str) -> Result<VfsStat, i64> {
             is_dev: true,
             size: 0,
             ino: 9998,
+            uid: 0, gid: 0, mode: 0o755,
         });
     }
 
@@ -814,6 +887,7 @@ pub fn stat(cwd: &str, raw_path: &str) -> Result<VfsStat, i64> {
             is_dev: false,
             size: 4096,
             ino: parent as u64,
+            uid: 0, gid: 0, mode: 0o755,
         }),
         Some(name) => {
             let ent = fat32::find_entry(parent, name).ok_or(ENOENT)?;
@@ -822,6 +896,9 @@ pub fn stat(cwd: &str, raw_path: &str) -> Result<VfsStat, i64> {
                 is_dev: false,
                 size: if ent.is_dir { 4096 } else { ent.size as u64 },
                 ino: ent.first_cluster as u64,
+                uid: crate::fs::acl::metadata(&components_to_unix(&comps), ent.is_dir, 1000, 1000).0,
+                gid: crate::fs::acl::metadata(&components_to_unix(&comps), ent.is_dir, 1000, 1000).1,
+                mode: crate::fs::acl::metadata(&components_to_unix(&comps), ent.is_dir, 1000, 1000).2,
             })
         }
     }
@@ -833,7 +910,43 @@ pub fn chdir(cwd: &str, raw_path: &str) -> Result<String, i64> {
     if !st.is_dir {
         return Err(ENOTDIR);
     }
+    let (uid, gid) = crate::sched::current_uid_gid();
+    if !crate::fs::acl::check(&components_to_unix(&comps), uid, gid, 1, true) { return Err(EACCES); }
     Ok(components_to_unix(&comps))
+}
+
+pub fn chmod_path(cwd: &str, raw_path: &str, mode: u16) -> Result<(), i64> {
+    let pid = crate::sched::current_pid();
+    let path = components_to_unix(&normalize_components(cwd, raw_path));
+    if !crate::subsystems::pledge::check_pledge(pid, crate::subsystems::pledge::flags::WPATH)
+        || !crate::subsystems::pledge::check_unveil(pid, &path, true) { return Err(EACCES); }
+    if !path_exists(cwd, raw_path) { return Err(ENOENT); }
+    let is_dir = raw_path.ends_with('/') || raw_path.ends_with('\\');
+    let (uid, _) = crate::sched::current_uid_gid();
+    crate::fs::acl::update_mode(&path, uid, mode, is_dir).map_err(|_| EACCES)
+}
+
+pub fn chown_path(cwd: &str, raw_path: &str, uid: u32, gid: u32) -> Result<(), i64> {
+    let path = components_to_unix(&normalize_components(cwd, raw_path));
+    let pid = crate::sched::current_pid();
+    if !crate::subsystems::pledge::check_pledge(pid, crate::subsystems::pledge::flags::WPATH)
+        || !crate::subsystems::pledge::check_unveil(pid, &path, true) { return Err(EACCES); }
+    if !path_exists(cwd, raw_path) { return Err(ENOENT); }
+    let is_dir = raw_path.ends_with('/') || raw_path.ends_with('\\');
+    let (actor, actor_gid) = crate::sched::current_uid_gid();
+    let (old_uid, old_gid, _) = crate::fs::acl::metadata(&path, is_dir, actor, actor_gid);
+    crate::fs::acl::update_owner(&path, actor,
+        if uid == u32::MAX { old_uid } else { uid },
+        if gid == u32::MAX { old_gid } else { gid }, is_dir).map_err(|_| EACCES)
+}
+
+pub fn set_named_acl(path: &str, user: bool, id: u32, bits: u8) -> Result<(), i64> {
+    let pid = crate::sched::current_pid();
+    let canonical = components_to_unix(&normalize_components("/", path));
+    if !crate::subsystems::pledge::check_pledge(pid, crate::subsystems::pledge::flags::WPATH)
+        || !crate::subsystems::pledge::check_unveil(pid, &canonical, true) { return Err(EACCES); }
+    let (uid, _) = crate::sched::current_uid_gid();
+    crate::fs::acl::set_named_acl(&canonical, uid, user, id, bits).map_err(|_| EACCES)
 }
 
 pub fn is_writable_unix_overlay(path: &str) -> bool {
@@ -846,26 +959,42 @@ pub fn is_writable_unix_overlay(path: &str) -> bool {
 }
 
 pub fn mkdir(cwd: &str, raw_path: &str) -> Result<(), i64> {
+    mkdir_with_mode(cwd, raw_path, 0o777)
+}
+
+pub fn mkdir_with_mode(cwd: &str, raw_path: &str, create_mode: u16) -> Result<(), i64> {
+    if !process_path_allowed(cwd, raw_path, O_WRONLY | O_CREAT, true) { return Err(EACCES); }
     if is_writable_unix_overlay(raw_path) {
         let name=raw_path.trim_end_matches('/');
         if unix_dir(name) || RAMFS.lock().iter().any(|(n,_)|n==name){return Err(EEXIST);}
         let mut dirs=UNIX_DIRS.lock();
         if dirs.len()>=1024{return Err(ENOSPC);}
         dirs.push(String::from(name));
+        let path = components_to_unix(&normalize_components(cwd, raw_path));
+        let (uid, gid) = crate::sched::current_uid_gid();
+        crate::fs::acl::set_metadata(&path, uid, gid, create_mode & !crate::sched::current_umask() & 0o777).map_err(|_| EIO)?;
         return Ok(());
     }
     let comps = normalize_components(cwd, raw_path);
     let (parent, Some(name)) = resolve_parent_cluster(&comps)? else {
         return Err(EEXIST);
     };
-    fat32::create_dir(parent, name).map(|_| ()).map_err(|e| match e {
+    fat32::create_dir(parent, name).map_err(|e| match e {
         "JA EXISTE" => EEXIST,
         "DISCO FAT32 CHEIO" => ENOSPC,
         _ => EINVAL,
-    })
+    })?;
+    let path = components_to_unix(&comps);
+    let (uid, gid) = crate::sched::current_uid_gid();
+    crate::fs::acl::set_metadata(&path, uid, gid, create_mode & !crate::sched::current_umask() & 0o777).map_err(|_| EIO)
 }
 
 pub fn unlink(cwd: &str, raw_path: &str) -> Result<(), i64> {
+    if !process_path_allowed(cwd, raw_path, O_WRONLY, true) { return Err(EACCES); }
+    let target_path = components_to_unix(&normalize_components(cwd, raw_path));
+    let parent_path = target_path.rsplit_once('/').map(|(p, _)| if p.is_empty() { "/" } else { p }).unwrap_or("/");
+    let (uid, _) = crate::sched::current_uid_gid();
+    if !crate::fs::acl::sticky_allows(parent_path, &target_path, uid) { return Err(EACCES); }
     if let Some(name) = raw_path.strip_prefix("/dev/shm/") {
         let mut names = SHM_NAMES.lock();
         let index = names.iter().position(|(n, _)| n == name).ok_or(ENOENT)?;
@@ -879,7 +1008,10 @@ pub fn unlink(cwd: &str, raw_path: &str) -> Result<(), i64> {
         if fs.iter().any(|(n,_)| n == trimmed) { super::documents::remove(trimmed)?; }
         let before = fs.len();
         fs.retain(|(n, _)| n != trimmed);
-        return if fs.len() < before { Ok(()) } else { Err(ENOENT) };
+        let removed = fs.len() < before;
+        drop(fs);
+        if removed { crate::fs::acl::remove(&components_to_unix(&normalize_components(cwd, raw_path))); Ok(()) }
+        else { Err(ENOENT) }
     }
     let comps = normalize_components(cwd, raw_path);
     let (parent, Some(name)) = resolve_parent_cluster(&comps)? else {
@@ -889,10 +1021,17 @@ pub fn unlink(cwd: &str, raw_path: &str) -> Result<(), i64> {
         "NAO ENCONTRADO" => ENOENT,
         "E UMA PASTA" => EISDIR,
         _ => EINVAL,
-    })
+    })?;
+    crate::fs::acl::remove(&components_to_unix(&comps));
+    Ok(())
 }
 
 pub fn rmdir(cwd: &str, raw_path: &str) -> Result<(), i64> {
+    if !process_path_allowed(cwd, raw_path, O_WRONLY, true) { return Err(EACCES); }
+    let target_path = components_to_unix(&normalize_components(cwd, raw_path));
+    let parent_path = target_path.rsplit_once('/').map(|(p, _)| if p.is_empty() { "/" } else { p }).unwrap_or("/");
+    let (uid, _) = crate::sched::current_uid_gid();
+    if !crate::fs::acl::sticky_allows(parent_path, &target_path, uid) { return Err(EACCES); }
     if is_writable_unix_overlay(raw_path) {
         let dir = raw_path.trim_end_matches('/');
         let child = |name: &str| name.strip_prefix(dir).is_some_and(|s| s.starts_with('/'));
@@ -902,6 +1041,8 @@ pub fn rmdir(cwd: &str, raw_path: &str) -> Result<(), i64> {
             return Err(ENOTEMPTY);
         }
         dirs.swap_remove(idx);
+        drop(dirs);
+        crate::fs::acl::remove(&components_to_unix(&normalize_components(cwd, raw_path)));
         return Ok(());
     }
     let comps = normalize_components(cwd, raw_path);
@@ -913,10 +1054,17 @@ pub fn rmdir(cwd: &str, raw_path: &str) -> Result<(), i64> {
         "NAO E UMA PASTA" => ENOTDIR,
         "PASTA NAO ESTA VAZIA" => ENOTEMPTY,
         _ => EINVAL,
-    })
+    })?;
+    crate::fs::acl::remove(&components_to_unix(&comps));
+    Ok(())
 }
 
 pub fn open(cwd: &str, raw_path: &str, flags: u32) -> Result<FileHandle, i64> {
+    open_with_mode(cwd, raw_path, flags, 0o666)
+}
+
+pub fn open_with_mode(cwd: &str, raw_path: &str, flags: u32, create_mode: u16) -> Result<FileHandle, i64> {
+    if !process_path_allowed(cwd, raw_path, flags, flags & O_CREAT != 0) { return Err(EACCES); }
     if let Some(fd) = raw_path.strip_prefix("/proc/self/fd/") {
         let fd = fd.parse::<usize>().map_err(|_| ENOENT)?;
         let file = crate::sched::get_fd(fd).ok_or(ENOENT)?;
@@ -962,19 +1110,24 @@ pub fn open(cwd: &str, raw_path: &str, flags: u32) -> Result<FileHandle, i64> {
         let create = (flags & O_CREAT) != 0;
         let trunc = (flags & O_TRUNC) != 0;
         let append = (flags & O_APPEND) != 0;
-        let data = {
+        let (data, created) = {
             let mut fs = RAMFS.lock();
             if let Some((_, bytes)) = fs.iter_mut().find(|(n, _)| n == trimmed) {
                 if create && flags & O_EXCL != 0 { return Err(EEXIST); }
                 if trunc && writable { bytes.clear(); }
-                bytes.clone()
+                (bytes.clone(), false)
             } else {
                 if !create { return Err(ENOENT); }
                 if fs.len() >= MAX_RAM_FILES { return Err(ENOSPC); }
                 fs.push((String::from(trimmed), Vec::new()));
-                Vec::new()
+                (Vec::new(), true)
             }
         };
+        if created {
+            let path = components_to_unix(&normalize_components(cwd, trimmed));
+            let (uid, gid) = crate::sched::current_uid_gid();
+            crate::fs::acl::set_metadata(&path, uid, gid, create_mode & !crate::sched::current_umask() & 0o777).map_err(|_| EIO)?;
+        }
         let pos = if append { data.len() } else { 0 };
         return Ok(Arc::new(Mutex::new(OpenFile {
             kind: OpenFileKind::Regular {
@@ -1292,6 +1445,8 @@ pub fn open(cwd: &str, raw_path: &str, flags: u32) -> Result<FileHandle, i64> {
             }
             // Cria o arquivo imediatamente no FAT32 para garantir validade do nome 8.3 e espaco
             let saved_name = fat32::save_file_exact(parent, name, &[]).map_err(|_| ENOSPC)?;
+            let (uid, gid) = crate::sched::current_uid_gid();
+            crate::fs::acl::set_metadata(&components_to_unix(&comps), uid, gid, create_mode & !crate::sched::current_umask() & 0o777).map_err(|_| EIO)?;
             Ok(Arc::new(Mutex::new(OpenFile {
                 kind: OpenFileKind::Regular {
                     dir_cluster: parent,
@@ -1617,6 +1772,7 @@ pub fn fstat(handle: &FileHandle) -> VfsStat {
                 is_dev: false,
                 size: data.len() as u64,
                 ino: regular_inode(*dir_cluster, filename),
+                uid: 0, gid: 0, mode: 0o644,
             }
         }
         OpenFileKind::Directory { entries, .. } => VfsStat {
@@ -1624,24 +1780,28 @@ pub fn fstat(handle: &FileHandle) -> VfsStat {
             is_dev: false,
             size: (entries.len() * 32) as u64,
             ino: 2,
+            uid: 0, gid: 0, mode: 0o755,
         },
         OpenFileKind::MemFd { size, .. } => VfsStat {
             is_dir: false,
             is_dev: false,
             size: *size as u64,
             ino: 8001,
+            uid: 0, gid: 0, mode: 0o600,
         },
         OpenFileKind::Ext2File { ino, size, .. } => VfsStat {
             is_dir: false,
             is_dev: false,
             size: *size as u64,
             ino: *ino as u64,
+            uid: 0, gid: 0, mode: 0o444,
         },
         _ => VfsStat {
             is_dir: false,
             is_dev: true,
             size: 0,
             ino: 1,
+            uid: 0, gid: 0, mode: 0o666,
         },
     }
 }

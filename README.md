@@ -187,12 +187,18 @@ Capturas reais do **Yasmin OS `v1.0.0-rc.3`** rodando no QEMU (1280×800) usando
 
 | Camada | O que o Yasmin OS implementa do zero em Rust |
 | :--- | :--- |
-| **Kernel & CPU** | AMD64 `no_std`, GDT/TSS/IDT, paginação isolada `CR3` por processo, escalonador preemptivo Ring 3 (100 Hz LAPIC + I/O APIC), SMP multi-core, `FXSAVE/FXRSTOR`, CSPRNG SHA-256. |
+| **Kernel & CPU** | AMD64 `no_std`, GDT/TSS/IDT, paginação isolada `CR3` por processo, escalonador preemptivo Ring 3 (100 Hz LAPIC + I/O APIC), workers SMP nos APs (escalonador Ring 3 ainda no BSP), `FXSAVE/FXRSTOR`, CSPRNG SHA-256. |
 | **Compositor & UI** | Compositor próprio com vidro Aero (desfoque 2 passagens), sombras suaves, temas Claro/Escuro, **Modo Aero Tradicional** e **Modo Tablet (Tela Inicial)**, fonte TrueType Arial e 35+ apps nativos. |
 | **Compatibilidade Linux** | Loader ELF64 estático e dinâmico (`PT_INTERP` / `glibc` oficial `ld-linux-x86-64.so.2` + `libc.so.6`), VFS unificado, `EXT2` streaming zero-heap, threads POSIX (`clone`), `futex`, `epoll`, `execve`, instalador `.deb` e compositor **Wayland (`wayland-0`)** com suporte experimental a **Firefox ESR**, **LibreOffice** e **NetSurf**. |
 | **Compatibilidade Win32** | Loader `PE32+` (`.EXE` e `.DLL` com `.reloc` + IAT), `KERNEL32`, `USER32`, `GDI32`, `ADVAPI32` (Registro persistente) e `WS2_32` (Winsock). |
 | **Rede & Segurança** | Drivers DMA Intel `e1000`/`e1000e` e `VirtIO-Net`, pilha TCP/IP própria (`Ethernet`, `ARP`, `IPv4`, `ICMP`, `UDP/DHCP`, `DNS`, `TCP`), **TLS 1.3** (`embedded-tls`), Firewall integrado e PBKDF2-HMAC-SHA256 nas senhas. |
-| **Armazenamento & Áudio** | `SATA AHCI` DMA 48-bit, `NVMe`, `USB xHCI` (HID + Mass Storage), `FAT32` R/W com LFN, `EXT2`, `exFAT`, instalador gráfico UEFI/GPT em disco real, `Intel AC'97 DMA`, `Intel HDA` e PC Speaker. |
+| **Armazenamento & Áudio** | Enumeração PCI serializada com diagnóstico de BAR, comando e IRQ; allocator DMA comum com páginas alinhadas e zeradas; `SATA AHCI`, `NVMe`, `USB xHCI` (HID + Mass Storage), `FAT32` R/W com LFN, `EXT2`, `exFAT`, instalador gráfico UEFI/GPT em disco real, `Intel AC'97`, `Intel HDA` e PC Speaker. |
+
+### Isolamento por processo e permissões
+
+Os processos Ring 3 recebem UID/GID próprios (aplicativos usam por padrão `1000:1000`; o desktop do kernel usa `0:0`). O VFS aplica bits de leitura, escrita e execução, dono/grupo e ACLs nomeadas; os metadados ficam em `C:\YASMIN\ACL.DB`. `chmod` e `chown` usam essa tabela.
+
+Aplicativos podem reduzir capacidades de forma irreversível pelos syscalls Yasmin: `522` (`yasmin_pledge(mask)`), `523` (`yasmin_unveil(path, perms)`) e `524` (`yasmin_acl_set(path, is_user, id, rwx_bits)`). As capacidades do `pledge` são bits 0–9: `stdio`, `rpath`, `wpath`, `cpath`, `inet`, `proc`, `gui`, `exec`, `device` e `service`. `unveil` aceita caminhos absolutos e permissões `r`, `w` e `x`; caminho vazio bloqueia novas regras. Políticas são herdadas por processos filhos.
 
 > Para detalhes internos do kernel, memória e drivers, consulte [docs/ARQUITETURA.md](docs/ARQUITETURA.md), [docs/ROADMAP.md](docs/ROADMAP.md) e [WALKTHROUGH.md](WALKTHROUGH.md).
 

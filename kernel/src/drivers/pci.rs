@@ -18,6 +18,11 @@ pub struct PciDevice {
     #[allow(dead_code)]
     pub bar0: u32,
     pub bar5: u32,
+    pub bars: [u32; 6],
+    pub command: u16,
+    pub header_type: u8,
+    pub interrupt_line: u8,
+    pub interrupt_pin: u8,
 }
 
 impl PciDevice {
@@ -93,8 +98,9 @@ impl PciDevice {
 }
 
 static PCI_DEVICES: Mutex<Vec<PciDevice>> = Mutex::new(Vec::new());
+static PCI_CONFIG_LOCK: Mutex<()> = Mutex::new(());
 
-pub fn read_u32(bus: u8, dev: u8, func: u8, offset: u8) -> u32 {
+fn read_u32_unlocked(bus: u8, dev: u8, func: u8, offset: u8) -> u32 {
     let addr: u32 = 0x8000_0000
         | ((bus as u32) << 16)
         | ((dev as u32) << 11)
@@ -106,6 +112,11 @@ pub fn read_u32(bus: u8, dev: u8, func: u8, offset: u8) -> u32 {
         cfg_addr.write(addr);
         cfg_data.read()
     }
+}
+
+pub fn read_u32(bus: u8, dev: u8, func: u8, offset: u8) -> u32 {
+    let _guard = PCI_CONFIG_LOCK.lock();
+    read_u32_unlocked(bus, dev, func, offset)
 }
 
 pub fn scan_all() -> usize {
@@ -131,8 +142,16 @@ pub fn scan_all() -> usize {
                 let class_code = ((class_reg >> 24) & 0xFF) as u8;
                 let subclass = ((class_reg >> 16) & 0xFF) as u8;
                 let prog_if = ((class_reg >> 8) & 0xFF) as u8;
-                let bar0 = read_u32(bus as u8, dev, func, 0x10);
-                let bar5 = read_u32(bus as u8, dev, func, 0x24);
+                let header_type = hdr & 0x7F;
+                let bar_count = if header_type == 0 { 6 } else if header_type == 1 { 2 } else { 0 };
+                let mut bars = [0u32; 6];
+                for n in 0..bar_count {
+                    bars[n] = read_u32(bus as u8, dev, func, 0x10 + (n as u8) * 4);
+                }
+                let bar0 = bars[0];
+                let bar5 = bars[5];
+                let command = read_u32(bus as u8, dev, func, 0x04) as u16;
+                let irq = read_u32(bus as u8, dev, func, 0x3C);
 
                 list.push(PciDevice {
                     bus: bus as u8,
@@ -145,6 +164,11 @@ pub fn scan_all() -> usize {
                     prog_if,
                     bar0,
                     bar5,
+                    bars,
+                    command,
+                    header_type,
+                    interrupt_line: irq as u8,
+                    interrupt_pin: (irq >> 8) as u8,
                 });
             }
         }
@@ -175,7 +199,7 @@ pub fn find_intel_e1000() -> Option<PciDevice> {
     PCI_DEVICES.lock().iter().copied().find(|d| d.is_intel_e1000())
 }
 
-pub fn write_u32(bus: u8, dev: u8, func: u8, offset: u8, value: u32) {
+fn write_u32_unlocked(bus: u8, dev: u8, func: u8, offset: u8, value: u32) {
     let addr: u32 = 0x8000_0000
         | ((bus as u32) << 16)
         | ((dev as u32) << 11)
@@ -189,8 +213,18 @@ pub fn write_u32(bus: u8, dev: u8, func: u8, offset: u8, value: u32) {
     }
 }
 
+pub fn write_u32(bus: u8, dev: u8, func: u8, offset: u8, value: u32) {
+    let _guard = PCI_CONFIG_LOCK.lock();
+    write_u32_unlocked(bus, dev, func, offset, value);
+}
+
+fn update_u32(bus: u8, dev: u8, func: u8, offset: u8, update: impl FnOnce(u32) -> u32) {
+    let _guard = PCI_CONFIG_LOCK.lock();
+    let old = read_u32_unlocked(bus, dev, func, offset);
+    write_u32_unlocked(bus, dev, func, offset, update(old));
+}
+
 /// Habilita Memory Space (bit 1) e Bus Master DMA (bit 2) para controladoras como AHCI
 pub fn enable_bus_master(d: &PciDevice) {
-    let cmd = read_u32(d.bus, d.dev, d.func, 0x04);
-    write_u32(d.bus, d.dev, d.func, 0x04, cmd | 0x06);
+    update_u32(d.bus, d.dev, d.func, 0x04, |cmd| cmd | 0x06);
 }

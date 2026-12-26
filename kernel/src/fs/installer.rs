@@ -3,7 +3,7 @@
 //! - Provisiona `C:\YASMIN`, `C:\WINDOWS\SYSTEM32`, `C:\LINUX`, `C:\USERS\PEDRO` e `C:\ETC`!
 
 use alloc::format;
-use alloc::string::String;
+use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 use sha2::{Digest, Sha256};
 use spin::Mutex;
@@ -46,6 +46,21 @@ pub fn register_boot_modules(
 }
 
 static TARGET: Mutex<Option<u64>> = Mutex::new(None);
+static BOOT_SLOT: Mutex<Option<u8>> = Mutex::new(None);
+
+pub fn register_boot_slot(slot: u8) {
+    if slot == 1 || slot == 2 {
+        *BOOT_SLOT.lock() = Some(slot);
+    }
+}
+
+fn installed_config(default_slot: u8, _include_root_target: bool) -> String {
+    let mut cfg = include_str!("../../../boot/installed.conf").to_string();
+    if default_slot == 2 {
+        cfg = cfg.replace("default_entry: 1", "default_entry: 2");
+    }
+    cfg
+}
 
 pub fn register_boot_target(bytes: &[u8]) {
     *TARGET.lock() = core::str::from_utf8(bytes).ok().and_then(|s| s.trim().parse().ok());
@@ -53,6 +68,35 @@ pub fn register_boot_target(bytes: &[u8]) {
 
 pub fn boot_target() -> Option<u64> {
     *TARGET.lock()
+}
+
+/// Confirma a inicialização do slot ativo depois que o desktop ficou pronto.
+/// Os dois registros só avançam quando ambos podem ser relidos corretamente.
+pub fn confirm_boot_slot() {
+    let Some(slot) = *BOOT_SLOT.lock() else { return; };
+    let parts = partition::scan_disk();
+    let Some(efi) = parts.iter().find(|p| p.is_fat32 && (p.type_name.contains("EFI") || p.name.contains("EFI"))) else { return; };
+    let Some(vol) = fat32::mount_partition(efi) else { return; };
+    let mut pending = None;
+    for name in ["OTA0.CFG", "OTA1.CFG"] {
+        let Some(entry) = vol.find_entry(vol.root_cluster, name) else { continue; };
+        let Ok(bytes) = vol.read_file(&entry, 256) else { continue; };
+        let Ok(record) = core::str::from_utf8(&bytes) else { continue; };
+        let fields: Vec<&str> = record.trim().split('|').collect();
+        if fields.len() == 5 && fields[0] == "YASOTA1" && fields[1] == "PENDING"
+            && fields[3].parse::<u8>().ok() == Some(slot)
+        {
+            pending = Some((fields[2], fields[3], fields[4]));
+            break;
+        }
+    }
+    let Some((previous, current, hash)) = pending else { return; };
+    let record = format!("YASOTA1|CONFIRMED|{}|{}|{}\n", previous, current, hash);
+    for name in ["OTA0.CFG", "OTA1.CFG"] {
+        if fat32::write_volume_files(&vol, &[(&[], name, record.as_bytes())]).is_err() { return; }
+        let Some(entry) = vol.find_entry(vol.root_cluster, name) else { return; };
+        if vol.read_file(&entry, 256).ok().as_deref() != Some(record.as_bytes()) { return; }
+    }
 }
 
 pub fn is_esp(p: &partition::Partition) -> bool {
@@ -244,10 +288,11 @@ where
 
     on_progress("Preparando a inicialização", 52);
     let target = format!("{}", system_lba);
-    let cfg = concat!(include_str!("../../../boot/installed.conf"), "    module_path: boot():/YASROOT.CFG\n");
+    let cfg = installed_config(1, true);
     fat32::write_volume_files(&efi_vol, &[
         (&[], "YASROOT.CFG", target.as_bytes()),
-        (&["boot"], "YASMIN.ELF", kernel),
+        (&["boot"], "YASMINA.ELF", kernel),
+        (&["boot"], "YASMINB.ELF", kernel),
         (&["boot", "limine"], "limine.conf", cfg.as_bytes()),
         (&[], "limine.conf", cfg.as_bytes()),
         (&["EFI", "BOOT"], "BOOTX64.EFI", boot),
@@ -365,12 +410,16 @@ pub fn install_system_layout() -> Result<Vec<String>, &'static str> {
                     return Err("A EFI já possui outro carregador. Abortando atualização OTA.");
                 }
             }
-            let hd_cfg_with_root = concat!(include_str!("../../../boot/installed.conf"), "    module_path: boot():/YASROOT.CFG\n");
-            let hd_cfg = if efi_vol.find_entry(efi_vol.root_cluster, "YASROOT.CFG").is_some() {
-                hd_cfg_with_root.as_bytes()
-            } else {
-                include_bytes!("../../../boot/installed.conf")
-            };
+            let has_root_target = efi_vol.find_entry(efi_vol.root_cluster, "YASROOT.CFG").is_some();
+            let cfg_entry = efi_vol.find_entry(efi_vol.root_cluster, "limine.conf")
+                .or_else(|| efi_vol.find_entry(efi_vol.root_cluster, "boot")
+                    .filter(|e| e.is_dir)
+                    .and_then(|d| efi_vol.find_entry(d.first_cluster, "limine.conf")));
+            let current_cfg = cfg_entry.as_ref()
+                .and_then(|e| efi_vol.read_file(e, 16 * 1024).ok())
+                .and_then(|b| core::str::from_utf8(&b).ok().map(String::from));
+            let active_slot = (*BOOT_SLOT.lock()).unwrap_or(1);
+            let target_slot = if active_slot == 1 { 2 } else { 1 };
             let efi_hash = Sha256::digest(b_efi);
             let kern_hash = Sha256::digest(b_kern);
             let mut kern_hex = String::with_capacity(64);
@@ -398,18 +447,63 @@ pub fn install_system_layout() -> Result<Vec<String>, &'static str> {
                 &kern_hex[..16],
                 efi_hex
             ));
-            let cfg_final: [(&[&str], &str, &[u8]); 4] = [
-                (&["EFI", "BOOT"], "BOOTX64.EFI", b_efi),
-                (&["boot"], "YASMIN.ELF", b_kern),
-                (&["boot", "limine"], "limine.conf", hd_cfg),
-                (&[], "limine.conf", hd_cfg),
+            // Journal PREPARED em dois arquivos alternados antes de tocar no boot config.
+            // FAT32 grava uma cadeia nova e só então troca a entrada do diretório.
+            let boot_dir = efi_vol.find_entry(efi_vol.root_cluster, "boot")
+                .filter(|e| e.is_dir).ok_or("Diretório boot ausente na EFI.")?.first_cluster;
+            let has_ab_slots = efi_vol.find_entry(boot_dir, "YASMINA.ELF").is_some()
+                || efi_vol.find_entry(boot_dir, "YASMINB.ELF").is_some();
+            if !has_ab_slots {
+                if let Some(legacy) = efi_vol.find_entry(boot_dir, "YASMIN.ELF") {
+                    let old_kernel = efi_vol.read_file(&legacy, legacy.size as usize)?;
+                    fat32::write_volume_files(
+                        &efi_vol,
+                        &[(&["boot"], "YASMINA.ELF", old_kernel.as_slice())],
+                    )?;
+                    let saved = efi_vol.find_entry(boot_dir, "YASMINA.ELF").ok_or("Kernel anterior não foi preservado no slot A.")?;
+                    if efi_vol.read_file(&saved, old_kernel.len())? != old_kernel {
+                        return Err("Falha ao preservar o kernel anterior no slot A.");
+                    }
+                }
+            }
+            let slot_name = if target_slot == 1 { "YASMINA.ELF" } else { "YASMINB.ELF" };
+            fat32::write_volume_files(&efi_vol, &[(&["boot"], slot_name, b_kern)])?;
+            let slot_entry = efi_vol.find_entry(boot_dir, slot_name)
+                .ok_or("Kernel do slot não apareceu após gravação.")?;
+            let slot_bytes = efi_vol.read_file(&slot_entry, b_kern.len())?;
+            if slot_bytes != b_kern {
+                return Err("Verificação de leitura do kernel A/B falhou; configuração de boot preservada.");
+            }
+            let mut journal = format!("YASOTA1|PREPARED|{}|{}|{}\n", active_slot, target_slot, kern_hex);
+            for name in ["OTA0.CFG", "OTA1.CFG"] {
+                fat32::write_volume_files(&efi_vol, &[(&[], name, journal.as_bytes())])?;
+                let ent = efi_vol.find_entry(efi_vol.root_cluster, name).ok_or("Diário OTA não foi gravado.")?;
+                if efi_vol.read_file(&ent, 256)? != journal.as_bytes() {
+                    return Err("Verificação do diário OTA falhou; slot anterior continua selecionado.");
+                }
+            }
+            let mut cfg = current_cfg.unwrap_or_else(|| installed_config(active_slot, has_root_target));
+            if !cfg.contains("YASMINA.ELF") || !cfg.contains("YASMINB.ELF") {
+                cfg = installed_config(active_slot, has_root_target);
+            }
+            cfg = if target_slot == 2 {
+                cfg.replace("default_entry: 1", "default_entry: 2")
+            } else {
+                cfg.replace("default_entry: 2", "default_entry: 1")
+            };
+            let cfg_final: [(&[&str], &str, &[u8]); 2] = [
+                (&["boot", "limine"], "limine.conf", cfg.as_bytes()),
+                (&[], "limine.conf", cfg.as_bytes()),
             ];
             fat32::write_files_to_partition(efi.first_lba, &cfg_final)?;
+            journal = format!("YASOTA1|PENDING|{}|{}|{}\n", active_slot, target_slot, kern_hex);
+            for name in ["OTA0.CFG", "OTA1.CFG"] {
+                fat32::write_volume_files(&efi_vol, &[(&[], name, journal.as_bytes())])?;
+            }
             log.push(format!(
-                "[UEFI EFI] BOOTX64.EFI ({} KB) + YASMIN.ELF ({} KB) + limine.conf gravados na particao #{}!",
-                b_efi.len() / 1024,
-                b_kern.len() / 1024,
-                efi.index
+                "[UEFI EFI] Slot {} preparado e selecionado; slot {} preservado para recuperação. Bootloader mantido.",
+                if target_slot == 1 { "A" } else { "B" },
+                if active_slot == 1 { "A" } else { "B" }
             ));
         } else {
             log.push(String::from("[UEFI EFI] Modulos de boot nao carregados pela ISO; pulando gravacao EFI."));
