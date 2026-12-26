@@ -855,27 +855,36 @@ impl Desktop {
             return;
         }
         let ids = self.taskbar_order.clone();
+        let modern = self.is_hyper() || self.is_aurora();
+        let pal = self.ui_palette();
         for i in 0..4 {
             let r = self.workspace_tiles(i);
-            self.fill_rect(
-                r.x,
-                r.y,
-                r.w,
-                r.h,
-                if self.active_workspace as usize == i {
-                    (103, 199, 255)
-                } else {
-                    (159, 196, 225)
-                },
-            );
-            self.fill_vgrad(
-                r.x + 1,
-                r.y + 1,
-                r.w - 2,
-                r.h - 2,
-                (47, 81, 114),
-                (18, 37, 60),
-            );
+            if modern {
+                let rad = if self.is_hyper() { 14 } else { 8 };
+                let border = if self.active_workspace as usize == i { pal.accent } else { pal.border };
+                self.fill_aurora_round_rect(r.x, r.y, r.w, r.h, border, 240, rad);
+                self.fill_aurora_round_rect(r.x + 2, r.y + 2, r.w - 4, r.h - 4, pal.surface, 238, rad.saturating_sub(2));
+            } else {
+                self.fill_rect(
+                    r.x,
+                    r.y,
+                    r.w,
+                    r.h,
+                    if self.active_workspace as usize == i {
+                        (103, 199, 255)
+                    } else {
+                        (159, 196, 225)
+                    },
+                );
+                self.fill_vgrad(
+                    r.x + 1,
+                    r.y + 1,
+                    r.w - 2,
+                    r.h - 2,
+                    (47, 81, 114),
+                    (18, 37, 60),
+                );
+            }
             self.draw_text_shadow_bold(
                 r.x + 9,
                 r.y + 7,

@@ -1819,8 +1819,10 @@ impl Desktop {
                     self.draw_window(id, sh);
                 }
             }
+            self.draw_snap_preview();
             self.draw_hyper_top_bar();
             self.draw_hyper_dock();
+            self.draw_workspace_overview();
             if self.menu_open { self.draw_hyper_drawer(); }
             if self.hyper_quick_open { self.draw_hyper_quick_settings(); }
             if self.hyper_notif_open { self.draw_hyper_notifications(); }

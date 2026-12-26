@@ -140,6 +140,16 @@ impl Desktop {
             self.fill_aurora_round_rect(118, 10, 8, 8, pal.accent, 255, 4);
         }
 
+        // Center Workspace Overview pill ("Áreas")
+        let ov_w = 72usize;
+        let ov_x = (w.saturating_sub(ov_w)) / 2;
+        let ov_hot = self.visual.overview || (self.cursor_x >= ov_x && self.cursor_x < ov_x + ov_w && self.cursor_y < HYPER_TOP_H);
+        if ov_hot {
+            self.fill_aurora_round_rect(ov_x, 4, ov_w, HYPER_TOP_H - 8, if self.visual.overview { pal.accent_soft } else { (46, 52, 76) }, 228, 10);
+        }
+        let ov_lbl = format!("Área {}", self.active_workspace + 1);
+        self.draw_text_bold(ov_x + 16, 7, &ov_lbl, 11, (226, 232, 248), 52);
+
         // Right status pill (click opens Quick Settings)
         let pill_w = 132usize;
         let pill_x = w.saturating_sub(pill_w + 10);
@@ -601,6 +611,16 @@ impl Desktop {
             }
             if mx >= self.width.saturating_sub(148) {
                 self.hyper_quick_open = !self.hyper_quick_open;
+                self.hyper_notif_open = false;
+                self.menu_open = false;
+                self.redraw_all(sh);
+                return Some(ClickAction::None);
+            }
+            let ov_w = 72usize;
+            let ov_x = (self.width.saturating_sub(ov_w)) / 2;
+            if mx >= ov_x && mx < ov_x + ov_w {
+                self.visual.overview = !self.visual.overview;
+                self.hyper_quick_open = false;
                 self.hyper_notif_open = false;
                 self.menu_open = false;
                 self.redraw_all(sh);

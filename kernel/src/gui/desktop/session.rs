@@ -116,14 +116,28 @@ impl Desktop {
     pub(super) fn draw_snap_preview(&mut self) {
         let Some(zone) = self.snap_preview else { return; };
         let work_w = self.width.saturating_sub(self.sidebar_w);
+        let top_y = if self.is_hyper() { super::hyper::HYPER_TOP_H + 6 } else { 4 };
+        let bot_y = if self.is_hyper() {
+            self.height.saturating_sub(super::hyper::HYPER_DOCK_H + super::hyper::HYPER_DOCK_MARGIN_B + 8)
+        } else {
+            self.bar_y.saturating_sub(4)
+        };
+        let avail_h = bot_y.saturating_sub(top_y);
         let (x, y, w, h): (usize, usize, usize, usize) = match zone {
-            SnapZone::Top => (4, 4, work_w.saturating_sub(8), self.bar_y.saturating_sub(8)),
-            SnapZone::Left => (4, 4, (work_w / 2).saturating_sub(6), self.bar_y.saturating_sub(8)),
+            SnapZone::Top => (6, top_y, work_w.saturating_sub(12), avail_h),
+            SnapZone::Left => (6, top_y, (work_w / 2).saturating_sub(9), avail_h),
             SnapZone::Right => {
                 let half = work_w / 2;
-                (half + 2, 4, work_w.saturating_sub(half + 6), self.bar_y.saturating_sub(8))
+                (half + 3, top_y, work_w.saturating_sub(half + 9), avail_h)
             }
         };
+        if self.is_hyper() || self.is_aurora() {
+            let pal = self.ui_palette();
+            let rad = if self.is_hyper() { 16 } else { 8 };
+            self.fill_aurora_round_rect(x, y, w, h, pal.accent, 64, rad);
+            self.fill_aurora_round_rect(x + 2, y + 2, w.saturating_sub(4), h.saturating_sub(4), pal.accent_soft, 48, rad.saturating_sub(2));
+            return;
+        }
         // Brilho externo ciano + preenchimento translúcido estilo Aero Snap
         self.fill_rect_alpha(x.saturating_sub(2), y.saturating_sub(2), w + 4, h + 4, (96, 206, 255), 55);
         self.fill_rect_alpha(x, y, w, h, (164, 218, 255), 74);
