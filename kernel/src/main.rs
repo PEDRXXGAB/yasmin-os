@@ -298,7 +298,7 @@ pub unsafe extern "C" fn kmain() -> ! {
                 continue;
             }
             if matches!(ev, KeyEvent::Char('\0')) { continue; }
-            if desktop.handle_serenity_key(ev, &sh) || desktop.handle_extra_key(ev, &sh) { continue; }
+            if desktop.handle_serenity_key(ev, &sh) || desktop.handle_extra_key(ev, &sh) || desktop.handle_dev_center_key(ev, &sh) { continue; }
             if desktop.sidebar_key(ev,&sh) || desktop.handle_tray_popup_key(ev,&sh) || desktop.files_key(ev,&mut sh){continue;}
             if desktop.screen_mode == gui::desktop::ScreenMode::Desktop {
                 match ev {

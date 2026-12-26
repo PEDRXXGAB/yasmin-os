@@ -67,6 +67,9 @@ impl Desktop {
             "charmap" | "charactermap" | "mapa" => { self.open_extra_tool(super::serenity_extra::ExtraTab::CharacterMap, sh); ClickAction::None }
             "3d" | "3dviewer" | "viewer3d" | "obj" => { self.open_extra_tool(super::serenity_extra::ExtraTab::Viewer3D, sh); ClickAction::None }
             "font" | "fonteditor" | "fonte" => { self.open_extra_tool(super::serenity_extra::ExtraTab::FontEditor, sh); ClickAction::None }
+            "dev" | "devcenter" | "puter" | "kv" | "kvstore" => { self.open_dev_center(super::puter_pack::DevTab::KvStore, sh); ClickAction::None }
+            "sdk" | "syscalls" => { self.open_dev_center(super::puter_pack::DevTab::SdkSyscalls, sh); ClickAction::None }
+            "whoami" => { self.open_dev_center(super::puter_pack::DevTab::SessionInfo, sh); ClickAction::None }
             "taskmgr" | "taskmgr.exe" => { self.open_or_focus(WindowId::TaskManager, sh); ClickAction::None }
             "resmon" | "resmon.exe" => { self.open_or_focus(WindowId::ResMon, sh); ClickAction::None }
             "cmd" | "prompt" => { self.open_or_focus(WindowId::Console, sh); ClickAction::None }
