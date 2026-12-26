@@ -452,6 +452,16 @@ impl Desktop {
             .sum()
     }
 
+    pub(super) fn preview_cache_count(&self) -> usize {
+        self.aero.previews.iter().filter(|p| !p.pixels.is_empty()).count()
+    }
+
+    pub(super) fn clear_preview_cache(&mut self) {
+        for p in &mut self.aero.previews {
+            *p = Preview::default();
+        }
+    }
+
     pub(super) fn thumbnail_dimensions(&self, id: WindowId, w: usize, h: usize) -> Option<(usize, usize)> {
         let thumb = &self.aero.previews[id.index()];
         (!thumb.pixels.is_empty()).then(|| fit_preview(thumb.width,thumb.height,w,h))

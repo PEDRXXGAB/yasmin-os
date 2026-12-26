@@ -211,7 +211,7 @@ impl Desktop {
             RegistryTab::Thumbnails => {
                 self.draw_text_bold(bx + 14, by + 12, "Cache Unificado de Miniaturas (RAM)", 13, pal.text, bw - 28);
                 let cache_kb = self.preview_cache_bytes() / 1024;
-                let count = self.aero.previews.len();
+                let count = self.preview_cache_count();
                 self.fill_rect(bx + 14, by + 44, bw - 28, 76, pal.window_bg);
                 self.fill_rect(bx + 14, by + 44, 4, 76, pal.accent);
                 self.draw_text_bold(bx + 28, by + 56, &format!("Miniaturas em cache: {count}"), 12, pal.text, bw - 56);
@@ -299,7 +299,7 @@ impl Desktop {
             let bx = r.x + 14;
             let by = r.y + 68;
             if mx >= bx + 14 && mx < bx + 182 && my >= by + 142 && my < by + 170 {
-                self.aero.previews.clear();
+                self.clear_preview_cache();
                 self.redraw_all(sh);
             }
         }
