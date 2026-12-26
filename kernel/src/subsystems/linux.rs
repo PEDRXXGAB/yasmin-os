@@ -978,6 +978,9 @@ fn load_elf_image(name: &str, elf: &[u8], args: &[&str], env: Option<&[&str]>) -
             "MOZ_DISABLE_GMP_SANDBOX=1",
             "MOZ_DISABLE_RDD_SANDBOX=1",
             "MOZ_DISABLE_SOCKET_PROCESS_SANDBOX=1",
+            "MOZ_DISABLE_GPU_SANDBOX=1",
+            "MOZ_DISABLE_SANDBOX=1",
+            "LIBGL_ALWAYS_SOFTWARE=1",
             "MOZ_FORCE_DISABLE_E10S=1",
             "NO_AT_BRIDGE=1",
             if name=="firefox" {"HOME=/home/yasmin"}else{"HOME=/rootfs"},
@@ -1841,8 +1844,24 @@ pub fn handle_syscall(regs: &mut SyscallRegs) -> i64 {
             }
         }
 
-        // SYS_madvise(28) | SYS_prctl(157) | SYS_setsid(112)
-        28 | 157 | 112 => 0,
+        // SYS_madvise(28) | SYS_setsid(112)
+        28 | 112 => 0,
+        // SYS_prctl(157): handle PR_SET_NAME / PR_GET_NAME / PR_SET_NO_NEW_PRIVS / PR_GET_NO_NEW_PRIVS
+        157 => {
+            let opt = regs.rdi as i32;
+            match opt {
+                16 => {
+                    // PR_GET_NAME: write up to 15 bytes + NUL from task name
+                    let name = sched::current_name();
+                    let mut buf = [0u8; 16];
+                    let n = name.len().min(15);
+                    buf[..n].copy_from_slice(&name.as_bytes()[..n]);
+                    if uaccess::write_bytes(regs.rsi, &buf) { 0 } else { EFAULT }
+                }
+                39 => 1, // PR_GET_NO_NEW_PRIVS
+                _ => 0,  // PR_SET_NAME(15), PR_SET_NO_NEW_PRIVS(38), others
+            }
+        }
         95 => 0o022,
         110 | 111 => 1,
 

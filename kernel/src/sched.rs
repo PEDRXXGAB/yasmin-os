@@ -1001,6 +1001,11 @@ pub fn current_pid() -> u64 {
     sched.tasks[sched.current].pid
 }
 
+pub fn current_name() -> String {
+    let sched = SCHED.lock();
+    sched.tasks[sched.current].name.clone()
+}
+
 pub fn current_win_slot() -> Option<usize> {
     let sched = SCHED.lock();
     sched.tasks[sched.current].win_slot
