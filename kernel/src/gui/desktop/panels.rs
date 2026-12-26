@@ -507,6 +507,21 @@ impl Desktop {
             }
         }
         let builtins = [
+            ("SpaceAnalyzer (Analisador de Disco)", "@SPACE"),
+            ("CrashReporter (Falhas Ring 3)", "@CRASH"),
+            ("ThemeEditor (Editor de Temas)", "@THEMEEDITOR"),
+            ("Sobre & Ajuda (About / Help)", "@ABOUT"),
+            ("LaunchServer (Associacoes)", "@LAUNCHSERVER"),
+            ("Pledge & Unveil (Sandbox)", "@PLEDGE"),
+            ("SpiceAgent & SSHServer", "@SPICESSH"),
+            ("CharacterMap (Mapa de Caracteres)", "@CHARMAP"),
+            ("3D Viewer (Cubo/Piramide/Octaedro)", "@VIEWER3D"),
+            ("FontEditor (Bitmap 8x8)", "@FONTEDITOR"),
+            ("Dev Center / KV Store (Puter)", "@DEVCENTER"),
+            ("Apps Instalados (Registro)", "@APPSREG"),
+            ("File Watcher (Monitor FAT32)", "@WATCHER"),
+            ("Miniaturas & Cache RAM", "@THUMBS"),
+            ("Servicos (serverInfo) & Drop Zone", "@SERVICES"),
             ("Yasmin Assistant (AI Local)", "@ASSISTANT"),
             ("Yasmin Firewall & Monitor", "@FIREWALL"),
             ("Tetris Aero (Jogo ELF64)", "TETRIS.ELF"),
@@ -700,6 +715,21 @@ impl Desktop {
             return ClickAction::None;
         }
         match target {
+            "@SPACE" => { self.open_serenity_tool(super::serenity_pack::SerenityTab::SpaceAnalyzer, sh); ClickAction::None }
+            "@CRASH" => { self.open_serenity_tool(super::serenity_pack::SerenityTab::CrashReporter, sh); ClickAction::None }
+            "@THEMEEDITOR" => { self.open_serenity_tool(super::serenity_pack::SerenityTab::ThemeEditor, sh); ClickAction::None }
+            "@ABOUT" => { self.open_serenity_tool(super::serenity_pack::SerenityTab::AboutHelp, sh); ClickAction::None }
+            "@LAUNCHSERVER" => { self.open_serenity_tool(super::serenity_pack::SerenityTab::LaunchServer, sh); ClickAction::None }
+            "@PLEDGE" => { self.open_extra_tool(super::serenity_extra::ExtraTab::PledgeUnveil, sh); ClickAction::None }
+            "@SPICESSH" => { self.open_extra_tool(super::serenity_extra::ExtraTab::SpiceSsh, sh); ClickAction::None }
+            "@CHARMAP" => { self.open_extra_tool(super::serenity_extra::ExtraTab::CharacterMap, sh); ClickAction::None }
+            "@VIEWER3D" => { self.open_extra_tool(super::serenity_extra::ExtraTab::Viewer3D, sh); ClickAction::None }
+            "@FONTEDITOR" => { self.open_extra_tool(super::serenity_extra::ExtraTab::FontEditor, sh); ClickAction::None }
+            "@DEVCENTER" => { self.open_dev_center(super::puter_pack::DevTab::KvStore, sh); ClickAction::None }
+            "@APPSREG" => { self.open_puter_registry(super::puter_registry::RegistryTab::InstalledApps, sh); ClickAction::None }
+            "@WATCHER" => { self.open_puter_registry(super::puter_registry::RegistryTab::FileWatcher, sh); ClickAction::None }
+            "@THUMBS" => { self.open_puter_registry(super::puter_registry::RegistryTab::Thumbnails, sh); ClickAction::None }
+            "@SERVICES" => { self.open_puter_registry(super::puter_registry::RegistryTab::ServicesDrop, sh); ClickAction::None }
             "@INTERNET" | "@FIREFOX" => self.launch_internet(sh),
             "@NETSURF" => {
                 if self.focus_running_app(&["netsurf-gtk", "netsurf-fb", "netsurf"], sh) {
