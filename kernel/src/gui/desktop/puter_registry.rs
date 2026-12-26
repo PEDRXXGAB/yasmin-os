@@ -31,6 +31,7 @@ pub const UNIFIED_APPS: [(&str, &str, &str); 12] = [
 pub(super) enum RegistryTab {
     InstalledApps,
     FileWatcher,
+    Thumbnails,
 }
 
 pub(super) struct RegistryState {
@@ -117,6 +118,7 @@ impl Desktop {
             match tab {
                 RegistryTab::InstalledApps => "Registro Unificado de Apps (installedApps)",
                 RegistryTab::FileWatcher => "File Watcher — Monitor de Arquivos (devWatcher)",
+                RegistryTab::Thumbnails => "Servico de Miniaturas (thumbnails)",
             },
             13,
             pal.text,
@@ -130,12 +132,13 @@ impl Desktop {
         }
         self.draw_text_bold(cx + 7, cy + 3, "X", 11, if chov { (255, 255, 255) } else { pal.text }, 14);
 
-        // 2 Tabs
+        // 3 Tabs
         let ty = r.y + 34;
-        let tw = (r.w - 16) / 2;
+        let tw = (r.w - 16) / 3;
         for (i, (t, lbl)) in [
             (RegistryTab::InstalledApps, "Apps Instalados"),
             (RegistryTab::FileWatcher, "File Watcher"),
+            (RegistryTab::Thumbnails, "Miniaturas"),
         ]
         .iter()
         .enumerate()
@@ -201,6 +204,19 @@ impl Desktop {
                 self.fill_rect(bx + 174, ay, 120, 26, pal.border);
                 self.draw_text_bold(bx + 196, ay + 6, "Limpar Log", 11, pal.text, 88);
             }
+            RegistryTab::Thumbnails => {
+                self.draw_text_bold(bx + 14, by + 12, "Cache Unificado de Miniaturas (RAM)", 13, pal.text, bw - 28);
+                let cache_kb = self.preview_cache_bytes() / 1024;
+                let count = self.aero.previews.len();
+                self.fill_rect(bx + 14, by + 44, bw - 28, 76, pal.window_bg);
+                self.fill_rect(bx + 14, by + 44, 4, 76, pal.accent);
+                self.draw_text_bold(bx + 28, by + 56, &format!("Miniaturas em cache: {count}"), 12, pal.text, bw - 56);
+                self.draw_text_aa(bx + 28, by + 80, &format!("Memoria RAM alocada: {cache_kb} KB  (Aero Peek / Explorador)"), 11, pal.text_muted, bw - 56);
+                let ay = by + 142;
+                self.fill_rect(bx + 14, ay, 168, 28, pal.accent);
+                self.draw_text_bold(bx + 28, ay + 7, "Limpar Cache Agora", 11, (255, 255, 255), 144);
+                self.draw_text_aa(bx + 14, ay + 42, "O cache e reconstruido automaticamente ao abrir janelas ou prever apps.", 10, pal.text_muted, bw - 28);
+            }
         }
     }
 
@@ -220,7 +236,7 @@ impl Desktop {
             return true;
         }
         let ty = r.y + 34;
-        let tw = (r.w - 16) / 2;
+        let tw = (r.w - 16) / 3;
         if my >= ty && my < ty + 24 {
             if mx >= r.x + 8 && mx < r.x + 8 + tw - 4 {
                 self.open_puter_registry(RegistryTab::InstalledApps, sh);
@@ -229,6 +245,18 @@ impl Desktop {
             if mx >= r.x + 8 + tw && mx < r.x + 8 + tw * 2 - 4 {
                 self.open_puter_registry(RegistryTab::FileWatcher, sh);
                 return true;
+            }
+            if mx >= r.x + 8 + tw * 2 && mx < r.x + 8 + tw * 3 - 4 {
+                self.open_puter_registry(RegistryTab::Thumbnails, sh);
+                return true;
+            }
+        }
+        if tab == RegistryTab::Thumbnails {
+            let bx = r.x + 14;
+            let by = r.y + 68;
+            if mx >= bx + 14 && mx < bx + 182 && my >= by + 142 && my < by + 170 {
+                self.aero.previews.clear();
+                self.redraw_all(sh);
             }
         }
         if tab == RegistryTab::FileWatcher {
@@ -266,7 +294,8 @@ impl Desktop {
             KeyEvent::Tab => {
                 let next = match tab {
                     RegistryTab::InstalledApps => RegistryTab::FileWatcher,
-                    RegistryTab::FileWatcher => RegistryTab::InstalledApps,
+                    RegistryTab::FileWatcher => RegistryTab::Thumbnails,
+                    RegistryTab::Thumbnails => RegistryTab::InstalledApps,
                 };
                 self.open_puter_registry(next, sh);
             }

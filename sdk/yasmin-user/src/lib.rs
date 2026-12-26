@@ -117,3 +117,49 @@ pub fn play_tone(freq_hz: u32, duration_ms: u32) {
 pub fn tcp_accept(local_port: u16, timeout_ms: u64) -> i64 {
     unsafe { syscall2(517, local_port as u64, timeout_ms) }
 }
+
+// ---- Puter-inspired App SDK Helpers ----
+
+/// Caminho padrao do banco Key-Value unificado do Yasmin OS.
+pub const KV_STORE_PATH: &str = "C:\\YASMIN\\KV.INI";
+
+/// Escreve uma linha no stdout (fd=1).
+pub fn println(msg: &str) {
+    write_stdout(msg);
+    write_stdout("\n");
+}
+
+/// Desenha um card simples com borda 1px (RGB 0xRRGGBB).
+pub fn draw_card(x: i32, y: i32, w: i32, h: i32, border_rgb: u32, fill_rgb: u32) {
+    fill_rect(x, y, w, h, border_rgb);
+    if w > 2 && h > 2 {
+        fill_rect(x + 1, y + 1, w - 2, h - 2, fill_rgb);
+    }
+}
+
+/// Builder ergonomico para abrir janelas no compositor Aero / Aurora.
+pub struct WindowBuilder<'a> {
+    title_cstr: &'a [u8],
+    width: u32,
+    height: u32,
+}
+
+impl<'a> WindowBuilder<'a> {
+    pub const fn new(title_cstr: &'a [u8]) -> Self {
+        Self {
+            title_cstr,
+            width: 480,
+            height: 320,
+        }
+    }
+
+    pub const fn size(mut self, width: u32, height: u32) -> Self {
+        self.width = width;
+        self.height = height;
+        self
+    }
+
+    pub fn open(self) -> bool {
+        create_window(self.title_cstr, self.width, self.height)
+    }
+}

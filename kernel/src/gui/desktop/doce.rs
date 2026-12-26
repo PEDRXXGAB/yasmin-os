@@ -74,6 +74,7 @@ impl Desktop {
             "ai" | "ia" | "aimodels" | "ollama-mon" => { self.open_dev_center(super::puter_pack::DevTab::AiModels, sh); ClickAction::None }
             "apps" | "registro" | "installed" => { self.open_puter_registry(super::puter_registry::RegistryTab::InstalledApps, sh); ClickAction::None }
             "watcher" | "devwatcher" => { self.open_puter_registry(super::puter_registry::RegistryTab::FileWatcher, sh); ClickAction::None }
+            "thumbs" | "miniaturas" | "cache" => { self.open_puter_registry(super::puter_registry::RegistryTab::Thumbnails, sh); ClickAction::None }
             "taskmgr" | "taskmgr.exe" => { self.open_or_focus(WindowId::TaskManager, sh); ClickAction::None }
             "resmon" | "resmon.exe" => { self.open_or_focus(WindowId::ResMon, sh); ClickAction::None }
             "cmd" | "prompt" => { self.open_or_focus(WindowId::Console, sh); ClickAction::None }
