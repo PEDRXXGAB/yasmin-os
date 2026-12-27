@@ -313,7 +313,7 @@ pub fn aurora_wallpaper_pixel(x: usize, y: usize, w: usize, h: usize) -> (u8, u8
     crate::gui::gfx::lerp_rgb(color, (6, 10, 22), shade)
 }
 
-/// 4 Material You dynamic presets for the Hyper (Googlebook OS) shell.
+/// 8 Material You dynamic presets for the Hyper (Googlebook OS) shell (#71).
 /// Tuple: (label, accent, hover, soft_dark, bg_top, bg_bot, ribbon_a, ribbon_b, ribbon_c).
 pub const HYPER_THEMES: [(
     &str,
@@ -325,11 +325,15 @@ pub const HYPER_THEMES: [(
     (u8, u8, u8),
     (u8, u8, u8),
     (u8, u8, u8),
-); 4] = [
+); 8] = [
     ("Prismático", (158, 178, 255), (186, 200, 255), (56, 68, 112), (8, 12, 28), (18, 26, 56), (36, 92, 232), (38, 198, 218), (244, 152, 62)),
     ("Oceano", (120, 224, 240), (156, 236, 248), (34, 82, 102), (6, 16, 26), (12, 42, 64), (16, 98, 152), (32, 198, 214), (96, 236, 198)),
     ("Lavanda", (198, 164, 255), (218, 192, 255), (72, 50, 116), (14, 10, 28), (36, 20, 62), (96, 56, 206), (168, 92, 236), (236, 118, 192)),
     ("Sunset", (255, 182, 132), (255, 206, 168), (102, 58, 42), (18, 10, 22), (48, 20, 32), (168, 56, 78), (238, 116, 58), (252, 196, 76)),
+    ("Esmeralda", (102, 224, 162), (138, 238, 188), (28, 78, 58), (6, 18, 14), (14, 42, 32), (18, 122, 86), (42, 198, 142), (148, 236, 182)),
+    ("Grafite", (184, 196, 216), (208, 218, 234), (58, 64, 78), (12, 14, 18), (28, 32, 40), (62, 72, 92), (112, 126, 152), (168, 180, 202)),
+    ("Aurora", (92, 214, 242), (132, 228, 248), (36, 76, 102), (8, 14, 30), (20, 28, 60), (42, 148, 212), (118, 88, 212), (62, 224, 196)),
+    ("Âmbar", (252, 204, 112), (255, 220, 152), (96, 72, 34), (18, 14, 8), (42, 30, 16), (176, 98, 28), (236, 162, 48), (254, 222, 118)),
 ];
 
 /// Procedural Googlebook OS-inspired Hyper wallpaper with dynamic Material You theme variant.
@@ -383,7 +387,20 @@ pub fn hyper_wallpaper_pixel_variant(x: usize, y: usize, w: usize, h: usize, var
         let shade = (140 - edge) * 34 / 140;
         color = crate::gui::gfx::lerp_rgb(color, (4, 6, 16), shade);
     }
-    color
+
+    // #74: Lightweight 4x4 Bayer ordered dithering to eliminate smooth gradient banding
+    const BAYER4: [i16; 16] = [
+        -3, 1, -2, 2,
+        3, -1, 4, 0,
+        -2, 2, -3, 1,
+        4, 0, 3, -1,
+    ];
+    let d = BAYER4[(y & 3) * 4 + (x & 3)] / 2;
+    (
+        (color.0 as i16 + d).clamp(0, 255) as u8,
+        (color.1 as i16 + d).clamp(0, 255) as u8,
+        (color.2 as i16 + d).clamp(0, 255) as u8,
+    )
 }
 
 /// Procedural Googlebook OS-inspired Hyper wallpaper (default Prismático variant).
@@ -399,11 +416,17 @@ impl Desktop {
         let (w, h) = (self.width, self.height);
         if self.is_hyper() {
             let variant = self.aurora_accent % HYPER_THEMES.len();
+            // #75: Time-of-day modulation using RTC hour (subtle deeper calm tint at night)
+            let hour = crate::drivers::rtc::read_datetime().hour;
+            let night_shade = if hour >= 20 || hour < 6 { 56u32 } else if hour >= 18 || hour < 8 { 24 } else { 0 };
             for y in 0..h {
                 let row = y * w;
                 for x in 0..w {
-                    let (r, g, b) = hyper_wallpaper_pixel_variant(x, y, w, h, variant);
-                    self.bg_buf[row + x] = super::pack_rgb24(r, g, b);
+                    let mut rgb = hyper_wallpaper_pixel_variant(x, y, w, h, variant);
+                    if night_shade > 0 {
+                        rgb = crate::gui::gfx::lerp_rgb(rgb, (4, 6, 16), night_shade);
+                    }
+                    self.bg_buf[row + x] = super::pack_rgb24(rgb.0, rgb.1, rgb.2);
                 }
             }
             self.wallpaper_tint = HYPER_THEMES[variant].1;
@@ -443,11 +466,29 @@ impl Desktop {
             pal.accent = acc;
             pal.accent_hover = hov;
             pal.border_focus = acc;
-            pal.accent_soft = if self.dark_theme {
-                soft_dark
+            if self.dark_theme {
+                pal.accent_soft = soft_dark;
             } else {
-                crate::gui::gfx::lerp_rgb((255, 255, 255), acc, 64)
-            };
+                // #73: Dedicated soft pastel light-mode tints per theme (never harsh white)
+                pal.window_bg = crate::gui::gfx::lerp_rgb((236, 238, 244), acc, 16);
+                pal.surface = crate::gui::gfx::lerp_rgb((248, 249, 252), acc, 8);
+                pal.header = crate::gui::gfx::lerp_rgb((228, 232, 242), acc, 22);
+                pal.accent_soft = crate::gui::gfx::lerp_rgb((252, 252, 255), acc, 68);
+            }
+            // #78: High-contrast Hyper mode (razor-sharp borders & pure foreground text)
+            if self.visual.contrast {
+                if self.dark_theme {
+                    pal.text = (255, 255, 255);
+                    pal.text_muted = (224, 228, 236);
+                    pal.border = (214, 220, 236);
+                    pal.border_focus = (255, 255, 255);
+                } else {
+                    pal.text = (0, 0, 0);
+                    pal.text_muted = (32, 36, 48);
+                    pal.border = (24, 28, 40);
+                    pal.border_focus = (0, 0, 0);
+                }
+            }
             pal
         } else if self.desktop_shell.is_aurora() {
             let mut pal = UiPalette::aurora(self.dark_theme);

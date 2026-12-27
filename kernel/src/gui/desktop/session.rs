@@ -171,8 +171,9 @@ impl Desktop {
         if self.is_hyper() || self.is_aurora() {
             let pal = self.ui_palette();
             let rad = if self.is_hyper() { 16 } else { 8 };
-            self.fill_aurora_round_rect(x, y, w, h, pal.accent, 64, rad);
-            self.fill_aurora_round_rect(x + 2, y + 2, w.saturating_sub(4), h.saturating_sub(4), pal.accent_soft, 48, rad.saturating_sub(2));
+            // #67: Crisp translucent accent snap border + soft inner fill
+            self.fill_aurora_round_rect(x.saturating_sub(1), y.saturating_sub(1), w + 2, h + 2, pal.accent, 138, rad + 1);
+            self.fill_aurora_round_rect(x + 2, y + 2, w.saturating_sub(4), h.saturating_sub(4), pal.accent_soft, 68, rad.saturating_sub(2));
             return;
         }
         // Brilho externo ciano + preenchimento translúcido estilo Aero Snap

@@ -116,7 +116,27 @@ impl Desktop {
         let ty = self.bar_y.saturating_sub(th + 12);
 
         gfx::draw_soft_shadow(self.back_buf, self.width, self.height, tx as i32, ty as i32, tw as i32, th as i32, self.bar_y, true);
-        if self.is_aurora() || self.is_hyper() {
+        if self.is_hyper() {
+            // #111 & #112: Rounded capsule toast above the dock with circular icon & countdown bar
+            let pal = self.ui_palette();
+            let h_ty = self.height.saturating_sub(super::hyper::HYPER_DOCK_H + super::hyper::HYPER_DOCK_MARGIN_B + th + 14);
+            self.fill_aurora_round_rect(tx, h_ty + 3, tw, th, (0, 0, 0), 86, 18);
+            self.fill_aurora_round_rect(tx, h_ty, tw, th, pal.border, 235, 18);
+            self.fill_aurora_round_rect(tx + 1, h_ty + 1, tw.saturating_sub(2), th.saturating_sub(2), pal.window_bg, 248, 17);
+            self.fill_aurora_round_rect(tx + 12, h_ty + 14, 34, 34, pal.accent_soft, 255, 17);
+            qoi::blit_fit(self.back_buf, self.width, self.height, &self.theme.logo_mini, tx + 20, h_ty + 22, 18, 18);
+            self.draw_text_bold(tx + 54, h_ty + 14, &title_s, 12, pal.text, tw.saturating_sub(66));
+            self.draw_text_aa(tx + 54, h_ty + 32, &msg_s, 10, pal.text_muted, tw.saturating_sub(66));
+            let rem = until.saturating_sub(idt::uptime_seconds()).min(5) as usize;
+            let bar_track = tw.saturating_sub(28);
+            let bar_w = (bar_track * rem) / 5;
+            self.fill_aurora_round_rect(tx + 14, h_ty + th - 8, bar_track, 3, pal.surface_alt, 220, 1);
+            if bar_w > 0 {
+                self.fill_aurora_round_rect(tx + 14, h_ty + th - 8, bar_w, 3, pal.accent, 255, 1);
+            }
+            return;
+        }
+        if self.is_aurora() {
             let pal = self.ui_palette();
             self.fill_rect(tx, ty, tw, th, pal.border);
             self.fill_rect(tx + 1, ty + 1, tw.saturating_sub(2), th.saturating_sub(2), pal.window_bg);

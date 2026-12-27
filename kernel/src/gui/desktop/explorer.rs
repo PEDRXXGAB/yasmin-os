@@ -954,7 +954,10 @@ impl Desktop {
             if b.x + b.w > x + w - 8 {
                 break;
             }
-            if self.explorer.view.hot_command == Some(i) {
+            if self.is_hyper() && i == 1 {
+                // #94: Pill-styled view mode switcher in Hyper command bar
+                self.fill_aurora_round_rect(b.x, b.y + 1, b.w, b.h.saturating_sub(2), if self.explorer.view.hot_command == Some(i) { pal.accent } else { pal.accent_soft }, 240, 10);
+            } else if self.explorer.view.hot_command == Some(i) {
                 self.fill_rect_alpha(b.x, b.y, b.w, b.h, if aurora { pal.accent_soft } else { white }, if aurora { 180 } else { 44 });
             }
             if i == 1 {
@@ -1096,6 +1099,16 @@ impl Desktop {
                 );
                 self.draw_text_aa(tx + 32, ty + 5, label, 12, ink, x + l.nav - tx - 34);
             }
+            // #96: "Espaço em C:\" mini card at bottom of sidebar in Hyper
+            if self.is_hyper() && tree + 150 < l.foot {
+                let sy = l.foot.saturating_sub(42);
+                let sw = l.nav.saturating_sub(16);
+                let disk_ok = crate::drivers::has_storage();
+                self.fill_aurora_round_rect(x + 8, sy, sw, 34, pal.surface_alt, 235, 9);
+                self.draw_text_bold(x + 16, sy + 5, "Disco C:\\", 9, ink, sw - 16);
+                self.fill_aurora_round_rect(x + 16, sy + 20, sw - 16, 6, pal.border, 220, 3);
+                self.fill_aurora_round_rect(x + 16, sy + 20, if disk_ok { (sw - 16) * 38 / 100 } else { 8 }, 6, pal.accent, 255, 3);
+            }
         }
         if mode == 0 {
             self.fill_vgrad(
@@ -1147,8 +1160,20 @@ impl Desktop {
             } else {
                 ("Esta pasta está vazia.".into(), "Clique com o botão direito para criar uma nova pasta.")
             };
-            self.draw_text_bold(l.list + 16, l.top + 18, &msg, 13, ink, l.width - 25);
-            self.draw_text_aa(l.list + 16, l.top + 40, hint, 11, muted, l.width - 25);
+            if self.is_hyper() {
+                // #100: Illustrated minimalist empty folder card
+                let cx = l.list + l.width / 2;
+                let cy = l.top + (l.foot.saturating_sub(l.top)) / 3;
+                self.fill_aurora_round_rect(cx.saturating_sub(28), cy.saturating_sub(24), 56, 48, pal.surface_alt, 235, 14);
+                self.folder_symbol(cx.saturating_sub(18), cy.saturating_sub(16), 36);
+                let mw = self.font.measure_width(&msg, 13);
+                self.draw_text_bold(cx.saturating_sub(mw / 2).max(l.list + 8), cy + 32, &msg, 13, ink, l.width.saturating_sub(16));
+                let hw = self.font.measure_width(hint, 11);
+                self.draw_text_aa(cx.saturating_sub(hw / 2).max(l.list + 8), cy + 52, hint, 11, muted, l.width.saturating_sub(16));
+            } else {
+                self.draw_text_bold(l.list + 16, l.top + 18, &msg, 13, ink, l.width - 25);
+                self.draw_text_aa(l.list + 16, l.top + 40, hint, 11, muted, l.width - 25);
+            }
         }
         for i in 0..l.rows * l.cols {
             let Some(&id) = self.explorer.view.visible.get(offset * l.cols + i) else {
@@ -1159,6 +1184,10 @@ impl Desktop {
             let b = l.cell(i);
             let is_sel = self.explorer.view.selected == Some(id);
             let is_hov = self.explorer.view.hover == Some(id);
+            // #99: Subtle zebra row striping in list/details mode for Hyper
+            if self.is_hyper() && mode != 2 && !is_sel && !is_hov && (i & 1) == 1 {
+                self.fill_rect_alpha(b.x + 2, b.y, b.w - 4, b.h - 1, pal.surface_alt, 90);
+            }
             if aurora && (is_sel || is_hov) {
                 let fill = if is_sel { pal.selection() } else { pal.surface_hover() };
                 self.fill_aurora_round_rect(b.x + 2, b.y, b.w - 4, b.h - 1, fill, 255,

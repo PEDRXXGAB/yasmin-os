@@ -7,7 +7,7 @@
 **Sem kernel Linux • Sem Windows NT • Sem Unix — com Compositor Aero & Modo Tablet próprios, Subsistema Win32 PE32+, Compatibilidade Linux ELF64 (`glibc` + `EXT2` + Wayland) e Instalador UEFI/GPT**
 
 <p>
-  <a href="https://github.com/PEDRXXGAB/yasmin-os/releases/tag/v1.0.0-rc.3"><img src="https://img.shields.io/badge/release-v1.0.0--rc.3-7c3aed?style=for-the-badge" alt="Release v1.0.0-rc.3"></a>
+  <a href="https://github.com/PEDRXXGAB/yasmin-os/releases/tag/v1.0.0-rc.3.1"><img src="https://img.shields.io/badge/release-v1.0.0--rc.3.1-7c3aed?style=for-the-badge" alt="Release v1.0.0-rc.3.1"></a>
   <a href="https://github.com/PEDRXXGAB/yasmin-os/actions/workflows/build.yml"><img src="https://img.shields.io/github/actions/workflow/status/PEDRXXGAB/yasmin-os/build.yml?branch=main&style=for-the-badge&label=CI%20Build" alt="CI Build"></a>
   <img src="https://img.shields.io/badge/arch-x86__64%20(AMD64)-2563eb?style=for-the-badge" alt="AMD64">
   <img src="https://img.shields.io/badge/lang-Rust%20no__std-ea580c?style=for-the-badge" alt="Rust no_std">
@@ -16,7 +16,7 @@
 
 <p>
   <a href="#-interface-gráfica">Interface Gráfica</a> •
-  <a href="#-novidades-da-v100-rc3">Novidades RC3</a> •
+  <a href="#-novidades-da-v100-rc31">Novidades RC3.1</a> •
   <a href="#-recursos-e-arquitetura">Recursos</a> •
   <a href="#-como-compilar-e-testar">Como Testar</a> •
   <a href="docs/ARQUITETURA.md">Arquitetura</a> •
@@ -26,9 +26,9 @@
 
 <br>
 
-<img src="docs/screenshots/desktop-aero.png" alt="Yasmin OS 1.0.0-rc.3 — Desktop Aero Tradicional" width="92%">
+<img src="docs/screenshots/desktop-aero.png" alt="Yasmin OS 1.0.0-rc.3.1 — Desktop Aero Tradicional" width="92%">
 
-<sub><em>Yasmin OS 1.0.0-rc.3 rodando em 1280×800 com duas interfaces oficiais selecionáveis no OOBE: <b>Aero</b> (Windows Vista) e <b>Aurora</b> (KDE Plasma / Breeze).</em></sub>
+<sub><em>Yasmin OS 1.0.0-rc.3.1 rodando em 1280×800 com três interfaces oficiais selecionáveis no OOBE: <b>Aero</b> (Windows Vista), <b>Aurora</b> (KDE Plasma 6 / Breeze) e <b>Hyper</b> (Googlebook OS / Material You).</em></sub>
 
 </div>
 
@@ -176,6 +176,19 @@ Capturas reais do **Yasmin OS `v1.0.0-rc.3`** rodando no QEMU (1280×800) usando
     </td>
   </tr>
 </table>
+
+---
+
+## Novidades da `v1.0.0-rc.3.1`
+
+- **Overhaul Completo da Interface Hyper (Googlebook OS / Material You):**
+  - **Barra Superior:** indicador de app ativo, separadores sutis, ícones vetoriais reais de **Wi-Fi** e **Volume**, bateria com terminal positivo e **raio de carga**, ponto de **Não Perturbe (DND)**, **micro-badge numérico** de notificações, hover individual no pill de status, borda inferior dinâmica, telemetria discreta de CPU/RAM no Overview e auto-hide em modo foco.
+  - **Dock Flutuante:** *hover lift* de `3px`, tooltip flutuante em cápsula, **prévia em miniatura (*window peek*)**, dots multi-instância, indicador de reordenação no modo Editar, divisor equilibrado, animação elástica curta, atalho vetorial de **Lixeira**, tamanho adaptativo e auto-hide em tela cheia.
+  - **App Drawer 4×4:** lupa vetorial, faixa *Sugeridos*, chips de categoria coloridos, **busca unificada** (arquivos, comandos e configurações), destaque `↵` no primeiro resultado, **menu de contexto** (*Abrir* / *Fixar* / *Informações*), **ícones vetoriais personalizados** e animação *scale-up + fade-in*.
+  - **Quick Settings Material You:** tiles grandes 2×3 em cápsula com indicador ON/OFF, sliders espessos de **Brilho** (ícone de sol) e **Volume** (mudo integrado), mini player **Yasmin Mídia**, prévia de **IP/GW** no hover de Rede, seletor de energia **`Eco` (Economia Extrema) / `Balanceado` / `Performance`** e rodapé circular (*Configurações*, *Captura*, *Bloquear*, *Desligar*).
+  - **Central de Notificações & Calendário:** botão `DND` no cabeçalho, `Limpar tudo`, notificações agrupadas por categoria com timestamps relativos (`agora`, `há Xm`), ações rápidas (`Abrir pasta` / `Abrir app`), card vazio elegante, **calendário mensal clicável** com dots de eventos e atalho `+ Novo lembrete...`.
+  - **Widgets, Janelas & Temas:** relógio `32px` + **mostrador analógico ao vivo**, gráfico **sparkline** de CPU/RAM, barra de disco **`C:\`**, card `Notas Rápidas`, grip handle `⋮⋮` e borda `pal.accent` no hover; janelas arredondadas (`14px`) com visual *headerless* (`30px`), sombra em **2 camadas**, preview de **Snap Layouts**, dim suave em diálogos modais, **menu de contexto e Alt+Tab arredondados**, toasts em cápsula com contagem regressiva, **8 presets Material You** com dithering **Bayer 4×4**, modulação **Hora do Dia** via RTC, variante clara dedicada e modo **Alto Contraste**.
+  - **Explorador Hyper:** alternador de visualização em pill, cartão `Disco C:\` na base da sidebar, linhas zebradas sutis e estado vazio ilustrado.
 
 ---
 

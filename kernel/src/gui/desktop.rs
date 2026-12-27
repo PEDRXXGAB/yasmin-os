@@ -1852,6 +1852,10 @@ impl Desktop {
                 self.draw_tray_popup();
             }
             self.draw_toast();
+            // #70: Subtle dim backdrop behind modal dialogs in Hyper
+            if self.dialog.is_some() {
+                self.fill_rect_alpha(0, 0, self.width, self.height, (0, 0, 0), 96);
+            }
             self.draw_dialog_box();
             self.draw_files_overlay();
             self.present_rect(0, 0, self.width, self.height);
@@ -1885,6 +1889,10 @@ impl Desktop {
             self.draw_extra_overlay();
             self.draw_dev_center_overlay();
             self.draw_puter_registry_overlay();
+            // #70: Subtle dim backdrop behind modal dialogs in Hyper
+            if self.dialog.is_some() {
+                self.fill_rect_alpha(0, 0, self.width, self.height, (0, 0, 0), 96);
+            }
             self.draw_dialog_box();
             self.draw_files_overlay();
             self.draw_gallery();

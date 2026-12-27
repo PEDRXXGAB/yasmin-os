@@ -48,8 +48,22 @@ impl Desktop {
                 return;
             }
             let border_col = if active { pal.border_focus } else { pal.border };
-            let head_col = if active { pal.header } else { pal.surface };
-            let radius = if max { 0 } else { super::aurora::metrics::SURFACE_RADIUS };
+            // #62: Headerless feel in Hyper (fuses titlebar with window_bg when active/inactive)
+            let head_col = if self.is_hyper() {
+                if active { gfx::lerp_rgb(pal.window_bg, pal.header, 140) } else { pal.window_bg }
+            } else if active {
+                pal.header
+            } else {
+                pal.surface
+            };
+            // #61: Consistent 14px rounded corners across all Hyper windows
+            let radius = if max {
+                0
+            } else if self.is_hyper() {
+                14
+            } else {
+                super::aurora::metrics::SURFACE_RADIUS
+            };
             // Titlebar + flat Breeze borders (fast path: skip rrect_coverage on interior pixels)
             for j in 0..h_vis {
                 let is_top_bar = j < top;
@@ -349,15 +363,19 @@ impl Desktop {
                 let pressed = hot && self.aurora_control_pressed(b);
                 let cx = b.x + b.w / 2;
                 let cy = b.y + b.h / 2 + 1;
-                if hot {
-                    let bg = if i == 2 {
+                // #65: Subtle circular background discs in Hyper; brighten crisply on hover
+                if hot || self.is_hyper() {
+                    let bg = if hot && i == 2 {
                         if pressed { gfx::lerp_rgb(pal.danger, (0, 0, 0), 58) } else { pal.danger }
-                    } else if pressed {
+                    } else if hot && pressed {
                         gfx::lerp_rgb(pal.accent_soft, pal.accent, 92)
-                    } else {
+                    } else if hot {
                         pal.accent_soft
+                    } else {
+                        (68, 76, 108)
                     };
-                    // Circular Breeze button hover pill
+                    let alpha = if hot && i == 2 { 245 } else if hot { 195 } else { 78 };
+                    // Circular Breeze / Material You button pill
                     let rad = 9i32;
                     for dy in -rad..=rad {
                         for dx in -rad..=rad {
@@ -365,10 +383,31 @@ impl Desktop {
                                 let px = cx as i32 + dx;
                                 let py = cy as i32 + dy;
                                 if px >= 0 && py >= 0 {
-                                    self.blend_px(px as usize, py as usize, bg.0, bg.1, bg.2, if i == 2 { 245 } else { 190 });
+                                    self.blend_px(px as usize, py as usize, bg.0, bg.1, bg.2, alpha);
                                 }
                             }
                         }
+                    }
+                }
+                // #66: Snap Layouts preview popup when hovering the maximize button in Hyper
+                if self.is_hyper() && hot && i == 1 {
+                    let sx = b.x.saturating_sub(56).min(self.width.saturating_sub(116));
+                    let sy = b.y + b.h + 4;
+                    if sy + 36 < self.height {
+                        self.fill_aurora_round_rect(sx, sy, 108, 34, pal.border, 225, 9);
+                        self.fill_aurora_round_rect(sx + 1, sy + 1, 106, 32, (24, 28, 42), 245, 8);
+                        // Layout 1: 2 columns
+                        self.fill_aurora_round_rect(sx + 6, sy + 6, 14, 22, pal.accent_soft, 240, 2);
+                        self.fill_aurora_round_rect(sx + 22, sy + 6, 14, 22, (58, 66, 94), 240, 2);
+                        // Layout 2: 3 columns
+                        self.fill_aurora_round_rect(sx + 42, sy + 6, 9, 22, pal.accent_soft, 240, 2);
+                        self.fill_aurora_round_rect(sx + 53, sy + 6, 9, 22, (58, 66, 94), 240, 2);
+                        self.fill_aurora_round_rect(sx + 64, sy + 6, 9, 22, (58, 66, 94), 240, 2);
+                        // Layout 3: 4 quadrants
+                        self.fill_aurora_round_rect(sx + 79, sy + 6, 10, 10, pal.accent_soft, 240, 2);
+                        self.fill_aurora_round_rect(sx + 91, sy + 6, 10, 10, (58, 66, 94), 240, 2);
+                        self.fill_aurora_round_rect(sx + 79, sy + 18, 10, 10, (58, 66, 94), 240, 2);
+                        self.fill_aurora_round_rect(sx + 91, sy + 18, 10, 10, (58, 66, 94), 240, 2);
                     }
                 }
                 let ink = if hot && i == 2 {

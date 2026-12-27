@@ -60,6 +60,7 @@ impl Messages {
         }
     }
 
+    #[allow(dead_code)]
     pub(super) fn remove_recent(&mut self, recent_index: usize) {
         let index = self.history.len().checked_sub(recent_index + 1);
         if let Some(index) = index {
@@ -67,12 +68,22 @@ impl Messages {
         }
     }
 
+    #[allow(dead_code)]
     pub(super) fn recent_titles(&self, max: usize) -> Vec<(String, String)> {
         self.history
             .iter()
             .rev()
             .take(max)
             .map(|n| (n.title.clone(), n.message.clone()))
+            .collect()
+    }
+
+    pub(super) fn recent_entries(&self, max: usize) -> Vec<(String, String, u64, usize)> {
+        let now = idt::uptime_seconds();
+        self.history
+            .iter()
+            .take(max)
+            .map(|n| (n.title.clone(), n.message.clone(), now.saturating_sub(n.second), n.count))
             .collect()
     }
 

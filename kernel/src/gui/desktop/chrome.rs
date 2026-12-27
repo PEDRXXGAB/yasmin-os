@@ -7,7 +7,13 @@ use crate::shell::Shell;
 
 impl Desktop {
     pub(super) fn window_top_chrome_h(&self, id: WindowId) -> usize {
-        if self.is_aurora() || self.is_hyper() {
+        if self.is_hyper() {
+            // #62: Sleeker, lower title bar height for Hyper headerless feel
+            match id {
+                WindowId::Explorer | WindowId::SysMonitor => 64,
+                _ => 30,
+            }
+        } else if self.is_aurora() {
             match id {
                 WindowId::Explorer | WindowId::SysMonitor => 68,
                 _ => 34,
@@ -89,12 +95,33 @@ impl Desktop {
         let top_h = self.window_top_chrome_h(id);
         let border = 8usize;
 
-        // 1. Sombra suave DWM
-        gfx::draw_soft_shadow(
-            self.back_buf, self.width, self.height,
-            r.x as i32, r.y as i32, r.w as i32, r.h as i32,
-            self.bar_y, is_active,
-        );
+        // 1. Sombra suave DWM (em 2 camadas no Hyper para janela ativa #63)
+        if self.is_hyper() && is_active && !self.hyper_reduced_fx && self.flip3d.is_none() {
+            self.fill_aurora_round_rect(
+                r.x.saturating_sub(4),
+                r.y + 6,
+                r.w + 8,
+                r.h + 4,
+                (0, 0, 0),
+                62,
+                16,
+            );
+            self.fill_aurora_round_rect(
+                r.x.saturating_sub(1),
+                r.y + 2,
+                r.w + 2,
+                r.h + 2,
+                (0, 0, 0),
+                84,
+                15,
+            );
+        } else {
+            gfx::draw_soft_shadow(
+                self.back_buf, self.width, self.height,
+                r.x as i32, r.y as i32, r.w as i32, r.h as i32,
+                self.bar_y, is_active,
+            );
+        }
 
         // 2. Desfoque 2-pass real (apenas no Aero; Aurora/Hyper usam superficie limpa sem blur)
         if !self.is_aurora() && !self.is_hyper() {

@@ -46,6 +46,9 @@ pub enum ContextAction {
     WindowMinimize(WindowId),
     WindowToggleMax(WindowId),
     WindowClose(WindowId),
+    HyperOpenApp(u8),
+    HyperTogglePin(u8),
+    HyperAppInfo(u8),
 }
 
 #[derive(Clone)]
@@ -176,7 +179,13 @@ impl Desktop {
         let elapsed=crate::arch::idt::ticks().saturating_sub(cm.opened);
         let fade=if self.visual.reduce_motion{255}else{(105+elapsed*16).min(255) as u8};
         gfx::draw_soft_shadow(self.back_buf,self.width,self.height,x as i32,y as i32,w as i32,h as i32,self.bar_y,true);
-        let (fg, bg) = if aurora {
+        let (fg, bg) = if self.is_hyper() {
+            // #90: Sleek rounded Material You context menu for Hyper
+            self.fill_aurora_round_rect(x, y + 2, w, h, (0, 0, 0), 86, 12);
+            self.fill_aurora_round_rect(x, y, w, h, pal.border, 235, 12);
+            self.fill_aurora_round_rect(x + 1, y + 1, w.saturating_sub(2), h.saturating_sub(2), pal.surface, 248, 11);
+            (pal.text, pal.surface)
+        } else if aurora {
             self.fill_rect(x, y, w, h, pal.border);
             self.fill_rect(x + 1, y + 1, w.saturating_sub(2), h.saturating_sub(2), pal.surface);
             self.fill_rect(x + 1, y + 1, w.saturating_sub(2), 2, pal.accent);
@@ -201,7 +210,9 @@ impl Desktop {
                 self.fill_rect_alpha(x + 34, row, w.saturating_sub(42), 1, sep, if aurora { 120 } else { 45 });
             }
             if cm.hover==Some(i){
-                if aurora {
+                if self.is_hyper() {
+                    self.fill_aurora_round_rect(x + 5, row, w.saturating_sub(10), 25, pal.accent_soft, 235, 8);
+                } else if aurora {
                     self.fill_rect(x + 4, row, w.saturating_sub(8), 25, pal.accent_soft);
                     self.fill_rect(x + 4, row, 2, 25, pal.accent);
                 } else {
@@ -287,6 +298,10 @@ impl Desktop {
         sh: &mut Shell,
     ) -> Option<super::ClickAction> {
         if self.picker.is_some() || self.dialog.is_some() || self.alt_tab.is_some() {
+            return None;
+        }
+        // #28: Right-click on a Hyper App Drawer icon opens Open / Pin / Info context menu
+        if self.is_hyper() && self.menu_open && self.handle_hyper_drawer_right_click(mx, my, sh) {
             return None;
         }
         self.menu_open = false;
@@ -647,6 +662,17 @@ impl Desktop {
                     self.close_window(id, sh);
                 }
             }
+            ContextAction::HyperOpenApp(kind) => {
+                self.menu_open = false;
+                self.start_search.clear();
+                return self.launch_hyper_app(kind, sh);
+            }
+            ContextAction::HyperTogglePin(kind) => {
+                self.toggle_hyper_dock_pin(kind, sh);
+            }
+            ContextAction::HyperAppInfo(kind) => {
+                self.show_hyper_app_info(kind);
+            }
         }
         super::ClickAction::None
     }
@@ -727,7 +753,13 @@ impl Desktop {
         gfx::draw_soft_shadow(self.back_buf, self.width, self.height, px as i32, py as i32, pw as i32, ph as i32, self.bar_y, true);
         let aurora = self.is_aurora() || self.is_hyper();
         let pal = self.ui_palette();
-        if aurora {
+        if self.is_hyper() {
+            // #108: Rounded central capsule Alt+Tab switcher for Hyper
+            self.fill_aurora_round_rect(px, py + 4, pw, ph, (0, 0, 0), 96, 20);
+            self.fill_aurora_round_rect(px, py, pw, ph, pal.border, 235, 20);
+            self.fill_aurora_round_rect(px + 1, py + 1, pw.saturating_sub(2), ph.saturating_sub(2), pal.window_bg, 248, 19);
+            self.fill_aurora_round_rect(px + 12, py + ph.saturating_sub(26), pw.saturating_sub(24), 20, pal.surface_alt, 230, 10);
+        } else if aurora {
             self.fill_rect(px, py, pw, ph, pal.border);
             self.fill_rect(px + 1, py + 1, pw.saturating_sub(2), ph.saturating_sub(2), pal.window_bg);
             self.fill_rect(px + 1, py + 1, pw.saturating_sub(2), 2, pal.accent);
