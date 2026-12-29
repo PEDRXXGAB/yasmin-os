@@ -289,6 +289,30 @@ impl Desktop {
         if app == WindowId::Personalize && self.personalize_hex_key(key, sh) {
             return true;
         }
+        if app == WindowId::Explorer && self.context_menu.is_none() {
+            match key {
+                KeyEvent::CtrlC => {
+                    let Some(index) = self.explorer.view.selected else {
+                        return false;
+                    };
+                    let Some(entry) = self.explorer.entries.get(index).cloned() else {
+                        return false;
+                    };
+                    if entry.name == ".." {
+                        return false;
+                    }
+                    self.file_clipboard = Some((self.explorer.cwd_cluster, entry));
+                    self.show_toast("Explorador", "Arquivo copiado. Ctrl+V para colar.");
+                    self.redraw_all(sh);
+                    return true;
+                }
+                KeyEvent::CtrlV if self.file_clipboard.is_some() => {
+                    self.begin_copy(sh);
+                    return true;
+                }
+                _ => {}
+            }
+        }
         if app==WindowId::Explorer && self.context_menu.is_none() && self.explorer_search_key(key,sh) {return true;}
         if matches!(
             app,

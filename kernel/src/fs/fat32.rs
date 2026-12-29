@@ -616,6 +616,22 @@ impl Fat32Volume {
         Ok(())
     }
 
+    pub fn rename_file(&self, parent_cluster: u32, old_name: &str, new_name: &str) -> Result<(), &'static str> {
+        let (old_raw, _) = format_83_name(old_name, false)?;
+        let (new_raw, _) = format_83_name(new_name, false)?;
+        let Some((old_loc, mut entry)) = self.find_slot(parent_cluster, &old_raw)? else {
+            return Err("ARQUIVO NAO ENCONTRADO");
+        };
+        if entry[11] & 0x10 != 0 {
+            return Err("PASTA NAO SUPORTADA");
+        }
+        if old_raw != new_raw && self.find_slot(parent_cluster, &new_raw)?.is_some() {
+            return Err("NOME JA EXISTE");
+        }
+        entry[0..11].copy_from_slice(&new_raw);
+        self.write_slot(&old_loc, &entry)
+    }
+
     pub fn list_dir(&self, start_cluster: u32) -> Vec<DirEntry> {
         let mut entries = Vec::new();
         let cb = self.cluster_bytes();
@@ -773,6 +789,28 @@ pub fn volume_size_mb() -> u64 {
     VOLUME_C.lock().as_ref().map_or(0, |v| (v.total_sectors * 512) / (1024 * 1024))
 }
 
+pub fn volume_space_bytes() -> Option<(u64, u64)> {
+    let guard = VOLUME_C.lock();
+    let volume = guard.as_ref()?;
+    let mut sector = [0u8; 512];
+    let mut cached_lba = u64::MAX;
+    let mut free_clusters = 0u64;
+    for cluster in 2..=volume.max_cluster() {
+        let offset = cluster as u64 * 4;
+        let lba = volume.fat_start_lba + offset / 512;
+        if lba != cached_lba {
+            drivers::read_sectors(lba, 1, &mut sector).ok()?;
+            cached_lba = lba;
+        }
+        if rd_u32(&sector, (offset % 512) as usize) & 0x0FFF_FFFF == 0 {
+            free_clusters += 1;
+        }
+    }
+    let cluster_bytes = volume.cluster_bytes() as u64;
+    let total = (volume.max_cluster().saturating_sub(1) as u64) * cluster_bytes;
+    Some((total.saturating_sub(free_clusters * cluster_bytes), free_clusters * cluster_bytes))
+}
+
 pub fn is_mounted() -> bool {
     VOLUME_C.lock().is_some()
 }
@@ -837,6 +875,10 @@ pub fn create_dir(parent_cluster: u32, name: &str) -> Result<String, &'static st
 
 pub fn remove(parent_cluster: u32, name: &str, is_dir: bool) -> Result<(), &'static str> {
     VOLUME_C.lock().as_ref().ok_or("UNIDADE C:\\ NAO MONTADA")?.remove_entry(parent_cluster, name, is_dir)
+}
+
+pub fn rename_file(parent_cluster: u32, old_name: &str, new_name: &str) -> Result<(), &'static str> {
+    VOLUME_C.lock().as_ref().ok_or("UNIDADE C:\\ NAO MONTADA")?.rename_file(parent_cluster, old_name, new_name)
 }
 
 pub fn write_files_to_partition(part_lba: u64, files: &[(&[&str], &str, &[u8])]) -> Result<(), &'static str> {

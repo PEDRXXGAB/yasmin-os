@@ -282,6 +282,13 @@ pub unsafe extern "C" fn kmain() -> ! {
                 let _ = desktop.handle_lock_key(ev,&sh) || desktop.handle_oobe_key(ev,&sh);
                 continue;
             }
+            if desktop.handle_shell_switcher_key(ev, &sh) {
+                continue;
+            }
+            if matches!(ev, KeyEvent::ShellSwitcher) {
+                desktop.open_shell_switcher(&sh);
+                continue;
+            }
             if desktop.flip3d.is_some() {
                 match ev {
                     KeyEvent::WinTab | KeyEvent::Tab | KeyEvent::Down => desktop.rotate_flip(false,&sh),
@@ -343,6 +350,27 @@ pub unsafe extern "C" fn kmain() -> ! {
                 }
                 KeyEvent::WinD => {
                     desktop.toggle_show_desktop(&sh);
+                    continue;
+                }
+                KeyEvent::WinX => {
+                    desktop.open_power_user_menu(&sh);
+                    continue;
+                }
+                KeyEvent::WinZ => {
+                    if let Some(id) = desktop.top_visible_window() {
+                        desktop.open_snap_layouts(id, &sh);
+                    }
+                    continue;
+                }
+                KeyEvent::TaskView => {
+                    desktop.show_workspace_overview(&sh);
+                    continue;
+                }
+                KeyEvent::SystemMenu => {
+                    if let Some(id) = desktop.top_visible_window() {
+                        let r = desktop.rects[id.index()];
+                        desktop.open_window_system_menu(id, r.x + 12, r.y + 24, &sh);
+                    }
                     continue;
                 }
                 KeyEvent::CtrlShiftEsc => {
@@ -504,6 +532,11 @@ pub unsafe extern "C" fn kmain() -> ! {
                     }
                     ClickAction::Reboot => { desktop.play_exit_sound(); arch::acpi::reboot(); }
                     ClickAction::Shutdown => { desktop.play_exit_sound(); arch::pic::poweroff(); }
+                    ClickAction::Suspend => {
+                        if !arch::acpi::enter_sleep_s3() {
+                            desktop.show_toast("Suspensão", "Este sistema não disponibiliza ACPI S3.");
+                        }
+                    }
                     _ => {}
                 }
                 desktop.move_cursor(ms.x, ms.y, &sh);
@@ -542,6 +575,9 @@ pub unsafe extern "C" fn kmain() -> ! {
             }
 
             if let Some((click_x,click_y))=desktop.route_aero_mouse(&ms,&sh) {
+                if desktop.handle_shell_switcher_click(click_x, click_y, &sh) {
+                    continue;
+                }
                 match desktop.handle_left_click(click_x, click_y, &mut sh) {
                     ClickAction::StartDrag(id, ox, oy) => {
                         dragging = Some((id, ox, oy));
@@ -551,6 +587,11 @@ pub unsafe extern "C" fn kmain() -> ! {
                     }
                     ClickAction::Reboot => { desktop.play_exit_sound(); arch::pic::reboot(); }
                     ClickAction::Shutdown => { desktop.play_exit_sound(); arch::pic::poweroff(); }
+                    ClickAction::Suspend => {
+                        if !arch::acpi::enter_sleep_s3() {
+                            desktop.show_toast("Suspensão", "Este sistema não disponibiliza ACPI S3.");
+                        }
+                    }
                     ClickAction::RunApp { name, bytes, is_windows } => {
                         dragging = None;
                         resizing = None;

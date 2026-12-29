@@ -145,7 +145,7 @@ pub enum WindowId {
 }
 
 impl WindowId {
-    pub(super) fn index(self) -> usize {
+    pub fn index(self) -> usize {
         match self {
             Self::Explorer => 0,
             Self::SysMonitor => 1,
@@ -253,6 +253,7 @@ pub struct ExplorerState {
     pub cwd_cluster: u32,
     pub entries: Vec<DirEntry>,
     pub scroll_offset: usize,
+    pub custom_folder_colors: Vec<String>,
 }
 
 impl ExplorerState {
@@ -264,6 +265,7 @@ impl ExplorerState {
             cwd_cluster: root,
             entries: Vec::new(),
             scroll_offset: 0,
+            custom_folder_colors: Vec::new(),
         };
         state.refresh();
         state
@@ -460,6 +462,7 @@ pub enum ClickAction {
     StartResize(WindowId, ResizeEdge, usize, usize, WindowRect),
     Reboot,
     Shutdown,
+    Suspend,
     RunApp { name: String, bytes: Vec<u8>, is_windows: bool },
 }
 
@@ -561,6 +564,7 @@ pub struct Desktop {
     pub taskbar_hover: Option<usize>,
     peek: peek::Peek,
     taskbar_order: Vec<WindowId>,
+    taskbar_pinned: [bool; TOTAL_WINDOW_SLOTS],
     pub toast: Option<(String, String, u64)>,
     pub screensaver_active: bool,
     pub last_activity_sec: u64,
@@ -579,6 +583,7 @@ pub struct Desktop {
     pub wordpad_color: u8,
     pub active_workspace: u8,
     pub win_workspace: [u8; TOTAL_WINDOW_SLOTS],
+    pub always_on_top: [bool; TOTAL_WINDOW_SLOTS],
     pub assist_input: String,
     pub assist_reply: String,
     pub code_filename: String,
@@ -636,6 +641,8 @@ pub struct Desktop {
     dev_center: puter_pack::DevCenter,
     puter_registry: puter_registry::RegistryState,
     pub tablet_mode: bool,
+    pub shell_switcher_open: bool,
+    pub shell_switcher_sel: usize,
     tablet: tablet::TabletState,
     calc_path: String,
     pub calc_cells: Vec<String>,
@@ -877,6 +884,7 @@ impl Desktop {
             taskbar_hover: None,
             peek: peek::Peek::default(),
             taskbar_order: Vec::new(),
+            taskbar_pinned: [false; TOTAL_WINDOW_SLOTS],
             toast: None,
             screensaver_active: false,
             last_activity_sec: 0,
@@ -897,6 +905,7 @@ impl Desktop {
             wordpad_color: 0,
             active_workspace: 0,
             win_workspace: [0u8; TOTAL_WINDOW_SLOTS],
+            always_on_top: [false; TOTAL_WINDOW_SLOTS],
             assist_input: String::new(),
             assist_reply: format!("Olá! Como posso ajudar no Yasmin OS {} hoje?", crate::OS_VERSION),
             code_filename: String::from("C:/YASMIN/DEMO.BAS"),
@@ -954,6 +963,8 @@ impl Desktop {
             dev_center: puter_pack::DevCenter::default(),
             puter_registry: puter_registry::RegistryState::default(),
             tablet_mode: false,
+            shell_switcher_open: false,
+            shell_switcher_sel: 0,
             tablet: tablet::TabletState::default(),
             calc_path: "C:/YASMIN/PLANILHA.CSV".into(),
             calc_cells: v4::default_calc_cells(),
@@ -989,7 +1000,8 @@ impl Desktop {
     }
 
     pub(crate) fn top_visible_window(&self) -> Option<WindowId> {
-        self.z_order.iter().rev().copied().find(|id| !self.minimized[id.index()] && self.win_workspace[id.index()]==self.active_workspace)
+        self.z_order.iter().rev().copied().find(|id| self.always_on_top[id.index()] && !self.minimized[id.index()] && self.win_workspace[id.index()]==self.active_workspace)
+            .or_else(|| self.z_order.iter().rev().copied().find(|id| !self.minimized[id.index()] && self.win_workspace[id.index()]==self.active_workspace))
     }
 
     pub fn is_console_active(&self) -> bool { self.dialog.is_none() && self.top_visible_window() == Some(WindowId::Console) }
@@ -1660,8 +1672,19 @@ impl Desktop {
 
     pub(super) fn snapshot_z_order(&self) -> ([WindowId; TOTAL_WINDOW_SLOTS], usize) {
         let mut buf = [WindowId::Explorer; TOTAL_WINDOW_SLOTS];
-        let n = self.z_order.len().min(TOTAL_WINDOW_SLOTS);
-        buf[..n].copy_from_slice(&self.z_order[..n]);
+        let mut n = 0;
+        for &id in &self.z_order {
+            if !self.always_on_top[id.index()] && n < TOTAL_WINDOW_SLOTS {
+                buf[n] = id;
+                n += 1;
+            }
+        }
+        for &id in &self.z_order {
+            if self.always_on_top[id.index()] && n < TOTAL_WINDOW_SLOTS {
+                buf[n] = id;
+                n += 1;
+            }
+        }
         (buf, n)
     }
 
@@ -1885,6 +1908,7 @@ impl Desktop {
             self.draw_toast();
             self.draw_context_menu();
             self.draw_alt_tab_overlay();
+            self.draw_shell_switcher_overlay();
             self.draw_serenity_overlay();
             self.draw_extra_overlay();
             self.draw_dev_center_overlay();
@@ -2711,6 +2735,9 @@ impl Desktop {
             }
             if bx1 > bx0 && by1 > by0 {
                 self.redraw_region(bx0, by0, bx1 - bx0, by1 - by0, sh);
+            }
+            if !self.is_hyper() && let Some((id, 1)) = hot {
+                self.open_snap_layouts(id, sh);
             }
         }
         if self.top_visible_window()==Some(WindowId::Explorer) && self.tray_popup.is_none() {

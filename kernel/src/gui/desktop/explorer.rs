@@ -16,7 +16,7 @@ pub(super) struct View {
     addr_select_all: bool,
     addr_error: Option<String>,
     mode: u8,
-    selected: Option<usize>,
+    pub(super) selected: Option<usize>,
     click_tick: u64,
     column: usize,
     descending: bool,
@@ -99,6 +99,22 @@ fn kind(e: &DirEntry) -> &'static str {
     }
 }
 impl ExplorerState {
+    pub(super) fn recent_paths(&self) -> Vec<String> {
+        self.view.history.iter()
+            .rev()
+            .filter(|path| *path != &self.cwd_path)
+            .take(6)
+            .cloned()
+            .collect()
+    }
+
+    pub(super) fn open_recent_path(&mut self, index: usize) -> bool {
+        let Some(path) = self.recent_paths().get(index).cloned() else {
+            return false;
+        };
+        self.navigate(&path)
+    }
+
     pub(super) fn sync_view(&mut self) {
         let v = &mut self.view;
         if v.history.get(v.current) != Some(&self.cwd_path) {
@@ -359,7 +375,7 @@ impl Desktop {
         v.addr_select_all = true;
         v.addr_error = None;
     }
-    pub(super) fn explorer_search_key(&mut self, key: KeyEvent, sh: &Shell) -> bool {
+    pub(super) fn explorer_search_key(&mut self, key: KeyEvent, sh: &mut Shell) -> bool {
         if matches!(key, KeyEvent::FocusAddress) {
             self.open_address_edit();
             self.redraw_all(sh);
@@ -440,7 +456,14 @@ impl Desktop {
         self.redraw_all(sh);
         true
     }
-    fn explorer_selection_key(&mut self, key: KeyEvent, sh: &Shell) -> bool {
+    fn explorer_selection_key(&mut self, key: KeyEvent, sh: &mut Shell) -> bool {
+        if matches!(key, KeyEvent::Enter) {
+            if let Some(index) = self.explorer.view.selected {
+                self.execute_context_action(ContextAction::ExplorerOpenEntry(index), sh);
+                return true;
+            }
+            return false;
+        }
         if !matches!(key, KeyEvent::Up | KeyEvent::Down) {
             return false;
         }
@@ -819,9 +842,9 @@ impl Desktop {
         self.redraw_all(sh);
     }
     // Render larger folders directly at the requested size, including the paper insert.
-    fn folder_symbol(&mut self, x: usize, y: usize, s: usize) {
+    fn folder_symbol(&mut self, x: usize, y: usize, s: usize, custom_color: bool) {
         let unit = |a: usize| a * s / 64;
-        let gold = (182, 126, 37);
+        let gold = if custom_color { (43, 105, 171) } else { (182, 126, 37) };
         self.fill_rect_alpha(
             x + unit(4),
             y + unit(53),
@@ -836,7 +859,7 @@ impl Desktop {
             y + unit(10),
             unit(22),
             unit(40),
-            (255, 216, 101),
+            if custom_color { (139, 202, 255) } else { (255, 216, 101) },
         );
         self.fill_rect(x + unit(3), y + unit(14), unit(54), unit(40), gold);
         self.fill_vgrad(
@@ -844,8 +867,8 @@ impl Desktop {
             y + unit(15),
             unit(52),
             unit(38),
-            (255, 229, 123),
-            (215, 140, 33),
+            if custom_color { (197, 228, 255) } else { (255, 229, 123) },
+            if custom_color { (66, 145, 218) } else { (215, 140, 33) },
         );
         self.fill_rect(
             x + unit(8),
@@ -868,8 +891,8 @@ impl Desktop {
                 gold
             } else {
                 gfx::lerp_rgb(
-                    (255, 246, 188),
-                    (242, 176, 53),
+                    if custom_color { (218, 239, 255) } else { (255, 246, 188) },
+                    if custom_color { (94, 167, 232) } else { (242, 176, 53) },
                     ((j - unit(25)) * 255 / unit(29)) as u32,
                 )
             };
@@ -879,7 +902,8 @@ impl Desktop {
     }
     fn file_symbol(&mut self, e: &DirEntry, x: usize, y: usize, s: usize) {
         if e.is_dir && s >= 36 {
-            self.folder_symbol(x, y, s);
+            let custom_color = self.explorer.custom_folder_colors.iter().any(|name| name == &e.name);
+            self.folder_symbol(x, y, s, custom_color);
             return;
         }
         let icon = if e.is_dir {
@@ -1201,7 +1225,7 @@ impl Desktop {
                 let cx = l.list + l.width / 2;
                 let cy = l.top + (l.foot.saturating_sub(l.top)) / 3;
                 self.fill_aurora_round_rect(cx.saturating_sub(28), cy.saturating_sub(24), 56, 48, pal.surface_alt, 235, 14);
-                self.folder_symbol(cx.saturating_sub(18), cy.saturating_sub(16), 36);
+                self.folder_symbol(cx.saturating_sub(18), cy.saturating_sub(16), 36, false);
                 let mw = self.font.measure_width(&msg, 13);
                 self.draw_text_bold(cx.saturating_sub(mw / 2).max(l.list + 8), cy + 32, &msg, 13, ink, l.width.saturating_sub(16));
                 let hw = self.font.measure_width(hint, 11);
@@ -1340,7 +1364,7 @@ impl Desktop {
                     sz,
                 );
             } else {
-                self.folder_symbol(x + 12, mid - sz / 2, sz);
+                self.folder_symbol(x + 12, mid - sz / 2, sz, false);
             }
             self.draw_text_bold(
                 x + sz + 24,
@@ -1401,12 +1425,20 @@ impl Desktop {
                 3 => self.explorer.refresh(),
                 4 => self.explorer.open_recycle_bin(),
                 _ => {
+                    let space = fat32::volume_space_bytes()
+                        .map(|(used, free)| format!(
+                            "\nEspaço usado: {} MB\nEspaço livre: {} MB",
+                            used / (1024 * 1024),
+                            free / (1024 * 1024)
+                        ))
+                        .unwrap_or_else(|| String::from("\nEspaço disponível indisponível"));
                     self.dialog = Some(WinMessageBox {
                         title: "Unidades".into(),
                         text: format!(
-                            "Disco Local (C:)   {}   FAT32\n{}",
+                            "Disco Local (C:)   {}   FAT32\n{}{}",
                             fat32::volume_label().unwrap_or_default(),
-                            crate::fs::extra_fs::drive_d_summary()
+                            crate::fs::extra_fs::drive_d_summary(),
+                            space
                         ),
                         flags: 0,
                     })

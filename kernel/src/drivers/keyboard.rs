@@ -23,6 +23,10 @@ pub enum KeyEvent {
     WinE,
     /// Win+D pressionado (mostra / restaura Area de Trabalho)
     WinD,
+    WinX,
+    WinZ,
+    SystemMenu,
+    TaskView,
     /// Tecla Win solta apos Win+Tab (confirma a janela no Flip 3D)
     WinReleased,
     /// Tecla Windows (abre/fecha o Menu Iniciar)
@@ -51,6 +55,8 @@ pub enum KeyEvent {
     CtrlShiftEsc,
     /// F11: snapshot agregado de telemetria de desempenho na serial
     PerfDump,
+    /// Ctrl+Alt+S: Seletor Instantaneo de Interface (Aero / Aurora / Hyper / Tablet)
+    ShellSwitcher,
 }
 
 struct KeyboardState {
@@ -233,12 +239,17 @@ pub fn handle_scancode(sc: u8) {
     let event = match sc {
         0x0E => { kb.dead = None; Some(KeyEvent::Backspace) }
         0x1C => { kb.dead = None; Some(KeyEvent::Enter) }
+        0x0F if kb.win && kb.ctrl => { kb.win_used = true; Some(KeyEvent::TaskView) }
         0x0F if kb.win => { kb.win_used = true; Some(KeyEvent::WinTab) }
         0x26 if kb.win => { kb.win_used = true; Some(KeyEvent::WinL) }
         0x13 if kb.win => { kb.win_used = true; Some(KeyEvent::WinR) }
         0x12 if kb.win => { kb.win_used = true; Some(KeyEvent::WinE) }
         0x20 if kb.win => { kb.win_used = true; Some(KeyEvent::WinD) }
+        0x2D if kb.win => { kb.win_used = true; Some(KeyEvent::WinX) }
+        0x2C if kb.win => { kb.win_used = true; Some(KeyEvent::WinZ) }
+        0x39 if kb.alt => Some(KeyEvent::SystemMenu),
         0x2f if kb.win => { kb.win_used = true; Some(KeyEvent::History) }
+        0x1F if kb.ctrl && kb.alt => Some(KeyEvent::ShellSwitcher),
         0x1f if kb.win && kb.shift => { kb.win_used = true; Some(KeyEvent::Snip) }
         0x14 if kb.ctrl => Some(KeyEvent::NewTab),
         0x0f if kb.ctrl => Some(KeyEvent::NextTab),

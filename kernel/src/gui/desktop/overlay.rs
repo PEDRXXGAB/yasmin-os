@@ -2,7 +2,7 @@ use alloc::{boxed::Box,format};
 use alloc::string::String;
 use alloc::vec::Vec;
 
-use super::{Desktop, WindowId};
+use super::{Desktop, DesktopShell, WindowId, WindowRect};
 use crate::fs::fat32;
 use crate::gui::{gfx, qoi};
 use crate::shell::Shell;
@@ -43,6 +43,17 @@ pub enum ContextAction {
     ExplorerDeleteEntry(usize),
     ExplorerNewFolder,
     ExplorerRefresh,
+    ExplorerOpenTerminalHere(Option<usize>),
+    ExplorerCompareParent,
+    ExplorerToggleFolderColor(usize),
+    ExplorerBatchRename,
+    PowerUser(usize),
+    SnapLayout(WindowId, usize),
+    WindowSystem(WindowId, usize),
+    TaskbarPin(WindowId),
+    TaskbarNewWindow(WindowId),
+    TaskbarCloseAll(WindowId),
+    TaskbarRecent(usize),
     WindowMinimize(WindowId),
     WindowToggleMax(WindowId),
     WindowClose(WindowId),
@@ -76,6 +87,52 @@ pub struct AltTabState {
 }
 
 impl Desktop {
+    pub fn open_snap_layouts(&mut self, id: WindowId, sh: &Shell) {
+        let items = alloc::vec![
+            ContextItem { label: String::from("Duas colunas 50/50"), action: ContextAction::SnapLayout(id, 0) },
+            ContextItem { label: String::from("Duas colunas 2/3 + 1/3"), action: ContextAction::SnapLayout(id, 1) },
+            ContextItem { label: String::from("Três colunas"), action: ContextAction::SnapLayout(id, 2) },
+            ContextItem { label: String::from("Grade 2 × 2"), action: ContextAction::SnapLayout(id, 3) },
+        ];
+        let r = self.rects[id.index()];
+        let maximize = Self::caption_rects(r)[1];
+        self.open_context_menu(maximize.x.saturating_sub(108), maximize.y + maximize.h + 2, items, sh);
+    }
+
+    pub fn open_window_system_menu(&mut self, id: WindowId, x: usize, y: usize, sh: &Shell) {
+        let items = alloc::vec![
+            ContextItem { label: String::from("Restaurar"), action: ContextAction::WindowSystem(id, 0) },
+            ContextItem { label: String::from("Mover"), action: ContextAction::WindowSystem(id, 1) },
+            ContextItem { label: String::from("Redimensionar"), action: ContextAction::WindowSystem(id, 2) },
+            ContextItem { label: String::from("Minimizar"), action: ContextAction::WindowSystem(id, 3) },
+            ContextItem { label: String::from("Maximizar"), action: ContextAction::WindowSystem(id, 4) },
+            ContextItem { label: String::from("Sempre no topo"), action: ContextAction::WindowSystem(id, 5) },
+            ContextItem { label: String::from("Mover para Área de Trabalho 1"), action: ContextAction::WindowSystem(id, 6) },
+            ContextItem { label: String::from("Mover para Área de Trabalho 2"), action: ContextAction::WindowSystem(id, 7) },
+            ContextItem { label: String::from("Mover para Área de Trabalho 3"), action: ContextAction::WindowSystem(id, 8) },
+            ContextItem { label: String::from("Mover para Área de Trabalho 4"), action: ContextAction::WindowSystem(id, 9) },
+            ContextItem { label: String::from("Fechar"), action: ContextAction::WindowSystem(id, 10) },
+        ];
+        self.open_context_menu(x, y, items, sh);
+    }
+
+    pub fn open_power_user_menu(&mut self, sh: &Shell) {
+        let items = alloc::vec![
+            ContextItem { label: String::from("Apps Instalados"), action: ContextAction::PowerUser(0) },
+            ContextItem { label: String::from("Gerenciador de Dispositivos"), action: ContextAction::PowerUser(1) },
+            ContextItem { label: String::from("Gerenciador de Discos"), action: ContextAction::PowerUser(2) },
+            ContextItem { label: String::from("Gerenciador de Tarefas"), action: ContextAction::PowerUser(3) },
+            ContextItem { label: String::from("Terminal (Admin)"), action: ContextAction::PowerUser(4) },
+            ContextItem { label: String::from("Configurações"), action: ContextAction::PowerUser(5) },
+            ContextItem { label: String::from("Executar"), action: ContextAction::PowerUser(6) },
+            ContextItem { label: String::from("Desligar"), action: ContextAction::PowerUser(7) },
+            ContextItem { label: String::from("Reiniciar"), action: ContextAction::PowerUser(8) },
+            ContextItem { label: String::from("Suspender (S3)"), action: ContextAction::PowerUser(9) },
+            ContextItem { label: String::from("Área de Trabalho"), action: ContextAction::PowerUser(10) },
+        ];
+        self.open_context_menu(8, self.bar_y, items, sh);
+    }
+
     pub(super) fn restore_trash(&mut self, key: &str, sh: &Shell) {
         match crate::fs::recycle::restore(key) {
             Ok(()) => {
@@ -300,6 +357,11 @@ impl Desktop {
         if self.picker.is_some() || self.dialog.is_some() || self.alt_tab.is_some() {
             return None;
         }
+        let orb_top = self.height.saturating_sub(self.theme.start_orb.height);
+        if my >= self.bar_y && my >= orb_top && mx < 48 {
+            self.open_power_user_menu(sh);
+            return None;
+        }
         // #28: Right-click on a Hyper App Drawer icon opens Open / Pin / Info context menu
         if self.is_hyper() && self.menu_open && self.handle_hyper_drawer_right_click(mx, my, sh) {
             return None;
@@ -321,7 +383,7 @@ impl Desktop {
             let open_list = self.taskbar_order.clone();
             for (i, id) in open_list.iter().enumerate() {
                 if self.taskbar_button_rect(i).contains(mx, my) {
-                    let items = alloc::vec![
+                    let mut items = alloc::vec![
                         ContextItem {
                             label: String::from(if self.minimized[id.index()] { "Restaurar" } else { "Minimizar" }),
                             action: ContextAction::WindowMinimize(*id),
@@ -334,7 +396,26 @@ impl Desktop {
                             label: String::from("Fechar Janela"),
                             action: ContextAction::WindowClose(*id),
                         },
+                        ContextItem {
+                            label: if self.taskbar_pinned[id.index()] { String::from("Desafixar da barra") } else { String::from("Fixar na barra") },
+                            action: ContextAction::TaskbarPin(*id),
+                        },
+                        ContextItem { label: String::from("Nova janela / aba"), action: ContextAction::TaskbarNewWindow(*id) },
+                        ContextItem { label: String::from("Fechar todas as janelas"), action: ContextAction::TaskbarCloseAll(*id) },
                     ];
+                    if *id == WindowId::Explorer {
+                        for (recent_index, path) in self.explorer.recent_paths().iter().enumerate() {
+                            items.push(ContextItem {
+                                label: format!("Abrir pasta recente: {}", path),
+                                action: ContextAction::TaskbarRecent(recent_index),
+                            });
+                        }
+                    } else if *id == WindowId::Notepad {
+                        items.push(ContextItem {
+                            label: format!("Abrir arquivo recente: {}", self.notepad.filename),
+                            action: ContextAction::TaskbarNewWindow(WindowId::Notepad),
+                        });
+                    }
                     self.open_context_menu(mx, my, items, sh);
                     return None;
                 }
@@ -358,12 +439,7 @@ impl Desktop {
 
             // Clique direito na barra de titulo
             if my < r.y + 31 {
-                let items = alloc::vec![
-                    ContextItem { label: String::from("Minimizar"), action: ContextAction::WindowMinimize(id) },
-                    ContextItem { label: String::from("Maximizar / Restaurar"), action: ContextAction::WindowToggleMax(id) },
-                    ContextItem { label: String::from("Fechar"), action: ContextAction::WindowClose(id) },
-                ];
-                self.open_context_menu(mx, my, items, sh);
+                self.open_window_system_menu(id, mx, my, sh);
                 return None;
             }
 
@@ -390,6 +466,16 @@ impl Desktop {
                                 action: ContextAction::ExplorerInstallExe(idx),
                             });
                         }
+                        if entry.is_dir && entry.name != ".." {
+                            items.push(ContextItem {
+                                label: if self.explorer.custom_folder_colors.iter().any(|name| name == &entry.name) {
+                                    String::from("Restaurar cor da pasta")
+                                } else {
+                                    String::from("Destacar pasta em azul")
+                                },
+                                action: ContextAction::ExplorerToggleFolderColor(idx),
+                            });
+                        }
                         if !entry.is_dir && entry.name != ".." {
                             items.push(ContextItem {
                                 label: format!("Copiar '{}'", entry.name),
@@ -414,6 +500,10 @@ impl Desktop {
                             label: String::from("Propriedades"),
                             action: ContextAction::ExplorerProperties(idx),
                         });
+                        items.push(ContextItem {
+                            label: String::from("Abrir terminal nesta pasta"),
+                            action: ContextAction::ExplorerOpenTerminalHere(Some(idx)),
+                        });
                         if self.file_clipboard.is_some() {
                             items.push(ContextItem { label: String::from("Colar Arquivo Aqui"), action: ContextAction::ExplorerPaste });
                         }
@@ -428,6 +518,9 @@ impl Desktop {
 
                 let mut items = alloc::vec![
                     ContextItem { label: String::from("Nova Pasta (NOVA)"), action: ContextAction::ExplorerNewFolder },
+                    ContextItem { label: String::from("Abrir terminal nesta pasta"), action: ContextAction::ExplorerOpenTerminalHere(None) },
+                    ContextItem { label: String::from("Comparar com pasta anterior"), action: ContextAction::ExplorerCompareParent },
+                    ContextItem { label: String::from("Renomear arquivos em lote (BATCHnnn)"), action: ContextAction::ExplorerBatchRename },
                     ContextItem { label: String::from("Atualizar"), action: ContextAction::ExplorerRefresh },
                 ];
                 if self.file_clipboard.is_some(){items.push(ContextItem{label:"Colar arquivo aqui".into(),action:ContextAction::ExplorerPaste});}
@@ -508,6 +601,118 @@ impl Desktop {
             ContextAction::OpenConsole => {
                 self.open_or_focus(WindowId::Console, sh);
             }
+            ContextAction::PowerUser(action) => match action {
+                0 => self.open_puter_registry(super::puter_registry::RegistryTab::InstalledApps, sh),
+                1 => self.open_or_focus(WindowId::DevMgr, sh),
+                2 => self.open_or_focus(WindowId::DiskManager, sh),
+                3 => self.open_or_focus(WindowId::TaskManager, sh),
+                4 => self.open_or_focus(WindowId::Console, sh),
+                5 => self.open_or_focus(WindowId::ControlPanel, sh),
+                6 => self.open_or_focus(WindowId::RunDialog, sh),
+                7 => return super::ClickAction::Shutdown,
+                8 => return super::ClickAction::Reboot,
+                9 => return super::ClickAction::Suspend,
+                _ => {
+                    self.toggle_show_desktop(sh);
+                    self.context_menu = None;
+                }
+            },
+            ContextAction::SnapLayout(id, layout) => {
+                let index = id.index();
+                if self.maximized[index] {
+                    self.saved_rects[index] = self.rects[index];
+                }
+                self.maximized[index] = false;
+                let work_w = self.width.saturating_sub(self.sidebar_w);
+                let work_h = self.bar_y;
+                let (x, width, height) = match layout {
+                    0 => (4, work_w / 2, work_h.saturating_sub(8)),
+                    1 => (4, work_w * 2 / 3, work_h.saturating_sub(8)),
+                    2 => (4, work_w / 3, work_h.saturating_sub(8)),
+                    _ => (4, work_w / 2, work_h / 2),
+                };
+                self.rects[index] = WindowRect {
+                    x,
+                    y: 4,
+                    w: width.saturating_sub(6).max(160),
+                    h: height.saturating_sub(6).max(100),
+                };
+                self.open_or_focus(id, sh);
+                self.redraw_all(sh);
+            }
+            ContextAction::WindowSystem(id, action) => {
+                let index = id.index();
+                match action {
+                    0 => {
+                        if self.maximized[index] {
+                            self.toggle_maximize(id, sh);
+                        } else {
+                            self.open_or_focus(id, sh);
+                        }
+                    }
+                    1 => {
+                        let rect = self.rects[index];
+                        return super::ClickAction::StartDrag(
+                            id,
+                            rect.w / 2,
+                            15,
+                        );
+                    }
+                    2 => return super::ClickAction::StartResize(
+                        id,
+                        super::ResizeEdge::BottomRight,
+                        self.cursor_x,
+                        self.cursor_y,
+                        self.rects[index],
+                    ),
+                    3 => self.minimize_window(id, sh),
+                    4 => {
+                        if !self.maximized[index] {
+                            self.toggle_maximize(id, sh);
+                        }
+                    }
+                    5 => {
+                        self.always_on_top[index] = !self.always_on_top[index];
+                        self.redraw_all(sh);
+                    }
+                    6..=9 => {
+                        let workspace = (action - 6) as u8;
+                        self.win_workspace[index] = workspace;
+                        self.select_workspace(workspace, sh);
+                    }
+                    _ => {
+                        self.close_window(id, sh);
+                    }
+                }
+            }
+            ContextAction::TaskbarPin(id) => {
+                let index = id.index();
+                self.taskbar_pinned[index] = !self.taskbar_pinned[index];
+                if self.taskbar_pinned[index] && !self.taskbar_order.contains(&id) {
+                    self.taskbar_order.push(id);
+                } else if !self.taskbar_pinned[index] && !self.z_order.contains(&id) {
+                    self.taskbar_order.retain(|item| *item != id);
+                }
+                self.redraw_all(sh);
+            }
+            ContextAction::TaskbarNewWindow(id) => {
+                self.open_or_focus(id, sh);
+                if id == WindowId::Explorer {
+                    self.files_key(KeyEvent::NewTab, sh);
+                } else if id == WindowId::Notepad {
+                    self.notepad.load_file("NOVO.TXT", b"");
+                    self.redraw_all(sh);
+                }
+            }
+            ContextAction::TaskbarCloseAll(id) => {
+                self.close_window(id, sh);
+            }
+            ContextAction::TaskbarRecent(index) => {
+                if self.explorer.open_recent_path(index) {
+                    self.open_or_focus(WindowId::Explorer, sh);
+                    self.redraw_all(sh);
+                }
+            }
             ContextAction::OpenNotepad => {
                 if let Some(act) = self.try_launch_system_app("NOTEPAD.ELF") {
                     return act;
@@ -557,6 +762,109 @@ impl Desktop {
             }
             ContextAction::ExplorerRefresh => {
                 self.explorer.refresh();
+                self.redraw_all(sh);
+            }
+            ContextAction::ExplorerOpenTerminalHere(index) => {
+                if self.explorer.cwd_path.starts_with("C:") {
+                    sh.cwd_path = index
+                        .and_then(|index| self.explorer.entries.get(index))
+                        .filter(|entry| entry.is_dir)
+                        .map(|entry| format!("{}\\{}", self.explorer.cwd_path.trim_end_matches('\\'), entry.name))
+                        .unwrap_or_else(|| self.explorer.cwd_path.clone());
+                    self.open_or_focus(WindowId::Console, sh);
+                }
+            }
+            ContextAction::ExplorerCompareParent => {
+                let current: Vec<String> = self.explorer.entries.iter()
+                    .filter(|entry| entry.name != "..")
+                    .map(|entry| entry.name.clone())
+                    .collect();
+                let parent = fat32::find_entry(self.explorer.cwd_cluster, "..");
+                if let Some(parent) = parent {
+                    let parent_entries = fat32::list_dir(parent.first_cluster).unwrap_or_default();
+                    let parent_path = self.explorer.cwd_path
+                        .trim_end_matches('\\')
+                        .rfind('\\')
+                        .map(|position| {
+                            if position == 2 {
+                                String::from("C:\\")
+                            } else {
+                                self.explorer.cwd_path[..position].into()
+                            }
+                        })
+                        .unwrap_or_else(|| String::from("C:\\"));
+                    let only_here: Vec<&str> = current.iter()
+                        .filter(|name| !parent_entries.iter().any(|entry| entry.name.eq_ignore_ascii_case(name)))
+                        .map(String::as_str)
+                        .collect();
+                    let only_parent: Vec<&str> = parent_entries.iter()
+                        .filter(|entry| entry.name != ".." && !current.iter().any(|name| name.eq_ignore_ascii_case(&entry.name)))
+                        .map(|entry| entry.name.as_str())
+                        .collect();
+                    let text = format!(
+                        "Pasta atual: {}\nItens exclusivos: {}\n{}\n\nPasta anterior: {}\nItens exclusivos: {}\n{}",
+                        self.explorer.cwd_path,
+                        only_here.len(),
+                        only_here.join("\n"),
+                        parent_path,
+                        only_parent.len(),
+                        only_parent.join("\n")
+                    );
+                    self.dialog = Some(crate::subsystems::windows::WinMessageBox {
+                        title: "Comparar pastas".into(),
+                        text,
+                        flags: 0,
+                    });
+                    self.redraw_all(sh);
+                }
+            }
+            ContextAction::ExplorerToggleFolderColor(index) => {
+                if let Some(entry) = self.explorer.entries.get(index).filter(|entry| entry.is_dir && entry.name != "..") {
+                    let name = entry.name.clone();
+                    if let Some(position) = self.explorer.custom_folder_colors.iter().position(|item| item == &name) {
+                        self.explorer.custom_folder_colors.remove(position);
+                    } else {
+                        self.explorer.custom_folder_colors.push(name);
+                    }
+                    self.redraw_all(sh);
+                }
+            }
+            ContextAction::ExplorerBatchRename => {
+                if self.explorer.cwd_path.starts_with("D:") {
+                    self.show_toast("Renomear em lote", "A unidade atual não permite gravação.");
+                    return super::ClickAction::None;
+                }
+                let entries = self.explorer.entries.clone();
+                let original_names: Vec<String> = entries.iter().map(|entry| entry.name.to_ascii_uppercase()).collect();
+                let mut renamed = 0usize;
+                let mut sequence = 1usize;
+                for entry in entries.iter().filter(|entry| !entry.is_dir && entry.name != "..") {
+                    if sequence > 999 {
+                        break;
+                    }
+                    let extension = entry.name.rsplit_once('.')
+                        .map(|(_, extension)| extension)
+                        .filter(|extension| !extension.is_empty() && extension.len() <= 3 && extension.is_ascii());
+                    let new_name = extension
+                        .map(|extension| format!("BATCH{:03}.{}", sequence, extension))
+                        .unwrap_or_else(|| format!("BATCH{:03}", sequence));
+                    sequence += 1;
+                    if original_names.iter().any(|name| name == &new_name.to_ascii_uppercase()) {
+                        continue;
+                    }
+                    let short_name = entry.name.rsplit_once('.')
+                        .map_or(entry.name.as_str(), |(base, extension)| {
+                            if base.len() <= 8 && extension.len() <= 3 { entry.name.as_str() } else { "" }
+                        });
+                    if short_name.is_empty() || short_name.len() > 12 || !short_name.is_ascii() {
+                        continue;
+                    }
+                    if fat32::rename_file(self.explorer.cwd_cluster, short_name, &new_name).is_ok() {
+                        renamed += 1;
+                    }
+                }
+                self.explorer.refresh();
+                self.show_toast("Renomear em lote", &format!("{} arquivo(s) renomeado(s).", renamed));
                 self.redraw_all(sh);
             }
             ContextAction::ExplorerOpenEntry(idx) => {
@@ -839,6 +1147,230 @@ impl Desktop {
         let tw = self.font.measure_width_ex(&hdr, 13, true);
         let hx = px + pw.saturating_sub(tw) / 2;
         self.draw_text_bold(hx, py + ph - 28, &hdr, 13, if aurora { pal.text } else { (14, 42, 72) }, pw.saturating_sub(24));
+    }
+
+    // ---- SELETOR INSTANTANEO DE INTERFACE (Ctrl+Alt+S) ----
+
+    pub fn open_shell_switcher(&mut self, sh: &Shell) {
+        if self.shell_switcher_open {
+            self.shell_switcher_open = false;
+            self.redraw_all(sh);
+            return;
+        }
+        self.menu_open = false;
+        self.context_menu = None;
+        self.tray_popup = None;
+        self.shell_switcher_sel = if self.tablet_mode {
+            3
+        } else {
+            match self.desktop_shell {
+                DesktopShell::Aero => 0,
+                DesktopShell::Aurora => 1,
+                DesktopShell::Hyper => 2,
+            }
+        };
+        self.shell_switcher_open = true;
+        self.redraw_all(sh);
+    }
+
+    fn apply_shell_switcher_choice(&mut self, idx: usize, sh: &Shell) {
+        self.shell_switcher_open = false;
+        match idx {
+            0 => {
+                if self.tablet_mode {
+                    self.set_tablet_mode(false, sh);
+                }
+                self.set_desktop_shell(DesktopShell::Aero, sh);
+                self.show_toast("Seletor de Interface", "Aero (Windows Vista) ativado!");
+            }
+            1 => {
+                if self.tablet_mode {
+                    self.set_tablet_mode(false, sh);
+                }
+                self.set_desktop_shell(DesktopShell::Aurora, sh);
+                self.show_toast("Seletor de Interface", "Aurora (KDE Plasma / Breeze) ativado!");
+            }
+            2 => {
+                if self.tablet_mode {
+                    self.set_tablet_mode(false, sh);
+                }
+                self.set_desktop_shell(DesktopShell::Hyper, sh);
+                self.show_toast("Seletor de Interface", "Hyper (Googlebook / Material You) ativado!");
+            }
+            _ => {
+                self.set_tablet_mode(true, sh);
+                self.show_toast("Seletor de Interface", "Modo Tablet (Live Tiles) ativado!");
+            }
+        }
+    }
+
+    pub fn handle_shell_switcher_key(&mut self, key: crate::drivers::keyboard::KeyEvent, sh: &Shell) -> bool {
+        if !self.shell_switcher_open {
+            return false;
+        }
+        use crate::drivers::keyboard::KeyEvent;
+        match key {
+            KeyEvent::Escape | KeyEvent::ShellSwitcher => {
+                self.shell_switcher_open = false;
+                self.redraw_all(sh);
+            }
+            KeyEvent::Tab | KeyEvent::Down => {
+                self.shell_switcher_sel = (self.shell_switcher_sel + 1) % 4;
+                self.redraw_all(sh);
+            }
+            KeyEvent::ShiftTab | KeyEvent::Up => {
+                self.shell_switcher_sel = (self.shell_switcher_sel + 3) % 4;
+                self.redraw_all(sh);
+            }
+            KeyEvent::Enter => {
+                let sel = self.shell_switcher_sel;
+                self.apply_shell_switcher_choice(sel, sh);
+            }
+            KeyEvent::Char('1') => self.apply_shell_switcher_choice(0, sh),
+            KeyEvent::Char('2') => self.apply_shell_switcher_choice(1, sh),
+            KeyEvent::Char('3') => self.apply_shell_switcher_choice(2, sh),
+            KeyEvent::Char('4') => self.apply_shell_switcher_choice(3, sh),
+            _ => {}
+        }
+        true
+    }
+
+    pub fn handle_shell_switcher_click(&mut self, mx: usize, my: usize, sh: &Shell) -> bool {
+        if !self.shell_switcher_open {
+            return false;
+        }
+        let pw = 720usize.min(self.width.saturating_sub(40));
+        let ph = 248usize;
+        let px = self.width.saturating_sub(pw) / 2;
+        let py = self.height.saturating_sub(ph) / 2;
+        if mx < px || mx >= px + pw || my < py || my >= py + ph {
+            self.shell_switcher_open = false;
+            self.redraw_all(sh);
+            return true;
+        }
+        let gap = 14usize;
+        let cw = (pw.saturating_sub(40 + gap * 3)) / 4;
+        let ch = 142usize;
+        let cy = py + 56;
+        for i in 0..4 {
+            let cx = px + 20 + i * (cw + gap);
+            if mx >= cx && mx < cx + cw && my >= cy && my < cy + ch {
+                self.apply_shell_switcher_choice(i, sh);
+                return true;
+            }
+        }
+        true
+    }
+
+    pub(super) fn draw_shell_switcher_overlay(&mut self) {
+        if !self.shell_switcher_open {
+            return;
+        }
+        // Soft dimmed backdrop
+        self.fill_rect_alpha(0, 0, self.width, self.height, (8, 12, 22), 140);
+
+        let pw = 720usize.min(self.width.saturating_sub(40));
+        let ph = 248usize;
+        let px = self.width.saturating_sub(pw) / 2;
+        let py = self.height.saturating_sub(ph) / 2;
+
+        // Rounded obsidian glass panel
+        self.fill_aurora_round_rect(px.saturating_sub(2), py.saturating_sub(2), pw + 4, ph + 4, (124, 96, 245), 190, 18);
+        self.fill_aurora_round_rect(px, py, pw, ph, (20, 24, 38), 242, 16);
+        self.fill_rect_alpha(px + 18, py + 1, pw.saturating_sub(36), 1, (255, 255, 255), 80);
+
+        self.draw_text_shadow_bold(
+            px + 22,
+            py + 16,
+            "Seletor Instantâneo de Interface  •  Ctrl+Alt+S",
+            14,
+            (242, 246, 255),
+            pw.saturating_sub(44),
+        );
+
+        let items: [(&str, &str, (u8, u8, u8), (u8, u8, u8)); 4] = [
+            ("[1] Aero", "Windows Vista Glass", (24, 124, 178), (44, 186, 152)),
+            ("[2] Aurora", "KDE Plasma 6 / Breeze", (28, 42, 74), (62, 134, 214)),
+            ("[3] Hyper", "Googlebook Material You", (52, 34, 96), (132, 92, 236)),
+            ("[4] Tablet", "Tela Inicial Live Tiles", (24, 72, 126), (92, 168, 234)),
+        ];
+
+        let active_idx = if self.tablet_mode {
+            3
+        } else {
+            match self.desktop_shell {
+                DesktopShell::Aero => 0,
+                DesktopShell::Aurora => 1,
+                DesktopShell::Hyper => 2,
+            }
+        };
+
+        let gap = 14usize;
+        let cw = (pw.saturating_sub(40 + gap * 3)) / 4;
+        let ch = 142usize;
+        let cy = py + 56;
+
+        for (i, (title, sub, c1, c2)) in items.iter().enumerate() {
+            let cx = px + 20 + i * (cw + gap);
+            let is_sel = i == self.shell_switcher_sel;
+            let is_active = i == active_idx;
+            let border = if is_sel { (148, 122, 255) } else { (58, 68, 92) };
+            let bg = if is_sel { (38, 44, 70) } else { (28, 33, 50) };
+
+            self.fill_aurora_round_rect(cx, cy, cw, ch, border, 255, 12);
+            self.fill_aurora_round_rect(cx + 2, cy + 2, cw.saturating_sub(4), ch.saturating_sub(4), bg, 255, 10);
+
+            // Live-styled miniature preview
+            let mx = cx + 10;
+            let my = cy + 10;
+            let mw = cw.saturating_sub(20);
+            let mh = 72usize;
+            self.fill_vgrad(mx, my, mw, mh, *c1, *c2);
+
+            match i {
+                0 => {
+                    // Aero: mini window + bottom taskbar + right sidebar
+                    self.fill_rect_alpha(mx + 8, my + 10, mw.saturating_sub(34), 38, (235, 246, 255), 220);
+                    self.fill_rect_alpha(mx + mw.saturating_sub(20), my + 4, 16, mh.saturating_sub(18), (18, 34, 52), 180);
+                    self.fill_rect_alpha(mx, my + mh.saturating_sub(11), mw, 11, (16, 26, 42), 230);
+                }
+                1 => {
+                    // Aurora: dark Breeze window + floating bottom panel
+                    self.fill_rect_alpha(mx + 12, my + 8, mw.saturating_sub(24), 40, (34, 38, 46), 235);
+                    self.fill_rect_alpha(mx + 8, my + mh.saturating_sub(12), mw.saturating_sub(16), 9, (22, 26, 34), 235);
+                }
+                2 => {
+                    // Hyper: top bar + centered floating dock
+                    self.fill_rect_alpha(mx, my, mw, 9, (18, 18, 28), 220);
+                    let dw = mw.saturating_sub(32);
+                    self.fill_aurora_round_rect(mx + 16, my + mh.saturating_sub(13), dw, 10, (24, 24, 36), 235, 5);
+                }
+                _ => {
+                    // Tablet: 2x2 live tiles grid
+                    let tw = (mw.saturating_sub(18)) / 2;
+                    let th = (mh.saturating_sub(18)) / 2;
+                    self.fill_rect_alpha(mx + 6, my + 6, tw, th, (42, 138, 214), 235);
+                    self.fill_rect_alpha(mx + 12 + tw, my + 6, tw, th, (124, 72, 214), 235);
+                    self.fill_rect_alpha(mx + 6, my + 12 + th, tw, th, (38, 168, 124), 235);
+                    self.fill_rect_alpha(mx + 12 + tw, my + 12 + th, tw, th, (218, 118, 48), 235);
+                }
+            }
+
+            self.draw_text_bold(cx + 10, cy + 90, title, 12, (245, 248, 255), cw.saturating_sub(20));
+            self.draw_text_aa(cx + 10, cy + 108, sub, 9, (176, 188, 214), cw.saturating_sub(20));
+            if is_active {
+                self.draw_text_bold(cx + 10, cy + 123, "● ATUAL", 9, (108, 224, 152), cw.saturating_sub(20));
+            }
+        }
+
+        self.draw_text_aa(
+            px + 22,
+            py + ph.saturating_sub(28),
+            "Teclas 1–4 ou Clique para trocar na hora  •  Tab / Enter  •  Esc para fechar",
+            10,
+            (168, 182, 210),
+            pw.saturating_sub(44),
+        );
     }
 
 }
