@@ -199,9 +199,12 @@ impl Desktop {
                 self.fill_rect(px + 16, py + 106, pw - 32, 1, line);
                 let note = self.agenda_note.clone();
                 self.draw_text_bold(px + 18, py + 114, &note, 11, ink, pw - 36);
-                let btn_hov = self.cursor_x >= px + 16 && self.cursor_x < px + pw - 16 && self.cursor_y >= py + 140 && self.cursor_y < py + 168;
-                gfx::draw_yasmin_pill(self.back_buf, self.width, self.height, px + 16, py + 140, pw - 32, 28, true, btn_hov, dark);
-                self.draw_text_bold(px + 28, py + 147, "Alternar & Salvar Lembrete", 11, if dark { (248, 244, 255) } else { (68, 32, 152) }, pw - 48);
+                let focus_hover = self.cursor_x >= px + 12 && self.cursor_x < px + 126 && self.cursor_y >= py + 140 && self.cursor_y < py + 168;
+                let note_hover = self.cursor_x >= px + 130 && self.cursor_x < px + pw - 12 && self.cursor_y >= py + 140 && self.cursor_y < py + 168;
+                gfx::draw_yasmin_pill(self.back_buf, self.width, self.height, px + 12, py + 140, 114, 28, true, focus_hover, dark);
+                gfx::draw_yasmin_pill(self.back_buf, self.width, self.height, px + 130, py + 140, 114, 28, true, note_hover, dark);
+                self.draw_text_bold(px + 23, py + 147, if self.focus_active { "Encerrar Foco" } else { "Iniciar Foco 25m" }, 10, if dark { (248, 244, 255) } else { (68, 32, 152) }, 96);
+                self.draw_text_bold(px + 138, py + 147, "Lembrete", 10, if dark { (248, 244, 255) } else { (68, 32, 152) }, 96);
             }
             _ => unreachable!(),
         }
@@ -226,7 +229,9 @@ impl Desktop {
                 self.click_messages(kind,mx-px,my-py,pw,ph,sh),
             TrayPopup::QuickSettings => self.click_quick_settings(mx-px, my-py, pw, ph, sh),
             TrayPopup::Clock => {
-                if my >= py + 140 && my < py + 174 {
+                if my >= py + 140 && my < py + 174 && mx < px + 126 {
+                    self.start_focus_session(sh);
+                } else if my >= py + 140 && my < py + 174 && mx >= px + 130 {
                     self.cycle_agenda_note();
                     self.redraw_tray_transition(Some((px, py, pw, ph)), Some((px, py, pw, ph)), sh);
                 } else {

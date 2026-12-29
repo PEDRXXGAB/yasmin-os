@@ -647,6 +647,7 @@ pub struct Desktop {
     pub tablet_mode: bool,
     pub shell_switcher_open: bool,
     pub shell_switcher_sel: usize,
+    pub perf_hud_open: bool,
     tablet: tablet::TabletState,
     calc_path: String,
     pub calc_cells: Vec<String>,
@@ -973,6 +974,7 @@ impl Desktop {
             tablet_mode: false,
             shell_switcher_open: false,
             shell_switcher_sel: 0,
+            perf_hud_open: false,
             tablet: tablet::TabletState::default(),
             calc_path: "C:/YASMIN/PLANILHA.CSV".into(),
             calc_cells: v4::default_calc_cells(),
@@ -1917,6 +1919,7 @@ impl Desktop {
             self.draw_context_menu();
             self.draw_alt_tab_overlay();
             self.draw_shell_switcher_overlay();
+            self.draw_perf_hud_overlay();
             self.draw_serenity_overlay();
             self.draw_extra_overlay();
             self.draw_dev_center_overlay();
@@ -2444,6 +2447,9 @@ impl Desktop {
         self.clear_transition(id);
         let was_hidden = self.minimized[idx] || !self.z_order.contains(&id);
         self.minimized[idx] = false;
+        if let WindowId::App(slot) = id {
+            crate::sched::set_window_efficiency_mode(slot, false);
+        }
         self.win_workspace[idx] = self.active_workspace;
         if self.tablet_mode {
             self.tablet.start_open = false;

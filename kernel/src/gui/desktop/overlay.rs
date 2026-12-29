@@ -1433,4 +1433,43 @@ impl Desktop {
         );
     }
 
+    // ---- HUD DE DESEMPENHO FLUTUANTE (Win+G) ----
+
+    pub fn toggle_perf_hud(&mut self, sh: &Shell) {
+        self.perf_hud_open = !self.perf_hud_open;
+        self.redraw_all(sh);
+    }
+
+    pub(super) fn draw_perf_hud_overlay(&mut self) {
+        if !self.perf_hud_open {
+            return;
+        }
+        let pw = 256usize;
+        let ph = 132usize;
+        let px = 16usize;
+        let py: usize = if self.is_hyper() { 40 } else { 16 };
+
+        self.fill_aurora_round_rect(px.saturating_sub(1), py.saturating_sub(1), pw + 2, ph + 2, (108, 92, 231), 190, 12);
+        self.fill_aurora_round_rect(px, py, pw, ph, (14, 18, 28), 220, 11);
+
+        let cpu = crate::arch::cpu_meter::current_percent();
+        let cpus = crate::arch::smp::online_cpus();
+        let (used_mb, total_mb) = crate::memory::pmm::current_stats()
+            .map(|m| (m.allocated_by_kernel_bytes / (1024 * 1024), m.total_usable_bytes / (1024 * 1024)))
+            .unwrap_or((0, 0));
+        let (rx, tx) = crate::net::status().map(|s| (s.rx_packets, s.tx_packets)).unwrap_or((0, 0));
+        let (slab_h, slab_m, _) = crate::memory::heap::slab_stats();
+        let huge = crate::memory::vmm::huge_pages_mapped();
+        let (pc_n, pc_h, pc_m, _) = crate::fs::vfs::page_cache_stats();
+        let tickless = if crate::arch::apic::is_tickless_idle() { "IDLE" } else { "100Hz" };
+
+        self.draw_text_shadow_bold(px + 12, py + 9, "Yasmin HUD  •  Win+G", 11, (164, 148, 255), pw - 24);
+        self.draw_text_aa(px + 12, py + 29, &format!("CPU: {}%  ({} núcleos)  [{}]", cpu, cpus, tickless), 10, (112, 238, 152), pw - 24);
+        self.draw_text_aa(px + 12, py + 46, &format!("RAM: {} / {} MB", used_mb, total_mb), 10, (118, 198, 255), pw - 24);
+        self.draw_text_aa(px + 12, py + 63, &format!("Rede: RX {} / TX {} pkt", rx, tx), 10, (242, 206, 118), pw - 24);
+        self.draw_text_aa(px + 12, py + 80, &format!("Slab: {}/{} hits  •  2MiB: {}", slab_h, slab_h + slab_m, huge), 9, (196, 208, 228), pw - 24);
+        self.draw_text_aa(px + 12, py + 97, &format!("PageCache: {} blk ({}/{} hits)", pc_n, pc_h, pc_h + pc_m), 9, (184, 198, 218), pw - 24);
+        self.draw_text_aa(px + 12, py + 113, &format!("Perfil: {:?}", crate::sched::performance_profile()), 9, (152, 168, 194), pw - 24);
+    }
+
 }

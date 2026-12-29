@@ -511,6 +511,9 @@ impl Desktop {
     pub(super) fn minimize_window(&mut self, id: WindowId, sh: &Shell) {
         self.begin_exit(id, true);
         self.minimized[id.index()] = true;
+        if let WindowId::App(slot) = id {
+            crate::sched::set_window_efficiency_mode(slot, true);
+        }
         self.redraw_all(sh);
     }
     pub(super) fn begin_exit(&mut self, id: WindowId, minimize: bool) {

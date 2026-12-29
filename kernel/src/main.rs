@@ -289,6 +289,10 @@ pub unsafe extern "C" fn kmain() -> ! {
                 desktop.open_shell_switcher(&sh);
                 continue;
             }
+            if matches!(ev, KeyEvent::PerfHud) {
+                desktop.toggle_perf_hud(&sh);
+                continue;
+            }
             if desktop.flip3d.is_some() {
                 match ev {
                     KeyEvent::WinTab | KeyEvent::Tab | KeyEvent::Down => desktop.rotate_flip(false,&sh),
@@ -364,6 +368,18 @@ pub unsafe extern "C" fn kmain() -> ! {
                 }
                 KeyEvent::TaskView => {
                     desktop.show_workspace_overview(&sh);
+                    continue;
+                }
+                KeyEvent::EmojiPanel => {
+                    desktop.show_productivity_panel(&sh);
+                    continue;
+                }
+                KeyEvent::KeyboardLayoutMenu => {
+                    desktop.show_keyboard_layout_menu(&sh);
+                    continue;
+                }
+                KeyEvent::WidgetsMenu => {
+                    desktop.show_widgets_menu(&sh);
                     continue;
                 }
                 KeyEvent::SystemMenu => {

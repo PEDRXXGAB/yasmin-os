@@ -266,18 +266,28 @@ impl Desktop {
         let guard_line = crate::subsystems::guard::format_summary_line();
         self.draw_text_aa(bx + 16, by_btn + 34, &guard_line, 9, (120, 188, 228), bw - 32);
 
-        // Visualizador do Log de Auditoria de Seguranca (audit.rs)
+        // Visualizador do Log de Auditoria de Seguranca (audit.rs) + Yasmin Routines
         let ay = by_btn + 50;
         let audit_total = crate::subsystems::audit::count();
-        self.draw_text_bold(bx + 16, ay, &format!("Log de Auditoria de Segurança ({} eventos):", audit_total), 10, fg, bw - 32);
-        let events = crate::subsystems::audit::recent(3);
+        self.draw_text_bold(bx + 16, ay, &format!("Auditoria ({}) • Routines (C:\\YASMIN\\ROUTINES.INI):", audit_total), 10, fg, bw - 32);
+        let events = crate::subsystems::audit::recent(2);
         if events.is_empty() {
             self.draw_text_aa(bx + 16, ay + 15, "Nenhum evento de segurança registrado.", 9, (128, 152, 174), bw - 32);
         } else {
             for (i, ev) in events.iter().enumerate() {
                 let row = format!("[{}] PID {} — {}", ev.category, ev.pid, ev.detail);
-                self.draw_text_aa(bx + 16, ay + 15 + i * 14, &row, 9, (196, 172, 108), bw - 32);
+                self.draw_text_aa(bx + 16, ay + 15 + i * 13, &row, 9, (196, 172, 108), bw - 32);
             }
+        }
+        let ry = ay + 43;
+        for (i, (lbl, _id)) in [
+            ("Eco<20%", "battery_low_eco"),
+            ("Guard Pub", "unknown_net_public_guard"),
+            ("Purge App", "heavy_app_purge_cache"),
+        ].iter().enumerate() {
+            let rx = bx + 16 + i * 168;
+            self.fill_vgrad(rx, ry, 160, 22, (52, 74, 118), (34, 52, 86));
+            self.draw_text_shadow_bold(rx + 10, ry + 5, lbl, 9, (238, 244, 255), 140);
         }
     }
 
@@ -298,6 +308,22 @@ impl Desktop {
                 crate::subsystems::guard::emergency_lockdown();
                 self.show_toast("Yasmin Guard", "LOCKDOWN ativado: rede restrita, /YASMIN Read-Only!");
                 self.redraw_all(sh);
+            }
+            return;
+        }
+        let ry = by_btn + 50 + 43;
+        if my >= ry && my < ry + 22 {
+            let ids = ["battery_low_eco", "unknown_net_public_guard", "heavy_app_purge_cache"];
+            for (i, id) in ids.iter().enumerate() {
+                let rx = bx + 16 + i * 168;
+                if mx >= rx && mx < rx + 160 {
+                    if let Some(enabled) = crate::subsystems::routines::toggle_rule(id) {
+                        let _ = crate::subsystems::routines::save_to_disk();
+                        self.show_toast("Yasmin Routines", &format!("{}: {}", id, if enabled { "ATIVADA" } else { "DESATIVADA" }));
+                        self.redraw_all(sh);
+                    }
+                    break;
+                }
             }
         }
     }

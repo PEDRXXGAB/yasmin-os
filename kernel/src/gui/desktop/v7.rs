@@ -579,6 +579,12 @@ impl Desktop {
 
     pub fn tick_clock_app(&mut self, sh: &Shell) {
         let now = idt::ticks();
+        if self.focus_active && now.saturating_sub(self.focus_start_ticks) >= 25 * 60 * 100 {
+            self.focus_active = false;
+            self.dnd_mode = self.focus_saved_dnd;
+            self.notify("Foco concluído", "Sua sessão de 25 minutos terminou.", crate::drivers::audio::SystemSound::Alarm);
+            self.redraw_all(sh);
+        }
         if self.timer_running && self.timer_target_ticks > 0 && now >= self.timer_target_ticks {
             self.timer_running = false;
             self.timer_target_ticks = 0;
@@ -587,6 +593,21 @@ impl Desktop {
                 self.redraw_all(sh);
             }
         }
+    }
+
+    pub(super) fn start_focus_session(&mut self, sh: &Shell) {
+        if self.focus_active {
+            self.focus_active = false;
+            self.dnd_mode = self.focus_saved_dnd;
+            self.show_toast("Foco", "Sessão encerrada.");
+        } else {
+            self.focus_saved_dnd = self.dnd_mode;
+            self.dnd_mode = true;
+            self.focus_active = true;
+            self.focus_start_ticks = idt::ticks();
+            self.show_toast("Foco", "Sessão de 25 minutos iniciada. Não Perturbe ativado.");
+        }
+        self.redraw_all(sh);
     }
 
     pub(super) fn draw_clock_app_content(&mut self, bx: usize, by: usize, bw: usize, bh: usize) {

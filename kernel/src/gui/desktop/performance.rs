@@ -582,11 +582,19 @@ impl Desktop {
                     self.draw_text_aa(tx + gw - 12 - tw, ty + 20 + k * 18, num, 12, tab_fg, tw + 2);
                 }
             }
+            let (slab_h, slab_m, _) = crate::memory::heap::slab_stats();
+            let huge = crate::memory::vmm::huge_pages_mapped();
+            let (pc_n, pc_h, pc_m, _) = crate::fs::vfs::page_cache_stats();
+            let health_line = format!(
+                "Slab {}/{} • 2MiB:{} • Cache {}b ({}/{}) • {:?}",
+                slab_h, slab_h + slab_m, huge, pc_n, pc_h, pc_h + pc_m,
+                crate::sched::performance_profile()
+            );
             self.draw_text_aa(
                 x + 20,
                 y + h - 60,
-                "Histórico dos últimos 60 segundos",
-                12,
+                &health_line,
+                10,
                 mut_fg,
                 w - 225,
             );

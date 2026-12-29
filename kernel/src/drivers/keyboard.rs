@@ -27,6 +27,9 @@ pub enum KeyEvent {
     WinZ,
     SystemMenu,
     TaskView,
+    EmojiPanel,
+    KeyboardLayoutMenu,
+    WidgetsMenu,
     /// Tecla Win solta apos Win+Tab (confirma a janela no Flip 3D)
     WinReleased,
     /// Tecla Windows (abre/fecha o Menu Iniciar)
@@ -57,6 +60,8 @@ pub enum KeyEvent {
     PerfDump,
     /// Ctrl+Alt+S: Seletor Instantaneo de Interface (Aero / Aurora / Hyper / Tablet)
     ShellSwitcher,
+    /// Win+G: HUD de Desempenho Flutuante (CPU, RAM, RX/TX, Slab, Tickless)
+    PerfHud,
 }
 
 struct KeyboardState {
@@ -247,8 +252,12 @@ pub fn handle_scancode(sc: u8) {
         0x20 if kb.win => { kb.win_used = true; Some(KeyEvent::WinD) }
         0x2D if kb.win => { kb.win_used = true; Some(KeyEvent::WinX) }
         0x2C if kb.win => { kb.win_used = true; Some(KeyEvent::WinZ) }
+        0x34 if kb.win => { kb.win_used = true; Some(KeyEvent::EmojiPanel) }
+        0x11 if kb.win => { kb.win_used = true; Some(KeyEvent::WidgetsMenu) }
+        0x39 if kb.win => { kb.win_used = true; Some(KeyEvent::KeyboardLayoutMenu) }
         0x39 if kb.alt => Some(KeyEvent::SystemMenu),
         0x2f if kb.win => { kb.win_used = true; Some(KeyEvent::History) }
+        0x22 if kb.win => { kb.win_used = true; Some(KeyEvent::PerfHud) }
         0x1F if kb.ctrl && kb.alt => Some(KeyEvent::ShellSwitcher),
         0x1f if kb.win && kb.shift => { kb.win_used = true; Some(KeyEvent::Snip) }
         0x14 if kb.ctrl => Some(KeyEvent::NewTab),
