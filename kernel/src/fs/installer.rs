@@ -130,6 +130,22 @@ pub fn verify_ota_image_integrity(image_bytes: &[u8], expected_sha256_hex: &str)
     Ok(())
 }
 
+/// Verifies an OTA image against a signed `manifest.txt` + signature using Yasmin Guard's embedded key.
+#[allow(dead_code)]
+pub fn verify_signed_ota_manifest(
+    image_path: &str,
+    image_bytes: &[u8],
+    manifest_txt: &str,
+    manifest_sig_hex: &str,
+) -> Result<(), &'static str> {
+    let entries = crate::subsystems::guard::verify_signed_manifest(manifest_txt, manifest_sig_hex)?;
+    let entry = entries
+        .iter()
+        .find(|e| e.path.eq_ignore_ascii_case(image_path))
+        .ok_or("OTA_NAO_LISTADO_NO_MANIFESTO")?;
+    verify_ota_image_integrity(image_bytes, &entry.sha256_hex)
+}
+
 /// Switches `limine.conf` back to the previous OTA boot slot when available.
 #[allow(dead_code)]
 pub fn rollback_boot_slot() -> Result<u8, &'static str> {

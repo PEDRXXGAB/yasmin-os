@@ -1520,12 +1520,11 @@ pub fn firewall_profile() -> FirewallProfile {
     }
 }
 
-/// Persists current firewall state/rules to `C:\YASMIN\FIREWALL.INI`.
+/// Persists current firewall state/rules transactionally to `C:\YASMIN\FIREWALL.INI`.
 #[allow(dead_code)]
 pub fn save_firewall_rules_to_disk() -> Result<(), &'static str> {
-    let dir = crate::fs::fat32::directory("C:/YASMIN")?;
     let ini = export_firewall_rules_ini();
-    crate::fs::fat32::save_file_exact(dir, "FIREWALL.INI", ini.as_bytes()).map(|_| ())
+    crate::fs::journal::atomic_save_file("C:/YASMIN", "FIREWALL.INI", ini.as_bytes())
 }
 
 /// Loads saved firewall state/rules from `C:\YASMIN\FIREWALL.INI` if present.
