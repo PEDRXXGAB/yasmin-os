@@ -46,11 +46,57 @@ pub const ESPIPE: i64 = -29;
 pub const EPIPE: i64 = -32;
 pub const ENOTEMPTY: i64 = -39;
 
+/// System read-only protection flag blocking unintended writes to `C:\YASMIN\` or `EFI`.
+static SYSTEM_READ_ONLY: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+
+#[allow(dead_code)]
+pub fn set_system_read_only(enabled: bool) {
+    SYSTEM_READ_ONLY.store(enabled, core::sync::atomic::Ordering::Release);
+}
+
+#[allow(dead_code)]
+pub fn is_system_read_only() -> bool {
+    SYSTEM_READ_ONLY.load(core::sync::atomic::Ordering::Acquire)
+}
+
+/// Checks whether `target` stays strictly inside `root_prefix` (mitigates symlink traversal).
+#[allow(dead_code)]
+pub fn path_within_jail(root_prefix: &str, target: &str) -> bool {
+    let root = components_to_unix(&normalize_components("/", root_prefix));
+    let tgt = components_to_unix(&normalize_components("/", target));
+    let r_up = root.trim_end_matches('/').to_ascii_uppercase();
+    let t_up = tgt.to_ascii_uppercase();
+    r_up.is_empty() || t_up == r_up || (t_up.starts_with(&r_up) && t_up.as_bytes().get(r_up.len()) == Some(&b'/'))
+}
+
+fn is_kernel_restricted_path(path: &str, uid: u32) -> bool {
+    if uid == 0 {
+        return false;
+    }
+    let up = path.to_ascii_uppercase();
+    matches!(
+        up.as_str(),
+        "/PROC/KCORE" | "/PROC/KALLSYMS" | "/PROC/DMESG" | "/DEV/MEM" | "/DEV/KMEM" | "/DEV/PORT"
+    )
+}
+
 fn process_path_allowed(cwd: &str, raw_path: &str, flags: u32, creating: bool) -> bool {
     let pid = crate::sched::current_pid();
     let comps = normalize_components(cwd, raw_path);
     let path = components_to_unix(&comps);
+    let (uid, _gid) = crate::sched::current_uid_gid();
+    if is_kernel_restricted_path(&path, uid) {
+        crate::subsystems::audit::record("SEC", pid, "Acesso negado a interface sensivel do kernel");
+        return false;
+    }
     let writing = flags & O_ACCMODE != O_RDONLY || flags & (O_TRUNC | O_APPEND) != 0;
+    if writing && is_system_read_only() {
+        let up = path.to_ascii_uppercase();
+        if up.starts_with("/YASMIN") || up.starts_with("/EFI") {
+            crate::subsystems::audit::record("SEC", pid, "Escrita bloqueada pelo modo Read-Only");
+            return false;
+        }
+    }
     let mut required = if writing { crate::subsystems::pledge::flags::WPATH }
         else { crate::subsystems::pledge::flags::RPATH };
     if creating { required |= crate::subsystems::pledge::flags::CPATH; }
@@ -88,6 +134,205 @@ fn process_path_allowed(cwd: &str, raw_path: &str, flags: u32, creating: bool) -
 }
 
 pub const MAX_FDS: usize = 512;
+
+/// Unified bounded VFS page cache (64 × 4 KiB blocks) with dirty tracking and hit/miss metrics.
+const PAGE_CACHE_CAP: usize = 64;
+
+struct CacheEntry {
+    path_hash: u64,
+    block_idx: u64,
+    dirty: bool,
+    last_tick: u64,
+    data: Vec<u8>,
+}
+
+static PAGE_CACHE: Mutex<Vec<CacheEntry>> = Mutex::new(Vec::new());
+static CACHE_HITS: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
+static CACHE_MISSES: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
+
+#[inline]
+fn fnv1a_path(path: &str) -> u64 {
+    let mut h: u64 = 0xcbf29ce484222325;
+    for b in path.bytes() {
+        h ^= b.to_ascii_uppercase() as u64;
+        h = h.wrapping_mul(0x100000001b3);
+    }
+    h
+}
+
+#[allow(dead_code)]
+pub fn page_cache_read(path: &str, block_idx: u64) -> Option<Vec<u8>> {
+    let key = fnv1a_path(path);
+    let mut cache = PAGE_CACHE.lock();
+    if let Some(entry) = cache.iter_mut().find(|e| e.path_hash == key && e.block_idx == block_idx) {
+        entry.last_tick = crate::arch::idt::ticks();
+        CACHE_HITS.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
+        return Some(entry.data.clone());
+    }
+    CACHE_MISSES.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
+    None
+}
+
+#[allow(dead_code)]
+pub fn page_cache_write(path: &str, block_idx: u64, data: &[u8], dirty: bool) {
+    if data.len() > 4096 {
+        return;
+    }
+    let key = fnv1a_path(path);
+    let now = crate::arch::idt::ticks();
+    let mut cache = PAGE_CACHE.lock();
+    if let Some(entry) = cache.iter_mut().find(|e| e.path_hash == key && e.block_idx == block_idx) {
+        entry.data.clear();
+        entry.data.extend_from_slice(data);
+        entry.dirty = entry.dirty || dirty;
+        entry.last_tick = now;
+        return;
+    }
+    if cache.len() >= PAGE_CACHE_CAP {
+        if let Some((evict_idx, _)) = cache
+            .iter()
+            .enumerate()
+            .filter(|(_, e)| !e.dirty)
+            .min_by_key(|(_, e)| e.last_tick)
+        {
+            cache.swap_remove(evict_idx);
+        } else {
+            cache.remove(0);
+        }
+    }
+    cache.push(CacheEntry {
+        path_hash: key,
+        block_idx,
+        dirty,
+        last_tick: now,
+        data: data.to_vec(),
+    });
+}
+
+#[allow(dead_code)]
+pub fn page_cache_invalidate(path: &str) {
+    let key = fnv1a_path(path);
+    PAGE_CACHE.lock().retain(|e| e.path_hash != key);
+}
+
+#[allow(dead_code)]
+pub fn page_cache_stats() -> (usize, u64, u64, usize) {
+    let cache = PAGE_CACHE.lock();
+    let dirty = cache.iter().filter(|e| e.dirty).count();
+    (
+        cache.len(),
+        CACHE_HITS.load(core::sync::atomic::Ordering::Relaxed),
+        CACHE_MISSES.load(core::sync::atomic::Ordering::Relaxed),
+        dirty,
+    )
+}
+
+/// Metadata symbolic link table enabling POSIX/Linux dynamic symlinks over FAT32.
+static SYMLINKS: Mutex<Vec<(String, String)>> = Mutex::new(Vec::new());
+
+#[allow(dead_code)]
+pub fn create_symlink(link_path: &str, target: &str) -> Result<(), &'static str> {
+    if link_path.is_empty() || target.is_empty() {
+        return Err("SYMLINK_INVALIDO");
+    }
+    let norm = components_to_unix(&normalize_components("/", link_path));
+    let mut list = SYMLINKS.lock();
+    if let Some((_, dst)) = list.iter_mut().find(|(src, _)| src.eq_ignore_ascii_case(&norm)) {
+        *dst = String::from(target);
+        return Ok(());
+    }
+    if list.len() >= 256 {
+        return Err("LIMITE_SYMLINKS");
+    }
+    list.push((norm, String::from(target)));
+    Ok(())
+}
+
+#[allow(dead_code)]
+pub fn read_symlink(link_path: &str) -> Option<String> {
+    let norm = components_to_unix(&normalize_components("/", link_path));
+    SYMLINKS.lock().iter().find(|(src, _)| src.eq_ignore_ascii_case(&norm)).map(|(_, dst)| dst.clone())
+}
+
+#[allow(dead_code)]
+pub fn remove_symlink(link_path: &str) -> bool {
+    let norm = components_to_unix(&normalize_components("/", link_path));
+    let mut list = SYMLINKS.lock();
+    let before = list.len();
+    list.retain(|(src, _)| !src.eq_ignore_ascii_case(&norm));
+    list.len() < before
+}
+
+/// Recursive directory watcher registry notifying Explorers/apps when files change.
+struct FsWatch {
+    id: u64,
+    prefix: String,
+    dirty: bool,
+}
+
+static NEXT_WATCH_ID: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(1);
+static FS_WATCHES: Mutex<Vec<FsWatch>> = Mutex::new(Vec::new());
+
+#[allow(dead_code)]
+pub fn watch_dir(prefix: &str) -> u64 {
+    let id = NEXT_WATCH_ID.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
+    let norm = components_to_unix(&normalize_components("/", prefix));
+    let mut list = FS_WATCHES.lock();
+    if list.len() < 64 {
+        list.push(FsWatch { id, prefix: norm, dirty: false });
+    }
+    id
+}
+
+#[allow(dead_code)]
+pub fn notify_fs_change(path: &str) {
+    let norm = components_to_unix(&normalize_components("/", path));
+    let mut list = FS_WATCHES.lock();
+    for w in list.iter_mut() {
+        if w.prefix == "/" || norm.to_ascii_uppercase().starts_with(&w.prefix.to_ascii_uppercase()) {
+            w.dirty = true;
+        }
+    }
+}
+
+#[allow(dead_code)]
+pub fn poll_fs_change(watch_id: u64) -> bool {
+    let mut list = FS_WATCHES.lock();
+    if let Some(w) = list.iter_mut().find(|w| w.id == watch_id) {
+        let was_dirty = w.dirty;
+        w.dirty = false;
+        was_dirty
+    } else {
+        false
+    }
+}
+
+/// Streaming chunked copy helper backing `sendfile` / `copy_file_range`.
+#[allow(dead_code)]
+pub fn stream_copy_chunks(src: &[u8], dst: &FileHandle, dst_offset: usize, max_bytes: usize) -> Result<usize, i64> {
+    let limit = src.len().min(max_bytes);
+    let mut written = 0usize;
+    while written < limit {
+        let end = (written + 4096).min(limit);
+        let n = pwrite(dst, dst_offset.saturating_add(written), &src[written..end])?;
+        if n == 0 {
+            break;
+        }
+        written += n;
+    }
+    Ok(written)
+}
+
+/// Generates minimal `/sys/devices/system/cpu/online` text matching SMP online CPUs.
+#[allow(dead_code)]
+pub fn sysfs_cpu_online() -> String {
+    let n = crate::arch::smp::online_cpus().max(1);
+    if n == 1 {
+        String::from("0\n")
+    } else {
+        format!("0-{}\n", n - 1)
+    }
+}
 const MAX_VFS_FILE_SIZE: usize = 16 * 1024 * 1024; // 16 MB por arquivo em buffer VFS (suporta libcairo/libgtk-3!)
 pub const PIPE_CAPACITY: usize = 64 * 1024;
 

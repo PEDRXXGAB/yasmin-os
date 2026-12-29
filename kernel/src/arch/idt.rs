@@ -111,10 +111,63 @@ extern "x86-interrupt" fn breakpoint_handler(stack_frame: InterruptStackFrame) {
     serial_println!("[IDT] Breakpoint OK em RIP={:#x}", stack_frame.instruction_pointer.as_u64());
 }
 
+fn read_current_rbp() -> u64 {
+    let rbp: u64;
+    unsafe { core::arch::asm!("mov {}, rbp", out(reg) rbp, options(nomem, nostack)); }
+    rbp
+}
+
+/// Safely walks canonical, aligned `RBP` frame pointers to capture a stack backtrace.
+fn capture_backtrace(mut rbp: u64, out: &mut [u64; 12], user_mode: bool) -> usize {
+    let mut count = 0usize;
+    while count < out.len() {
+        if rbp == 0 || (rbp & 0x7) != 0 {
+            break;
+        }
+        let valid = if user_mode {
+            crate::memory::vmm::user_range_ok(rbp, 16, false)
+        } else {
+            rbp >= 0xFFFF_8000_0000_0000 && rbp <= 0xFFFF_FFFF_FFFF_FFE0
+        };
+        if !valid {
+            break;
+        }
+        let frame_ptr = rbp as *const u64;
+        let next_rbp = unsafe { frame_ptr.read_volatile() };
+        let ret_addr = unsafe { frame_ptr.add(1).read_volatile() };
+        if ret_addr == 0 {
+            break;
+        }
+        out[count] = ret_addr;
+        count += 1;
+        if next_rbp <= rbp {
+            break;
+        }
+        rbp = next_rbp;
+    }
+    count
+}
+
+fn format_and_queue_crash_dump(name: &str, code: u64, fault_addr: u64, rip: u64, rsp: u64, bt: &[u64]) {
+    let pid = crate::sched::current_pid();
+    let proc_name = crate::sched::current_name();
+    let mut report = alloc::format!(
+        "=== YASMIN OS CRASH DUMP ===\nFault: {}\nPID: {} ({})\nErrorCode: {:#x}\nCR2: {:#x}\nRIP: {:#x}\nRSP: {:#x}\nUptime: {}s\nBacktrace ({} frames):\n",
+        name, pid, proc_name, code, fault_addr, rip, rsp, uptime_seconds(), bt.len()
+    );
+    for (i, &addr) in bt.iter().enumerate() {
+        use core::fmt::Write;
+        let _ = writeln!(report, "  #{:02}: {:#018x}", i, addr);
+    }
+    crate::sched::enqueue_crash_dump(report);
+}
+
 fn handle_exception(name: &str, stack_frame: &InterruptStackFrame, code: u64, sig: i64) {
     let from_user = (stack_frame.code_segment.0 & 3) == 3;
     let rip = stack_frame.instruction_pointer.as_u64();
     let rsp = stack_frame.stack_pointer.as_u64();
+    let mut bt = [0u64; 12];
+    let bt_len = capture_backtrace(if from_user { rsp } else { read_current_rbp() }, &mut bt, from_user);
     if from_user {
         let mut insn = [0u8; 16];
         let mut n = 0usize;
@@ -126,6 +179,7 @@ fn handle_exception(name: &str, stack_frame: &InterruptStackFrame, code: u64, si
             "[IDT] {} (ring=3) | codigo={:#x} | RIP={:#x} | RSP={:#x} | bytes={:02x?}",
             name, code, rip, rsp, &insn[..n]
         );
+        format_and_queue_crash_dump(name, code, 0, rip, rsp, &bt[..bt_len]);
         // Isolamento real de falhas: encerra APENAS o processo Ring 3 infrator!
         crate::sched::fault_exit_current(name, rip, sig);
     }
@@ -133,6 +187,9 @@ fn handle_exception(name: &str, stack_frame: &InterruptStackFrame, code: u64, si
         "[IDT] {} (ring=0) | codigo={:#x} | RIP={:#x} | RSP={:#x}",
         name, code, rip, rsp
     );
+    for (i, &addr) in bt[..bt_len].iter().enumerate() {
+        serial_println!("  [BT #{:02}] {:#018x}", i, addr);
+    }
     x86_64::instructions::interrupts::disable();
     loop { x86_64::instructions::hlt(); }
 }
@@ -168,6 +225,13 @@ extern "x86-interrupt" fn gpf_handler(sf: InterruptStackFrame, code: u64) {
 extern "x86-interrupt" fn page_fault_handler(mut sf: InterruptStackFrame, error_code: PageFaultErrorCode) {
     use x86_64::registers::control::Cr2;
     let fault_addr = Cr2::read().map_or(0, |a| a.as_u64());
+    // Copy-on-Write split on write-protection fault in user space.
+    if error_code.contains(PageFaultErrorCode::PROTECTION_VIOLATION)
+        && error_code.contains(PageFaultErrorCode::CAUSED_BY_WRITE)
+        && crate::memory::vmm::try_handle_cow_fault(fault_addr)
+    {
+        return;
+    }
     if !error_code.contains(PageFaultErrorCode::PROTECTION_VIOLATION)
         && fault_addr >= 0x1000
         && fault_addr < 0x0000_7FFF_FFFF_F000
@@ -177,8 +241,8 @@ extern "x86-interrupt" fn page_fault_handler(mut sf: InterruptStackFrame, error_
     }
     let from_user = (sf.code_segment.0 & 3) == 3;
     let rip = sf.instruction_pointer.as_u64();
+    let rsp = sf.stack_pointer.as_u64();
     if from_user {
-        let rsp = sf.stack_pointer.as_u64();
         if let Some((handler, new_rsp)) = crate::subsystems::linux::build_sig_ucontext_frame(11, fault_addr, rip, rsp) {
             serial_println!(
                 "[IDT] #PF->SIGSEGV (ring=3) | CR2={:#x} | RIP={:#x} | err={:?} -> handler={:#x}",
@@ -193,12 +257,18 @@ extern "x86-interrupt" fn page_fault_handler(mut sf: InterruptStackFrame, error_
             return;
         }
     }
+    let mut bt = [0u64; 12];
+    let bt_len = capture_backtrace(if from_user { rsp } else { read_current_rbp() }, &mut bt, from_user);
     serial_println!(
         "[IDT] PAGE FAULT (ring={}) em {:#x} | erro={:#x} | RIP={:#x}",
         if from_user { 3 } else { 0 }, fault_addr, error_code.bits(), rip
     );
     if from_user {
+        format_and_queue_crash_dump("PAGE FAULT (#PF)", error_code.bits(), fault_addr, rip, rsp, &bt[..bt_len]);
         crate::sched::fault_exit_current("PAGE FAULT (#PF)", rip, -11);
+    }
+    for (i, &addr) in bt[..bt_len].iter().enumerate() {
+        serial_println!("  [BT #{:02}] {:#018x}", i, addr);
     }
     x86_64::instructions::interrupts::disable();
     loop { x86_64::instructions::hlt(); }

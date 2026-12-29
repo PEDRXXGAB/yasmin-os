@@ -200,6 +200,9 @@ pub fn set_firewall_rule(app: &str, inbound: bool, port: u16, allow: bool) -> Re
     Ok(())
 }
 
+static FW_AUDIT_WINDOW_TICK: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
+static FW_AUDIT_WINDOW_COUNT: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
+
 fn firewall_check(inbound: bool, remote: [u8; 4], port: u16, pid: u64, app: &str) -> bool {
     let direction = if inbound { FW_INBOUND } else { FW_OUTBOUND };
     let enabled = is_firewall_enabled();
@@ -209,11 +212,29 @@ fn firewall_check(inbound: bool, remote: [u8; 4], port: u16, pid: u64, app: &str
             .map(|r| r.allow)
     } else { None };
     let allowed = rule.unwrap_or(!enabled || !inbound);
-    if allowed { FIREWALL_ALLOWED_COUNT.fetch_add(1, core::sync::atomic::Ordering::Relaxed); }
-    else { FIREWALL_BLOCKED_COUNT.fetch_add(1, core::sync::atomic::Ordering::Relaxed); }
+    let now = idt::ticks();
+    if allowed {
+        FIREWALL_ALLOWED_COUNT.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
+    } else {
+        FIREWALL_BLOCKED_COUNT.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
+        // Rate-limit blocked firewall audit entries to 10/second to prevent flood DoS.
+        let win = FW_AUDIT_WINDOW_TICK.load(core::sync::atomic::Ordering::Relaxed);
+        let cnt = if now.saturating_sub(win) >= 100 {
+            FW_AUDIT_WINDOW_TICK.store(now, core::sync::atomic::Ordering::Relaxed);
+            FW_AUDIT_WINDOW_COUNT.store(1, core::sync::atomic::Ordering::Relaxed);
+            1
+        } else {
+            FW_AUDIT_WINDOW_COUNT.fetch_add(1, core::sync::atomic::Ordering::Relaxed) + 1
+        };
+        if cnt <= 10 {
+            let dir_s = if inbound { "IN" } else { "OUT" };
+            let detail = format!("{} BLOQ {}:{} ({})", dir_s, format_ip(remote), port, app);
+            crate::subsystems::audit::record("FIREWALL", pid, &detail);
+        }
+    }
     let mut events = FIREWALL_EVENTS.lock();
     if events.len() >= 64 { events.pop_front(); }
-    events.push_back(FirewallEvent { tick: idt::ticks(), pid, app: String::from(app), inbound, remote, port, allowed });
+    events.push_back(FirewallEvent { tick: now, pid, app: String::from(app), inbound, remote, port, allowed });
     allowed
 }
 
@@ -1413,4 +1434,346 @@ impl Write for TcpStream {
     fn flush(&mut self) -> Result<(), Self::Error> {
         Ok(())
     }
+}
+
+/// Returns true when the stack has a configured global/RA IPv6 address.
+#[allow(dead_code)]
+pub fn ipv6_ready() -> bool {
+    status().is_some_and(|s| s.ipv6_ok)
+}
+
+/// TTL-aware DNS cache entry (IPv4 `A` records).
+struct DnsCacheEntry {
+    host: String,
+    ip: [u8; 4],
+    expires_tick: u64,
+}
+
+static DNS_CACHE: Mutex<Vec<DnsCacheEntry>> = Mutex::new(Vec::new());
+static DNS_CACHE_HITS: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
+static DNS_CACHE_MISSES: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
+
+#[allow(dead_code)]
+pub fn dns_cache_get(host: &str) -> Option<[u8; 4]> {
+    let now = idt::ticks();
+    let mut cache = DNS_CACHE.lock();
+    cache.retain(|e| e.expires_tick > now);
+    if let Some(e) = cache.iter().find(|e| e.host.eq_ignore_ascii_case(host)) {
+        DNS_CACHE_HITS.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
+        return Some(e.ip);
+    }
+    DNS_CACHE_MISSES.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
+    None
+}
+
+#[allow(dead_code)]
+pub fn dns_cache_put(host: &str, ip: [u8; 4], ttl_secs: u32) {
+    let ttl_ticks = (ttl_secs.clamp(5, 3600) as u64) * 100;
+    let expires_tick = idt::ticks().saturating_add(ttl_ticks);
+    let mut cache = DNS_CACHE.lock();
+    if let Some(e) = cache.iter_mut().find(|e| e.host.eq_ignore_ascii_case(host)) {
+        e.ip = ip;
+        e.expires_tick = expires_tick;
+        return;
+    }
+    if cache.len() >= 64 {
+        cache.remove(0);
+    }
+    cache.push(DnsCacheEntry { host: String::from(host), ip, expires_tick });
+}
+
+/// Firewall security profile (`Home`, `Public`, `Strict`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u8)]
+#[allow(dead_code)]
+pub enum FirewallProfile {
+    Home = 0,
+    Public = 1,
+    Strict = 2,
+}
+
+static FIREWALL_PROFILE: core::sync::atomic::AtomicU8 = core::sync::atomic::AtomicU8::new(0);
+
+#[allow(dead_code)]
+pub fn set_firewall_profile(profile: FirewallProfile) {
+    FIREWALL_PROFILE.store(profile as u8, core::sync::atomic::Ordering::Release);
+    match profile {
+        FirewallProfile::Home => set_firewall_enabled(false),
+        FirewallProfile::Public => {
+            set_firewall_enabled(true);
+            let _ = set_firewall_rule("*", true, 23, false); // block Telnet
+            let _ = set_firewall_rule("*", true, 21, false); // block FTP
+        }
+        FirewallProfile::Strict => {
+            set_firewall_enabled(true);
+            let _ = set_firewall_rule("*", true, 0, false); // block all inbound
+        }
+    }
+}
+
+#[allow(dead_code)]
+pub fn firewall_profile() -> FirewallProfile {
+    match FIREWALL_PROFILE.load(core::sync::atomic::Ordering::Acquire) {
+        1 => FirewallProfile::Public,
+        2 => FirewallProfile::Strict,
+        _ => FirewallProfile::Home,
+    }
+}
+
+/// Persists current firewall state/rules to `C:\YASMIN\FIREWALL.INI`.
+#[allow(dead_code)]
+pub fn save_firewall_rules_to_disk() -> Result<(), &'static str> {
+    let dir = crate::fs::fat32::directory("C:/YASMIN")?;
+    let ini = export_firewall_rules_ini();
+    crate::fs::fat32::save_file_exact(dir, "FIREWALL.INI", ini.as_bytes()).map(|_| ())
+}
+
+/// Loads saved firewall state/rules from `C:\YASMIN\FIREWALL.INI` if present.
+#[allow(dead_code)]
+pub fn load_firewall_rules_from_disk() {
+    if let Ok(dir) = crate::fs::fat32::directory("C:/YASMIN") {
+        if let Some(ent) = crate::fs::fat32::find_entry(dir, "FIREWALL.INI") {
+            if let Ok(bytes) = crate::fs::fat32::read_complete(&ent, 32 * 1024) {
+                if let Ok(text) = core::str::from_utf8(&bytes) {
+                    import_firewall_rules_ini(text);
+                }
+            }
+        }
+    }
+}
+
+/// Local anti-tracking DNS blocklist loaded from `C:\YASMIN\HOSTS.BLOCK`.
+static DNS_BLOCKLIST: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+#[allow(dead_code)]
+pub fn load_dns_blocklist(raw: &str) {
+    let mut list = DNS_BLOCKLIST.lock();
+    list.clear();
+    for line in raw.lines() {
+        let t = line.trim();
+        if t.is_empty() || t.starts_with('#') {
+            continue;
+        }
+        let host = t.split_whitespace().last().unwrap_or(t);
+        if !host.is_empty() && list.len() < 256 {
+            list.push(host.to_ascii_lowercase());
+        }
+    }
+}
+
+#[allow(dead_code)]
+pub fn is_dns_blocked(hostname: &str) -> bool {
+    let lower = hostname.trim().to_ascii_lowercase();
+    DNS_BLOCKLIST
+        .lock()
+        .iter()
+        .any(|b| lower == *b || lower.ends_with(&format!(".{}", b)))
+}
+
+#[allow(dead_code)]
+pub fn dns_cache_stats() -> (usize, u64, u64) {
+    (
+        DNS_CACHE.lock().len(),
+        DNS_CACHE_HITS.load(core::sync::atomic::Ordering::Relaxed),
+        DNS_CACHE_MISSES.load(core::sync::atomic::Ordering::Relaxed),
+    )
+}
+
+/// RFC 6298 adaptive TCP RTT/RTO estimator (in 10 ms scheduler ticks).
+#[derive(Clone, Copy, Debug)]
+#[allow(dead_code)]
+pub struct TcpRttEstimator {
+    pub srtt: u32,
+    pub rttvar: u32,
+    pub rto: u32,
+    seeded: bool,
+}
+
+#[allow(dead_code)]
+impl TcpRttEstimator {
+    pub const fn new() -> Self {
+        Self { srtt: 0, rttvar: 0, rto: 100, seeded: false } // initial 1s RTO
+    }
+
+    pub fn sample(&mut self, rtt_ticks: u32) {
+        let r = rtt_ticks.max(1);
+        if !self.seeded {
+            self.srtt = r;
+            self.rttvar = (r / 2).max(1);
+            self.seeded = true;
+        } else {
+            let diff = self.srtt.abs_diff(r);
+            self.rttvar = (3 * self.rttvar + diff) / 4;
+            self.srtt = (7 * self.srtt + r) / 8;
+        }
+        self.rto = (self.srtt + 4 * self.rttvar).clamp(20, 600);
+    }
+
+    pub fn backoff(&mut self) {
+        self.rto = self.rto.saturating_mul(2).min(600);
+    }
+}
+
+/// Decodes an HTTP/1.1 `Transfer-Encoding: chunked` body into contiguous bytes.
+#[allow(dead_code)]
+pub fn decode_http_chunked(body: &[u8]) -> Option<Vec<u8>> {
+    let mut out = Vec::new();
+    let mut pos = 0usize;
+    loop {
+        let line_end = body[pos..].windows(2).position(|w| w == b"\r\n")?;
+        let size_line = core::str::from_utf8(&body[pos..pos + line_end]).ok()?;
+        let hex = size_line.split(';').next()?.trim();
+        let chunk_len = usize::from_str_radix(hex, 16).ok()?;
+        pos = pos.checked_add(line_end + 2)?;
+        if chunk_len == 0 {
+            return Some(out);
+        }
+        let end = pos.checked_add(chunk_len)?;
+        if end + 2 > body.len() {
+            return None;
+        }
+        out.extend_from_slice(&body[pos..end]);
+        pos = end + 2;
+    }
+}
+
+/// DHCP lease state tracking for non-blocking background renewal checks.
+static DHCP_LEASE_START_TICK: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
+static DHCP_LEASE_SECS: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(3600);
+
+#[allow(dead_code)]
+pub fn dhcp_record_lease(lease_secs: u64) {
+    DHCP_LEASE_START_TICK.store(idt::ticks(), core::sync::atomic::Ordering::Release);
+    DHCP_LEASE_SECS.store(lease_secs.max(60), core::sync::atomic::Ordering::Release);
+}
+
+#[allow(dead_code)]
+pub fn dhcp_needs_renew() -> bool {
+    let start = DHCP_LEASE_START_TICK.load(core::sync::atomic::Ordering::Acquire);
+    if start == 0 {
+        return false;
+    }
+    let lease_ticks = DHCP_LEASE_SECS.load(core::sync::atomic::Ordering::Acquire).saturating_mul(100);
+    // RFC 2131 T1 renewal threshold at 50% of lease duration.
+    idt::ticks().saturating_sub(start) >= lease_ticks / 2
+}
+
+/// Fast zero-copy loopback queue (`127.0.0.1`) bypassing Ethernet/ARP/NIC serialization.
+static LOOPBACK_QUEUE: Mutex<VecDeque<(u16, Vec<u8>)>> = Mutex::new(VecDeque::new());
+
+#[allow(dead_code)]
+pub fn loopback_send(dst_port: u16, payload: Vec<u8>) -> Result<(), &'static str> {
+    let mut q = LOOPBACK_QUEUE.lock();
+    if q.len() >= 128 {
+        return Err("LOOPBACK_CHEIO");
+    }
+    q.push_back((dst_port, payload));
+    Ok(())
+}
+
+#[allow(dead_code)]
+pub fn loopback_recv(dst_port: u16) -> Option<Vec<u8>> {
+    let mut q = LOOPBACK_QUEUE.lock();
+    let pos = q.iter().position(|(p, _)| *p == dst_port)?;
+    q.remove(pos).map(|(_, data)| data)
+}
+
+#[allow(dead_code)]
+pub fn loopback_pending() -> usize {
+    LOOPBACK_QUEUE.lock().len()
+}
+
+/// Builds a 48-byte RFC 5905 SNTP/NTP client request packet (UDP port 123).
+#[allow(dead_code)]
+pub fn build_ntp_request() -> [u8; 48] {
+    let mut pkt = [0u8; 48];
+    pkt[0] = 0x23; // LI=0, VN=4, Mode=3 (client)
+    pkt
+}
+
+/// Extracts Unix epoch seconds from a 48-byte SNTP/NTP server response.
+#[allow(dead_code)]
+pub fn parse_ntp_response_unix_secs(pkt: &[u8]) -> Option<u64> {
+    if pkt.len() < 48 {
+        return None;
+    }
+    let ntp_secs = be32(pkt, 40) as u64;
+    const NTP_TO_UNIX_DELTA: u64 = 2_208_988_800;
+    ntp_secs.checked_sub(NTP_TO_UNIX_DELTA)
+}
+
+/// SSH-2.0 server banner and public-key format validation helpers.
+#[allow(dead_code)]
+pub fn ssh_server_banner() -> &'static str {
+    "SSH-2.0-YasminOS_1.0"
+}
+
+#[allow(dead_code)]
+pub fn is_valid_ssh_authorized_key(line: &str) -> bool {
+    let t = line.trim();
+    t.starts_with("ssh-ed25519 ") || t.starts_with("ssh-rsa ") || t.starts_with("ecdsa-sha2-")
+}
+
+/// Generates a compact `netstat` report of active tracked connections and firewall counters.
+#[allow(dead_code)]
+pub fn format_netstat_report() -> String {
+    let conns = tracked_connections();
+    let mut out = format!(
+        "=== NETSTAT (Yasmin OS) ===\nAtivas: {} | Permitidas: {} | Bloqueadas: {} | Loopback: {}\n",
+        conns.len(),
+        firewall_allowed_count(),
+        firewall_blocked_count(),
+        loopback_pending()
+    );
+    for c in conns {
+        let dir = if c.inbound { "IN " } else { "OUT" };
+        out.push_str(&format!(
+            "{} PID={} {} {}:{} <-> :{}\n",
+            dir, c.pid, c.app, format_ip(c.remote), c.remote_port, c.local_port
+        ));
+    }
+    out
+}
+
+/// Background download registry supporting HTTP `Range: bytes=<offset>-` resume.
+#[derive(Clone)]
+#[allow(dead_code)]
+pub struct DownloadEntry {
+    pub id: u64,
+    pub url: String,
+    pub received: u64,
+    pub total: Option<u64>,
+    pub completed: bool,
+}
+
+static NEXT_DOWNLOAD_ID: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(1);
+static DOWNLOADS: Mutex<Vec<DownloadEntry>> = Mutex::new(Vec::new());
+
+#[allow(dead_code)]
+pub fn download_start(url: &str, total: Option<u64>) -> u64 {
+    let id = NEXT_DOWNLOAD_ID.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
+    let mut list = DOWNLOADS.lock();
+    if list.len() >= 32 {
+        list.remove(0);
+    }
+    list.push(DownloadEntry { id, url: String::from(url), received: 0, total, completed: false });
+    id
+}
+
+#[allow(dead_code)]
+pub fn download_progress(id: u64, received: u64, completed: bool) {
+    if let Some(d) = DOWNLOADS.lock().iter_mut().find(|d| d.id == id) {
+        d.received = received;
+        d.completed = completed;
+    }
+}
+
+#[allow(dead_code)]
+pub fn download_resume_header(received_bytes: u64) -> String {
+    format!("Range: bytes={}-\r\n", received_bytes)
+}
+
+#[allow(dead_code)]
+pub fn active_downloads() -> Vec<DownloadEntry> {
+    DOWNLOADS.lock().clone()
 }

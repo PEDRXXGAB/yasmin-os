@@ -2274,6 +2274,304 @@ pub fn handle_win32_call(regs: &SyscallRegs) -> i64 {
     }
 }
 
+/// Locates the PE32+ `.rsrc` resource directory `(rva, size)` for EXE icon/version extraction.
+#[allow(dead_code)]
+pub fn find_pe_rsrc_directory(pe_bytes: &[u8]) -> Option<(u32, u32)> {
+    if pe_bytes.len() < 0x100 || &pe_bytes[0..2] != b"MZ" {
+        return None;
+    }
+    let pe_off = u32::from_le_bytes([pe_bytes[0x3C], pe_bytes[0x3D], pe_bytes[0x3E], pe_bytes[0x3F]]) as usize;
+    if pe_off + 24 > pe_bytes.len() || &pe_bytes[pe_off..pe_off + 4] != b"PE\0\0" {
+        return None;
+    }
+    let opt_off = pe_off + 24;
+    if opt_off + 112 + 24 > pe_bytes.len() {
+        return None;
+    }
+    let magic = u16::from_le_bytes([pe_bytes[opt_off], pe_bytes[opt_off + 1]]);
+    if magic != 0x020B {
+        return None; // PE32+ only
+    }
+    // OptionalHeader64 DataDirectory[2] (IMAGE_DIRECTORY_ENTRY_RESOURCE) sits at opt_off + 112 + 2*8.
+    let dd = opt_off + 112 + 16;
+    let rva = u32::from_le_bytes([pe_bytes[dd], pe_bytes[dd + 1], pe_bytes[dd + 2], pe_bytes[dd + 3]]);
+    let size = u32::from_le_bytes([pe_bytes[dd + 4], pe_bytes[dd + 5], pe_bytes[dd + 6], pe_bytes[dd + 7]]);
+    if rva == 0 || size == 0 { None } else { Some((rva, size)) }
+}
+
+/// Default standard Windows environment variables exposed to PE32+ processes.
+#[allow(dead_code)]
+pub fn default_win32_env(name: &str) -> Option<&'static str> {
+    if name.eq_ignore_ascii_case("PATH") {
+        Some("C:\\WINDOWS\\SYSTEM32;C:\\WINDOWS;C:\\LINUX")
+    } else if name.eq_ignore_ascii_case("USERPROFILE") {
+        Some("C:\\USERS\\PEDRO")
+    } else if name.eq_ignore_ascii_case("TEMP") || name.eq_ignore_ascii_case("TMP") {
+        Some("C:\\WINDOWS\\TEMP")
+    } else if name.eq_ignore_ascii_case("WINDIR") || name.eq_ignore_ascii_case("SYSTEMROOT") {
+        Some("C:\\WINDOWS")
+    } else if name.eq_ignore_ascii_case("COMSPEC") {
+        Some("C:\\WINDOWS\\SYSTEM32\\CMD.EXE")
+    } else if name.eq_ignore_ascii_case("OS") {
+        Some("Yasmin_NT")
+    } else {
+        None
+    }
+}
+
+/// Per-executable compatibility profile for `wincompat` (DPI override, OS version, WS2 flags).
+#[derive(Clone)]
+#[allow(dead_code)]
+pub struct WinCompatProfile {
+    pub exe_name: String,
+    pub dpi_scale_pct: u16,
+    pub win_version: &'static str,
+    pub force_nonblock_ws2: bool,
+}
+
+static WINCOMPAT_PROFILES: spin::Mutex<Vec<WinCompatProfile>> = spin::Mutex::new(Vec::new());
+
+#[allow(dead_code)]
+pub fn set_wincompat_profile(profile: WinCompatProfile) {
+    let mut list = WINCOMPAT_PROFILES.lock();
+    if let Some(existing) = list.iter_mut().find(|p| p.exe_name.eq_ignore_ascii_case(&profile.exe_name)) {
+        *existing = profile;
+        return;
+    }
+    if list.len() < 64 {
+        list.push(profile);
+    }
+}
+
+#[allow(dead_code)]
+pub fn get_wincompat_profile(exe_name: &str) -> Option<WinCompatProfile> {
+    WINCOMPAT_PROFILES
+        .lock()
+        .iter()
+        .find(|p| p.exe_name.eq_ignore_ascii_case(exe_name))
+        .cloned()
+}
+
+/// Supported native Win32 control class identifiers (`CreateWindowExW`/`A`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[allow(dead_code)]
+pub enum WinControlClass {
+    Custom,
+    Button,
+    Edit,
+    Static,
+    ListBox,
+    ComboBox,
+    ProgressBar,
+}
+
+#[allow(dead_code)]
+pub fn parse_win_control_class(name: &str) -> WinControlClass {
+    if name.eq_ignore_ascii_case("BUTTON") {
+        WinControlClass::Button
+    } else if name.eq_ignore_ascii_case("EDIT") {
+        WinControlClass::Edit
+    } else if name.eq_ignore_ascii_case("STATIC") {
+        WinControlClass::Static
+    } else if name.eq_ignore_ascii_case("LISTBOX") {
+        WinControlClass::ListBox
+    } else if name.eq_ignore_ascii_case("COMBOBOX") {
+        WinControlClass::ComboBox
+    } else if name.eq_ignore_ascii_case("msctls_progress32") {
+        WinControlClass::ProgressBar
+    } else {
+        WinControlClass::Custom
+    }
+}
+
+/// Win32 `SetTimer` / `KillTimer` slot table integrated with the 100 Hz scheduler tick.
+#[derive(Clone, Copy, Debug)]
+#[allow(dead_code)]
+pub struct WinTimer {
+    pub pid: u64,
+    pub timer_id: usize,
+    pub interval_ticks: u64,
+    pub next_fire_tick: u64,
+}
+
+static WIN_TIMERS: spin::Mutex<Vec<WinTimer>> = spin::Mutex::new(Vec::new());
+
+#[allow(dead_code)]
+pub fn win_set_timer(pid: u64, timer_id: usize, elapse_ms: u32) {
+    let interval = (elapse_ms.div_ceil(10).max(1)) as u64;
+    let next = crate::arch::idt::ticks().saturating_add(interval);
+    let mut list = WIN_TIMERS.lock();
+    if let Some(t) = list.iter_mut().find(|t| t.pid == pid && t.timer_id == timer_id) {
+        t.interval_ticks = interval;
+        t.next_fire_tick = next;
+        return;
+    }
+    if list.len() < 128 {
+        list.push(WinTimer { pid, timer_id, interval_ticks: interval, next_fire_tick: next });
+    }
+}
+
+#[allow(dead_code)]
+pub fn win_kill_timer(pid: u64, timer_id: usize) -> bool {
+    let mut list = WIN_TIMERS.lock();
+    let before = list.len();
+    list.retain(|t| !(t.pid == pid && t.timer_id == timer_id));
+    list.len() < before
+}
+
+#[allow(dead_code)]
+pub fn win_poll_due_timers(pid: u64, now_ticks: u64) -> Vec<usize> {
+    let mut due = Vec::new();
+    let mut list = WIN_TIMERS.lock();
+    for t in list.iter_mut() {
+        if t.pid == pid && now_ticks >= t.next_fire_tick {
+            due.push(t.timer_id);
+            t.next_fire_tick = now_ticks.saturating_add(t.interval_ticks);
+        }
+    }
+    due
+}
+
+/// Parses PE32+ `.pdata` (Exception Directory, DataDirectory[3]) and `.tls` (DataDirectory[9]).
+#[allow(dead_code)]
+pub fn find_pe_pdata_and_tls(pe_bytes: &[u8]) -> (Option<(u32, u32)>, Option<(u32, u32)>) {
+    let dir = |index: usize| -> Option<(u32, u32)> {
+        if pe_bytes.len() < 0x100 || &pe_bytes[0..2] != b"MZ" {
+            return None;
+        }
+        let pe_off = u32::from_le_bytes([pe_bytes[0x3C], pe_bytes[0x3D], pe_bytes[0x3E], pe_bytes[0x3F]]) as usize;
+        if pe_off + 24 > pe_bytes.len() || &pe_bytes[pe_off..pe_off + 4] != b"PE\0\0" {
+            return None;
+        }
+        let opt_off = pe_off + 24;
+        let dd = opt_off + 112 + index * 8;
+        if dd + 8 > pe_bytes.len() {
+            return None;
+        }
+        let rva = u32::from_le_bytes([pe_bytes[dd], pe_bytes[dd + 1], pe_bytes[dd + 2], pe_bytes[dd + 3]]);
+        let size = u32::from_le_bytes([pe_bytes[dd + 4], pe_bytes[dd + 5], pe_bytes[dd + 6], pe_bytes[dd + 7]]);
+        if rva == 0 || size == 0 { None } else { Some((rva, size)) }
+    };
+    (dir(3), dir(9))
+}
+
+/// Per-process Win32 environment block backed by `default_win32_env()`.
+static WIN_ENV_VARS: spin::Mutex<Vec<(u64, String, String)>> = spin::Mutex::new(Vec::new());
+
+#[allow(dead_code)]
+pub fn win_set_env(pid: u64, name: &str, value: &str) {
+    let mut list = WIN_ENV_VARS.lock();
+    if let Some((_, _, v)) = list.iter_mut().find(|(p, k, _)| *p == pid && k.eq_ignore_ascii_case(name)) {
+        *v = String::from(value);
+        return;
+    }
+    if list.len() < 256 {
+        list.push((pid, String::from(name), String::from(value)));
+    }
+}
+
+#[allow(dead_code)]
+pub fn win_get_env(pid: u64, name: &str) -> Option<String> {
+    if let Some((_, _, v)) = WIN_ENV_VARS.lock().iter().find(|(p, k, _)| *p == pid && k.eq_ignore_ascii_case(name)) {
+        return Some(v.clone());
+    }
+    default_win32_env(name).map(String::from)
+}
+
+/// Expands `%VAR%` tokens using per-process Win32 environment variables (`ExpandEnvironmentStringsW`).
+#[allow(dead_code)]
+pub fn expand_win32_env_strings(pid: u64, input: &str) -> String {
+    let mut out = String::new();
+    let mut chars = input.chars().peekable();
+    while let Some(ch) = chars.next() {
+        if ch == '%' {
+            let mut key = String::new();
+            let mut closed = false;
+            while let Some(c) = chars.next() {
+                if c == '%' {
+                    closed = true;
+                    break;
+                }
+                key.push(c);
+            }
+            if closed && !key.is_empty() {
+                if let Some(val) = win_get_env(pid, &key) {
+                    out.push_str(&val);
+                } else {
+                    out.push('%');
+                    out.push_str(&key);
+                    out.push('%');
+                }
+            } else {
+                out.push('%');
+                out.push_str(&key);
+            }
+        } else {
+            out.push(ch);
+        }
+    }
+    out
+}
+
+/// Strips ANSI escape sequences (`ESC [ ... m`) for Win32 console text rendering.
+#[allow(dead_code)]
+pub fn strip_ansi_escapes(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    let mut in_esc = false;
+    for ch in input.chars() {
+        if in_esc {
+            if ch.is_ascii_alphabetic() {
+                in_esc = false;
+            }
+        } else if ch == '\x1b' {
+            in_esc = true;
+        } else {
+            out.push(ch);
+        }
+    }
+    out
+}
+
+/// Resolves standard `SHELL32!SHGetFolderPathW` CSIDL identifiers.
+#[allow(dead_code)]
+pub fn sh_known_folder_path(csidl: u32) -> Option<&'static str> {
+    match csidl & 0xFF {
+        0x00 | 0x10 => Some("C:\\USERS\\PEDRO\\DESKTOP"),
+        0x05 => Some("C:\\USERS\\PEDRO\\DOCUMENTS"),
+        0x0D => Some("C:\\USERS\\PEDRO\\MUSIC"),
+        0x1A | 0x1C => Some("C:\\USERS\\PEDRO\\APPDATA"),
+        0x24 => Some("C:\\WINDOWS"),
+        0x25 => Some("C:\\WINDOWS\\SYSTEM32"),
+        _ => None,
+    }
+}
+
+/// Translates Windows `C:\...` CLI paths into Unix `/...` form for hybrid `.EXE`/`.ELF` calls.
+#[allow(dead_code)]
+pub fn translate_win_to_unix_arg(arg: &str) -> String {
+    let trimmed = arg.trim();
+    if let Some(rest) = trimmed.strip_prefix("C:\\").or_else(|| trimmed.strip_prefix("c:\\")) {
+        format!("/{}", rest.replace('\\', "/"))
+    } else if let Some(rest) = trimmed.strip_prefix("C:/").or_else(|| trimmed.strip_prefix("c:/")) {
+        format!("/{}", rest)
+    } else {
+        String::from(trimmed)
+    }
+}
+
+/// Fills buffer with cryptographically secure random bytes (`ADVAPI32!CryptGenRandom`).
+#[allow(dead_code)]
+pub fn advapi_crypt_gen_random(dst: &mut [u8]) -> bool {
+    crate::rng::fill(dst);
+    true
+}
+
+/// `WINMM!PlaySound` tone duration helper forwarding to kernel PC speaker/audio backend.
+#[allow(dead_code)]
+pub fn winmm_play_beep(freq_hz: u32, duration_ms: u32) {
+    crate::drivers::audio::play_tone(freq_hz.clamp(80, 8000), duration_ms.clamp(10, 2000));
+}
+
 pub fn format_reaped_report(res: &ReapedProc) -> String {
     format!(
         "=== SUBSISTEMA WINDOWS PE64 (RING 3 + VFS + CR3 ISOLADO) ===\nExecutavel: {}  |  PID: {}  |  Exit: {}\nIAT Win32: {} funcoes  |  {} paginas liberadas\n------------------------------------------------------------\n{}",

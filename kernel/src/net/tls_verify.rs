@@ -170,6 +170,64 @@ impl<CS: TlsCipherSuite, Clock: TlsClock> YasminVerifier<CS, Clock> {
     }
 }
 
+/// Parses a DER UTCTime/GeneralizedTime prefix into a 4-digit year for X.509 validity checks.
+#[allow(dead_code)]
+fn parse_asn1_year(t: &Tlv<'_>) -> Option<u16> {
+    let s = core::str::from_utf8(t.value).ok()?;
+    match t.tag {
+        0x17 if s.len() >= 2 => {
+            let yy: u16 = s[..2].parse().ok()?;
+            Some(if yy >= 50 { 1900 + yy } else { 2000 + yy })
+        }
+        0x18 if s.len() >= 4 => s[..4].parse().ok(),
+        _ => None,
+    }
+}
+
+/// Checks whether a certificate's X.509 validity window includes `current_year`.
+#[allow(dead_code)]
+pub fn check_cert_year_window(cert_der: &[u8], current_year: u16) -> bool {
+    let Some(cert) = expect(cert_der, 0x30) else { return false; };
+    let Some(tbs) = expect(cert.value, 0x30) else { return false; };
+    let mut p = tbs.value;
+    if p.first() == Some(&0xA0) {
+        let Some(v) = read_tlv(p) else { return false; };
+        p = v.rest;
+    }
+    let Some(serial) = expect(p, 0x02) else { return false; };
+    let Some(sig) = expect(serial.rest, 0x30) else { return false; };
+    let Some(issuer) = expect(sig.rest, 0x30) else { return false; };
+    let Some(validity) = expect(issuer.rest, 0x30) else { return false; };
+    let Some(not_before) = read_tlv(validity.value) else { return false; };
+    let Some(not_after) = read_tlv(not_before.rest) else { return false; };
+    let (Some(y_start), Some(y_end)) = (parse_asn1_year(&not_before), parse_asn1_year(&not_after)) else {
+        return false;
+    };
+    current_year >= y_start && current_year <= y_end
+}
+
+static REVOKED_CERT_SHA256: spin::Mutex<alloc::vec::Vec<[u8; 32]>> = spin::Mutex::new(alloc::vec::Vec::new());
+
+/// Add a certificate DER SHA-256 fingerprint to the runtime revocation denylist.
+#[allow(dead_code)]
+pub fn revoke_cert_sha256(hash: [u8; 32]) {
+    let mut list = REVOKED_CERT_SHA256.lock();
+    if list.len() < 128 && !list.contains(&hash) {
+        list.push(hash);
+    }
+}
+
+fn is_cert_revoked(der: &[u8]) -> bool {
+    let list = REVOKED_CERT_SHA256.lock();
+    if list.is_empty() {
+        return false;
+    }
+    let digest = <sha2::Sha256 as sha2::Digest>::digest(der);
+    let mut arr = [0u8; 32];
+    arr.copy_from_slice(&digest);
+    list.contains(&arr)
+}
+
 impl<CS: TlsCipherSuite, Clock: TlsClock> TlsVerifier<CS> for YasminVerifier<CS, Clock> {
     fn set_hostname_verification(&mut self, hostname: &str) -> Result<(), TlsError> {
         self.host = Some(String::from(hostname));
@@ -194,6 +252,11 @@ impl<CS: TlsCipherSuite, Clock: TlsClock> TlsVerifier<CS> for YasminVerifier<CS,
             }
         }
         let n = cert.entries.len();
+        // Rejeita qualquer certificado revogado na denylist SHA-256.
+        if ders[..n].iter().any(|d| is_cert_revoked(d)) {
+            crate::subsystems::audit::record("TLS", 0, "Certificado revogado rejeitado");
+            return Err(TlsError::InvalidCertificate);
+        }
         // Todo certificado acima da folha precisa ser CA.
         if ders[1..n].iter().any(|d| !is_ca(d) || !can_sign_certificates(d)) {
             return Err(TlsError::InvalidCertificate);

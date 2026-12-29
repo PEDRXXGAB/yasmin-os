@@ -20,7 +20,26 @@ use crate::subsystems::windows::WinMessageBox;
 // Firefox starts multiple process groups with their own worker pools.
 pub const MAX_TASKS: usize = 193;
 const KSTACK_PAGES: usize = 16; // 64 KB de pilha de kernel por processo Ring 3
-const QUANTUM_TICKS: u8 = 2;    // Fatia preemptiva de 20 ms (100 Hz)
+const QUANTUM_TICKS: u8 = 2;    // Fatia preemptiva padrao de 20 ms (100 Hz)
+const MLFQ_BOOST_INTERVAL_TICKS: u64 = 200; // Anti-starvation a cada 2s
+
+#[inline]
+fn quantum_for_level(level: u8) -> u8 {
+    match level {
+        0 => 2, // High / interactive: 20 ms for snappy GUI
+        1 => 3, // Normal: 30 ms
+        _ => 5, // Low / CPU-bound: 50 ms batch throughput
+    }
+}
+
+#[inline]
+fn priority_from_level(level: u8) -> TaskPriority {
+    match level {
+        0 => TaskPriority::High,
+        1 => TaskPriority::Normal,
+        _ => TaskPriority::Low,
+    }
+}
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum ProcKind {
@@ -82,6 +101,10 @@ pub struct TaskSlot {
     pub state: ProcState,
     pub kind: ProcKind,
     pub priority: TaskPriority,
+    pub nice: i8,
+    pub mlfq_level: u8,
+    pub consecutive_full_slices: u8,
+    pub last_boost_tick: u64,
     pub last_event_tick: u64,
     pub pid: u64,
     pub uid: u32,
@@ -91,6 +114,7 @@ pub struct TaskSlot {
     pub cr3_phys: u64,
     pub kstack_phys: u64,
     pub kstack_top: u64,
+    pub kstack_canary: u64,
     pub saved_krsp: u64,
     pub fx_area: FxArea,
     pub brk_or_heap: u64,
@@ -124,6 +148,10 @@ impl TaskSlot {
             state: ProcState::Unused,
             kind: ProcKind::LinuxElf,
             priority: TaskPriority::Normal,
+            nice: 0,
+            mlfq_level: 1,
+            consecutive_full_slices: 0,
+            last_boost_tick: 0,
             last_event_tick: 0,
             pid: 0,
             uid: 0,
@@ -133,6 +161,7 @@ impl TaskSlot {
             cr3_phys: 0,
             kstack_phys: 0,
             kstack_top: 0,
+            kstack_canary: 0,
             saved_krsp: 0,
             fx_area: FxArea::clean_sse(),
             brk_or_heap: 0,
@@ -192,6 +221,17 @@ struct Scheduler {
 
 static ACTIVE_USER_PROCS: AtomicUsize = AtomicUsize::new(0);
 static ZOMBIE_COUNT: AtomicUsize = AtomicUsize::new(0);
+static RUNNABLE_TASKS: AtomicUsize = AtomicUsize::new(0);
+
+#[inline]
+pub fn has_runnable_tasks() -> bool {
+    RUNNABLE_TASKS.load(Ordering::Acquire) > 0
+}
+
+#[allow(dead_code)]
+pub fn runnable_task_count() -> usize {
+    RUNNABLE_TASKS.load(Ordering::Relaxed)
+}
 
 #[inline]
 pub fn has_active_user_procs() -> bool {
@@ -338,6 +378,12 @@ pub fn register_spawned_task(
     };
 
     let kstack_top = kstack_virt + (KSTACK_PAGES as u64) * PAGE_SIZE;
+    let mut canary_bytes = [0u8; 8];
+    crate::rng::fill(&mut canary_bytes);
+    let kstack_canary = u64::from_le_bytes(canary_bytes) | 0xA500_0000_0000_0001;
+    unsafe {
+        (kstack_virt as *mut u64).write_volatile(kstack_canary);
+    }
     // Monta quadro inicial compativel com `yasmin_switch_kstack`:
     // [r15, r14, r13=user_rsp, r12=entry_rip, rbx, rbp, ret=yasmin_task_usermode_entry]
     let init_krsp = kstack_top - 56;
@@ -376,7 +422,11 @@ pub fn register_spawned_task(
         *slot = TaskSlot {
             state: ProcState::Ready,
             kind,
-            priority: TaskPriority::Normal,
+            priority: TaskPriority::High,
+            nice: 0,
+            mlfq_level: 0,
+            consecutive_full_slices: 0,
+            last_boost_tick: idt::ticks(),
             last_event_tick: 0,
             pid,
             uid: if parent_uid == 0 { 1000 } else { parent_uid },
@@ -386,6 +436,7 @@ pub fn register_spawned_task(
             cr3_phys,
             kstack_phys,
             kstack_top,
+            kstack_canary,
             saved_krsp: init_krsp,
             fx_area: FxArea::clean_sse(),
             brk_or_heap,
@@ -415,6 +466,7 @@ pub fn register_spawned_task(
 }
 
 fn wake_ready_tasks_locked(sched: &mut Scheduler, now_ticks: u64) {
+    let mut runnable = 0usize;
     for i in 1..MAX_TASKS {
         match sched.tasks[i].state {
             ProcState::Sleeping(until) if now_ticks >= until => {
@@ -427,12 +479,53 @@ fn wake_ready_tasks_locked(sched: &mut Scheduler, now_ticks: u64) {
                 if let Some(ws) = sched.tasks[i].win_slot {
                     if app_host::has_event(ws) {
                         sched.tasks[i].state = ProcState::Ready;
+                        // Interactive boost: tasks waking for GUI/input get High priority.
+                        sched.tasks[i].mlfq_level = 0;
+                        sched.tasks[i].priority = TaskPriority::High;
+                        sched.tasks[i].consecutive_full_slices = 0;
+                        sched.tasks[i].last_boost_tick = now_ticks;
                     }
                 }
             }
             _ => {}
         }
+        if sched.tasks[i].state == ProcState::Ready {
+            // Anti-starvation MLFQ boost every 200 ticks (2 s).
+            if sched.tasks[i].mlfq_level > 0
+                && now_ticks.saturating_sub(sched.tasks[i].last_boost_tick) >= MLFQ_BOOST_INTERVAL_TICKS
+            {
+                sched.tasks[i].mlfq_level = sched.tasks[i].mlfq_level.saturating_sub(1);
+                sched.tasks[i].priority = priority_from_level(sched.tasks[i].mlfq_level);
+                sched.tasks[i].last_boost_tick = now_ticks;
+            }
+            runnable += 1;
+        }
     }
+    RUNNABLE_TASKS.store(runnable, Ordering::Release);
+}
+
+#[allow(dead_code)]
+pub fn set_nice(pid: u64, nice: i8) -> bool {
+    let clamped = nice.clamp(-20, 19);
+    let level = if clamped <= -5 {
+        0
+    } else if clamped <= 5 {
+        1
+    } else {
+        2
+    };
+    interrupts::without_interrupts(|| {
+        let mut sched = SCHED.lock();
+        for i in 1..MAX_TASKS {
+            if sched.tasks[i].pid == pid && !matches!(sched.tasks[i].state, ProcState::Unused | ProcState::Zombie) {
+                sched.tasks[i].nice = clamped;
+                sched.tasks[i].mlfq_level = level;
+                sched.tasks[i].priority = priority_from_level(level);
+                return true;
+            }
+        }
+        false
+    })
 }
 
 /// Seleciona proxima tarefa:
@@ -471,13 +564,28 @@ fn prepare_switch_locked(sched: &mut Scheduler, next_idx: usize) -> Option<Switc
         sched.tasks[cur_idx].state = ProcState::Ready;
     }
     sched.tasks[next_idx].state = ProcState::Running;
-    sched.tasks[next_idx].slice_left = QUANTUM_TICKS;
+    sched.tasks[next_idx].slice_left = if next_idx == 0 {
+        QUANTUM_TICKS
+    } else {
+        quantum_for_level(sched.tasks[next_idx].mlfq_level)
+    };
     sched.current = next_idx;
 
     let tasks_ptr = sched.tasks.as_mut_ptr();
     unsafe {
         let cur_ptr = tasks_ptr.add(cur_idx);
         let next_ptr = tasks_ptr.add(next_idx);
+        if cur_idx != 0 && (*cur_ptr).kstack_canary != 0 && (*cur_ptr).kstack_top != 0 {
+            let stack_bottom = (*cur_ptr).kstack_top - (KSTACK_PAGES as u64) * PAGE_SIZE;
+            let live = (stack_bottom as *const u64).read_volatile();
+            if live != (*cur_ptr).kstack_canary {
+                crate::serial_println!(
+                    "[SEC] STACK CANARY CORROMPIDO no PID {} ({})!",
+                    (*cur_ptr).pid, (*cur_ptr).name
+                );
+                crate::subsystems::audit::record("STACK_CANARY", (*cur_ptr).pid, "Estouro de pilha de kernel detectado");
+            }
+        }
         let new_kstack_top = if next_idx == 0 {
             syscall::default_syscall_rsp()
         } else {
@@ -562,6 +670,14 @@ pub fn on_timer_tick(now_ticks: u64, from_user: bool) {
             if from_user {
                 sched.tasks[cur].slice_left = sched.tasks[cur].slice_left.saturating_sub(1);
                 if sched.tasks[cur].slice_left == 0 {
+                    // MLFQ demotion: CPU-bound tasks consuming two full slices drop one level.
+                    let full = sched.tasks[cur].consecutive_full_slices.saturating_add(1);
+                    sched.tasks[cur].consecutive_full_slices = full;
+                    if full >= 2 && sched.tasks[cur].mlfq_level < 2 && sched.tasks[cur].nice >= 0 {
+                        sched.tasks[cur].mlfq_level += 1;
+                        sched.tasks[cur].priority = priority_from_level(sched.tasks[cur].mlfq_level);
+                        sched.tasks[cur].consecutive_full_slices = 0;
+                    }
                     pick_next_locked(&mut sched, true)
                         .and_then(|next| prepare_switch_locked(&mut sched, next))
                 } else {
@@ -793,7 +909,107 @@ pub struct CrashRecord {
     pub sig: i64,
 }
 
+/// Per-process resource limits (`rlimit`) mitigating fork-bombs and runaway tasks.
+#[derive(Clone, Copy, Debug)]
+#[allow(dead_code)]
+pub struct ProcessLimits {
+    pub max_pages: usize,
+    pub max_cpu_ticks: u64,
+    pub max_fds: usize,
+}
+
+impl Default for ProcessLimits {
+    fn default() -> Self {
+        Self { max_pages: 131_072, max_cpu_ticks: 0, max_fds: MAX_FDS }
+    }
+}
+
+/// Tracks user inactivity ticks for auto-locking the session and clearing clipboard secrets.
+#[derive(Clone, Copy, Debug)]
+#[allow(dead_code)]
+pub struct IdleAutoLock {
+    pub timeout_secs: u64,
+    pub last_activity_tick: u64,
+}
+
+#[allow(dead_code)]
+impl IdleAutoLock {
+    pub const fn new(timeout_mins: u64) -> Self {
+        Self { timeout_secs: timeout_mins * 60, last_activity_tick: 0 }
+    }
+
+    pub fn touch(&mut self, now_tick: u64) {
+        self.last_activity_tick = now_tick;
+    }
+
+    pub fn should_lock(&self, now_tick: u64) -> bool {
+        self.timeout_secs > 0
+            && now_tick.saturating_sub(self.last_activity_tick) >= self.timeout_secs * 100
+    }
+}
+
+/// Builds a consolidated kernel health report (SMP, heap/slab, huge pages, VFS cache, runnable).
+#[allow(dead_code)]
+pub fn system_health_summary() -> String {
+    let cpus = crate::arch::smp::online_cpus();
+    let (slab_hits, slab_misses, slab_cached) = crate::memory::heap::slab_stats();
+    let huge = crate::memory::vmm::huge_pages_mapped();
+    let (pc_entries, pc_hits, pc_misses, pc_dirty) = crate::fs::vfs::page_cache_stats();
+    format!(
+        "CPUs online: {} | Tarefas ativas: {} | Prontas: {}\nHeap: {} KB / {} KB | Slab hits/misses: {}/{} ({} KB cache)\nHugePages 2MiB: {} | PageCache: {} blocos ({} dirty, hits/misses {}/{})",
+        cpus,
+        active_user_count(),
+        runnable_task_count(),
+        crate::memory::heap::used_bytes() / 1024,
+        crate::memory::heap::total_bytes() / 1024,
+        slab_hits,
+        slab_misses,
+        slab_cached / 1024,
+        huge,
+        pc_entries,
+        pc_dirty,
+        pc_hits,
+        pc_misses
+    )
+}
+
+/// Zeroizes a Ring 3 task's 64 KiB kernel stack page range before returning frames to PMM.
+#[allow(dead_code)]
+pub fn zeroize_kstack_memory(kstack_phys: u64) {
+    if kstack_phys == 0 {
+        return;
+    }
+    if let Some(ref pmm) = *PMM.lock() {
+        let virt = pmm.phys_to_virt(kstack_phys) as *mut u8;
+        let len = KSTACK_PAGES * (PAGE_SIZE as usize);
+        unsafe {
+            core::ptr::write_bytes(virt, 0, len);
+        }
+    }
+}
+
 static LAST_CRASH: Mutex<Option<CrashRecord>> = Mutex::new(None);
+static PENDING_CRASH_DUMP: Mutex<Option<String>> = Mutex::new(None);
+
+pub fn enqueue_crash_dump(report: String) {
+    if let Some(mut slot) = PENDING_CRASH_DUMP.try_lock() {
+        *slot = Some(report);
+    }
+}
+
+/// Persists any queued Ring 3 crash dump to `C:\YASMIN\CRASHES\LAST.TXT` safely from Ring 0.
+pub fn flush_pending_crash_dump() {
+    let report = PENDING_CRASH_DUMP.try_lock().and_then(|mut s| s.take());
+    let Some(text) = report else { return; };
+    if crate::drivers::ahci::is_busy() {
+        return;
+    }
+    if let Ok(dir) = crate::fs::fat32::directory("C:/YASMIN/CRASHES") {
+        let _ = crate::fs::fat32::save_file_exact(dir, "LAST.TXT", text.as_bytes());
+    } else if let Ok(dir) = crate::fs::fat32::directory("C:/YASMIN") {
+        let _ = crate::fs::fat32::save_file_exact(dir, "CRASH.LOG", text.as_bytes());
+    }
+}
 
 pub fn last_crash() -> Option<CrashRecord> {
     LAST_CRASH.lock().clone()

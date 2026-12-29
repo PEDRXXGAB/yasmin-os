@@ -8,15 +8,28 @@ pub mod pic;
 pub mod smp;
 pub mod syscall;
 
+use core::sync::atomic::{AtomicBool, Ordering};
 use x86_64::registers::control::{Cr0, Cr0Flags, Cr4, Cr4Flags};
+
+static SMAP_ACTIVE: AtomicBool = AtomicBool::new(false);
+
+/// Returns true when hardware `CR4.SMAP` is actively enforcing user-access isolation.
+#[inline]
+pub fn smap_active() -> bool {
+    SMAP_ACTIVE.load(Ordering::Relaxed)
+}
 
 pub fn enable_sse() {
     let max_leaf = core::arch::x86_64::__cpuid(0).eax;
-    let (has_smep, has_umip) = if max_leaf >= 7 {
+    let (has_smep, has_smap, has_umip) = if max_leaf >= 7 {
         let leaf7 = core::arch::x86_64::__cpuid_count(7, 0);
-        ((leaf7.ebx & (1 << 7)) != 0, (leaf7.ecx & (1 << 2)) != 0)
+        (
+            (leaf7.ebx & (1 << 7)) != 0,
+            (leaf7.ebx & (1 << 20)) != 0,
+            (leaf7.ecx & (1 << 2)) != 0,
+        )
     } else {
-        (false, false)
+        (false, false, false)
     };
     unsafe {
         Cr0::update(|f| {
@@ -31,10 +44,16 @@ pub fn enable_sse() {
             if has_smep {
                 f.insert(Cr4Flags::SUPERVISOR_MODE_EXECUTION_PROTECTION);
             }
+            if has_smap {
+                f.insert(Cr4Flags::SUPERVISOR_MODE_ACCESS_PREVENTION);
+            }
             if has_umip {
                 f.insert(Cr4Flags::USER_MODE_INSTRUCTION_PREVENTION);
             }
         });
+    }
+    if has_smap {
+        SMAP_ACTIVE.store(true, Ordering::Release);
     }
 }
 

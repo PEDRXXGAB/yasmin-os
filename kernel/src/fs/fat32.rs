@@ -894,6 +894,25 @@ pub fn read_complete(entry: &DirEntry, limit: usize) -> Result<Vec<u8>, &'static
     Ok(data)
 }
 
+/// Read-only FAT32 consistency check (boot sector `0x55AA`, root cluster, and mount state).
+#[allow(dead_code)]
+pub fn check_consistency() -> Result<String, &'static str> {
+    let guard = VOLUME_C.lock();
+    let vol = guard.as_ref().ok_or("UNIDADE C:\\ NAO MONTADA")?;
+    let mut bpb = [0u8; 512];
+    crate::drivers::read_sectors(vol.part_lba, 1, &mut bpb)?;
+    if bpb[510] != 0x55 || bpb[511] != 0xAA {
+        return Err("ASSINATURA_BOOT_FAT32_INVALIDA");
+    }
+    if vol.root_cluster < 2 {
+        return Err("CLUSTER_RAIZ_INVALIDO");
+    }
+    Ok(alloc::format!(
+        "FAT32 OK: LBA={} root_cluster={} bytes/setor=512 setores/cluster={}",
+        vol.part_lba, vol.root_cluster, vol.sectors_per_cluster
+    ))
+}
+
 pub struct CopyJob {
     source:u32, dest:u32, dest_path:String, entry:DirEntry, next:u32, first:u32,last:u32,
     pub written:usize,

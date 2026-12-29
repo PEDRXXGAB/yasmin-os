@@ -99,6 +99,54 @@ pub fn confirm_boot_slot() {
     }
 }
 
+/// Reads the current dual-slot OTA state (`status, previous_slot, active_slot, sha256`).
+#[allow(dead_code)]
+pub fn ota_slot_status() -> Option<(String, u8, u8, String)> {
+    let parts = partition::scan_disk();
+    let efi = parts.iter().find(|p| p.is_fat32 && (p.type_name.contains("EFI") || p.name.contains("EFI")))?;
+    let vol = fat32::mount_partition(efi)?;
+    for name in ["OTA0.CFG", "OTA1.CFG"] {
+        let Some(entry) = vol.find_entry(vol.root_cluster, name) else { continue; };
+        let Ok(bytes) = vol.read_file(&entry, 256) else { continue; };
+        let Ok(record) = core::str::from_utf8(&bytes) else { continue; };
+        let f: Vec<&str> = record.trim().split('|').collect();
+        if f.len() == 5 && f[0] == "YASOTA1" {
+            let prev = f[2].parse::<u8>().ok()?;
+            let curr = f[3].parse::<u8>().ok()?;
+            return Some((String::from(f[1]), prev, curr, String::from(f[4])));
+        }
+    }
+    None
+}
+
+/// Constant-time SHA-256 verification for OTA kernel images against a signed manifest digest.
+#[allow(dead_code)]
+pub fn verify_ota_image_integrity(image_bytes: &[u8], expected_sha256_hex: &str) -> Result<(), &'static str> {
+    if !crate::subsystems::audit::verify_sha256_hex(image_bytes, expected_sha256_hex) {
+        crate::subsystems::audit::record("OTA", 0, "Imagem OTA rejeitada: falha SHA-256");
+        return Err("OTA_ASSINATURA_INVALIDA");
+    }
+    crate::subsystems::audit::record("OTA", 0, "Imagem OTA verificada com sucesso");
+    Ok(())
+}
+
+/// Switches `limine.conf` back to the previous OTA boot slot when available.
+#[allow(dead_code)]
+pub fn rollback_boot_slot() -> Result<u8, &'static str> {
+    let (_, prev, _, _) = ota_slot_status().ok_or("SEM_REGISTRO_OTA")?;
+    if prev != 1 && prev != 2 {
+        return Err("SLOT_ANTERIOR_INVALIDO");
+    }
+    let parts = partition::scan_disk();
+    let efi = parts.iter().find(|p| p.is_fat32 && (p.type_name.contains("EFI") || p.name.contains("EFI")))
+        .ok_or("ESP_NAO_ENCONTRADA")?;
+    let vol = fat32::mount_partition(efi).ok_or("FALHA_MONTAR_ESP")?;
+    let cfg = installed_config(prev, true);
+    fat32::write_volume_files(&vol, &[(&["EFI", "BOOT"], "limine.conf", cfg.as_bytes())])?;
+    serial_println!("[OTA] Rollback configurado para slot {}.", prev);
+    Ok(prev)
+}
+
 pub fn is_esp(p: &partition::Partition) -> bool {
     p.type_name == "EFI System"
 }

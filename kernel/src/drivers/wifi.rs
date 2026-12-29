@@ -2,6 +2,25 @@
 use alloc::{string::String, vec::Vec};
 use x86_64::instructions::port::Port;
 
+/// Abstract wireless device backend separating real PCI Wi-Fi NICs from the QEMU bridge.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[allow(dead_code)]
+pub enum NetDevKind {
+    QemuBridge,
+    RealWifiPci { vendor_id: u16, device_id: u16 },
+    None,
+}
+
+/// Scans PCI for real wireless network controllers (Class `0x02`, Subclass `0x80`).
+#[allow(dead_code)]
+pub fn detect_wifi_pci_devices() -> Vec<(u16, u16, u8, u8)> {
+    super::pci::devices_snapshot()
+        .into_iter()
+        .filter(|d| d.class_code == 0x02 && d.subclass == 0x80)
+        .map(|d| (d.vendor_id, d.device_id, d.bus, d.dev))
+        .collect()
+}
+
 #[derive(Clone)]
 pub struct Network {
     pub ssid: String,

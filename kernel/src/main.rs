@@ -756,21 +756,27 @@ pub unsafe extern "C" fn kmain() -> ! {
             desktop.sample_process_cpu(&sh);
         }
 
-        // 7. Economia real de energia (HLT) apenas quando nao ha eventos nem tarefas Prontas!
-        if !ran_user && !desktop.copy_active() && !app_host::needs_compositor_sync() && !sched::has_zombies() {
+        // Persist any deferred Ring 3 crash dump safely outside exception handlers.
+        sched::flush_pending_crash_dump();
+
+        // 7. Economia real de energia (Tickless + HLT) apenas quando nao ha eventos nem tarefas Prontas!
+        if !ran_user && !sched::has_runnable_tasks() && !desktop.copy_active() && !app_host::needs_compositor_sync() && !sched::has_zombies() {
             interrupts::disable();
             if drivers::keyboard::has_event()
                 || drivers::mouse::has_event()
                 || app_host::needs_compositor_sync()
                 || sched::has_zombies()
+                || sched::has_runnable_tasks()
                 || arch::idt::uptime_seconds() != last_sec
             {
                 interrupts::enable();
             } else {
                 perf::inc_hlt_entry();
+                arch::apic::enter_tickless_idle(100);
                 let t0 = arch::cpu_meter::rdtsc();
                 interrupts::enable_and_hlt();
                 let t1 = arch::cpu_meter::rdtsc();
+                arch::apic::exit_tickless_idle();
                 let delta = t1.saturating_sub(t0);
                 arch::cpu_meter::add_idle_cycles(delta);
                 perf::add_idle_cycles(delta);

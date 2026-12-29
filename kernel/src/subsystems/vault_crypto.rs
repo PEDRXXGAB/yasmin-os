@@ -27,6 +27,15 @@ pub fn zeroize_bytes(buf: &mut [u8]) {
     core::sync::atomic::compiler_fence(core::sync::atomic::Ordering::SeqCst);
 }
 
+/// Volatile wipe of a `String` buffer (passwords, tokens, passphrases) before clearing it.
+#[inline(never)]
+pub fn zeroize_string(s: &mut alloc::string::String) {
+    unsafe {
+        zeroize_bytes(s.as_bytes_mut());
+    }
+    s.clear();
+}
+
 /// Constant-time equality comparison for MAC tags.
 #[inline(never)]
 fn ct_eq(a: &[u8], b: &[u8]) -> bool {
@@ -164,4 +173,106 @@ pub fn open(passphrase: &[u8], blob: &[u8]) -> Result<Vec<u8>, &'static str> {
     apply_keystream(&enc_key, &nonce, &mut plaintext);
     zeroize_bytes(&mut enc_key);
     Ok(plaintext)
+}
+
+/// Password policy configuration for local account creation / password changes.
+#[derive(Clone, Copy, Debug)]
+#[allow(dead_code)]
+pub struct PasswordPolicy {
+    pub min_len: usize,
+    pub require_digit: bool,
+    pub max_age_days: Option<u16>,
+}
+
+impl Default for PasswordPolicy {
+    fn default() -> Self {
+        Self { min_len: 8, require_digit: true, max_age_days: None }
+    }
+}
+
+#[allow(dead_code)]
+pub fn validate_password_policy(pw: &str, policy: PasswordPolicy) -> Result<(), &'static str> {
+    if pw.chars().count() < policy.min_len {
+        return Err("SENHA_CURTA");
+    }
+    if policy.require_digit && !pw.chars().any(|c| c.is_ascii_digit()) {
+        return Err("SENHA_EXIGE_NUMERO");
+    }
+    Ok(())
+}
+
+/// Progressive login failure throttle (locks out after 5 consecutive failures).
+#[allow(dead_code)]
+pub struct LoginThrottle {
+    pub failures: u32,
+    pub locked_until_tick: u64,
+}
+
+#[allow(dead_code)]
+impl LoginThrottle {
+    pub const fn new() -> Self {
+        Self { failures: 0, locked_until_tick: 0 }
+    }
+
+    pub fn is_locked(&self, now_ticks: u64) -> bool {
+        self.locked_until_tick > now_ticks
+    }
+
+    pub fn record_failure(&mut self, now_ticks: u64) {
+        self.failures = self.failures.saturating_add(1);
+        if self.failures >= 5 {
+            let secs = (1u64 << (self.failures - 5).min(6)).saturating_mul(5);
+            self.locked_until_tick = now_ticks.saturating_add(secs * 100);
+        }
+    }
+
+    pub fn record_success(&mut self) {
+        self.failures = 0;
+        self.locked_until_tick = 0;
+    }
+}
+
+/// Computes a salted PBKDF2-HMAC-SHA256 login digest encoded as `<salt_hex>:<hash_hex>`.
+#[allow(dead_code)]
+pub fn hash_login_password(password: &str) -> alloc::string::String {
+    let mut salt = [0u8; 16];
+    crate::rng::fill(&mut salt);
+    let mut out = [0u8; 32];
+    pbkdf2_hmac::<Sha256>(password.as_bytes(), &salt, 20_000, &mut out);
+    let mut s = alloc::string::String::with_capacity(97);
+    for b in salt {
+        use core::fmt::Write;
+        let _ = write!(s, "{:02x}", b);
+    }
+    s.push(':');
+    for b in out {
+        use core::fmt::Write;
+        let _ = write!(s, "{:02x}", b);
+    }
+    zeroize_bytes(&mut out);
+    s
+}
+
+/// Verifies a password against a `<salt_hex>:<hash_hex>` PBKDF2 login digest in constant time.
+#[allow(dead_code)]
+pub fn verify_login_password(password: &str, stored: &str) -> bool {
+    let Some((salt_hex, hash_hex)) = stored.split_once(':') else { return false; };
+    if salt_hex.len() != 32 || hash_hex.len() != 64 {
+        return false;
+    }
+    let mut salt = [0u8; 16];
+    let mut expected = [0u8; 32];
+    for i in 0..16 {
+        let Ok(v) = u8::from_str_radix(&salt_hex[i * 2..i * 2 + 2], 16) else { return false; };
+        salt[i] = v;
+    }
+    for i in 0..32 {
+        let Ok(v) = u8::from_str_radix(&hash_hex[i * 2..i * 2 + 2], 16) else { return false; };
+        expected[i] = v;
+    }
+    let mut derived = [0u8; 32];
+    pbkdf2_hmac::<Sha256>(password.as_bytes(), &salt, 20_000, &mut derived);
+    let ok = ct_eq(&derived, &expected);
+    zeroize_bytes(&mut derived);
+    ok
 }

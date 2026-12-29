@@ -18,7 +18,178 @@ static KERNEL_CR3: AtomicU64 = AtomicU64::new(0);
 static NX_SUPPORTED: AtomicBool = AtomicBool::new(false);
 static STRICT_WX: AtomicBool = AtomicBool::new(false);
 static WX_VIOLATIONS: AtomicU64 = AtomicU64::new(0);
+static HUGE_PAGES_MAPPED: AtomicU64 = AtomicU64::new(0);
 static VMM_LOCK: Mutex<()> = Mutex::new(());
+
+/// Page table flag marking a private user page shared Copy-on-Write across `fork()`.
+pub const COW_FLAG: PageTableFlags = PageTableFlags::BIT_10;
+const TWO_MIB: u64 = 2 * 1024 * 1024;
+
+/// Reference counts for physical frames shared by Copy-on-Write forks.
+/// Only frames with >1 owners appear here, keeping zero overhead for ordinary frames.
+static COW_REFS: Mutex<Vec<(u64, u32)>> = Mutex::new(Vec::new());
+
+fn cow_ref_inc(phys: u64) {
+    let mut refs = COW_REFS.lock();
+    if let Some((_, cnt)) = refs.iter_mut().find(|(p, _)| *p == phys) {
+        *cnt = cnt.saturating_add(1);
+    } else {
+        // First time sharing a frame: 2 owners (parent + child).
+        refs.push((phys, 2));
+    }
+}
+
+/// Decrements CoW refcount for `phys`. Returns `true` if caller should free the frame.
+fn cow_ref_dec(phys: u64) -> bool {
+    let mut refs = COW_REFS.lock();
+    if let Some(pos) = refs.iter().position(|(p, _)| *p == phys) {
+        if refs[pos].1 <= 1 {
+            refs.swap_remove(pos);
+            true
+        } else {
+            refs[pos].1 -= 1;
+            false
+        }
+    } else {
+        true
+    }
+}
+
+fn cow_ref_count(phys: u64) -> u32 {
+    COW_REFS.lock().iter().find(|(p, _)| *p == phys).map_or(1, |(_, c)| *c)
+}
+
+#[allow(dead_code)]
+pub fn huge_pages_mapped() -> u64 {
+    HUGE_PAGES_MAPPED.load(Ordering::Relaxed)
+}
+
+/// Maps a 2 MiB-aligned physical region (e.g. GOP framebuffer or large kernel arena)
+/// using 2 MiB huge pages (`PS=1`) to dramatically reduce TLB misses.
+#[allow(dead_code)]
+pub fn map_huge_2mib_region(phys_addr: u64, size: usize, no_cache: bool) -> Result<u64, &'static str> {
+    if phys_addr & (TWO_MIB - 1) != 0 || size == 0 {
+        return Err("UNALIGNED_HUGE_2MIB");
+    }
+    let pages_2m = (size as u64).div_ceil(TWO_MIB);
+    let _guard = VMM_LOCK.lock();
+    let hhdm = HHDM_OFFSET.load(Ordering::SeqCst);
+    let k_cr3 = KERNEL_CR3.load(Ordering::SeqCst);
+    let virt_base = NEXT_MMIO_VIRT.fetch_add(pages_2m * TWO_MIB, Ordering::SeqCst);
+    let aligned_virt = (virt_base + TWO_MIB - 1) & !(TWO_MIB - 1);
+    if aligned_virt != virt_base {
+        NEXT_MMIO_VIRT.fetch_add(aligned_virt - virt_base, Ordering::SeqCst);
+    }
+
+    let l4_table: &'static mut PageTable = unsafe { &mut *((k_cr3 + hhdm) as *mut PageTable) };
+    let mut mapper = unsafe { OffsetPageTable::new(l4_table, VirtAddr::new(hhdm)) };
+    let mut pmm_guard = PMM.lock();
+    let pmm = pmm_guard.as_mut().ok_or("PMM_UNAVAILABLE")?;
+    let mut flags = PageTableFlags::PRESENT | PageTableFlags::WRITABLE | PageTableFlags::HUGE_PAGE;
+    if no_cache {
+        flags |= PageTableFlags::NO_CACHE;
+    }
+
+    for i in 0..pages_2m {
+        let off = i * TWO_MIB;
+        let page = Page::<x86_64::structures::paging::Size2MiB>::containing_address(VirtAddr::new(aligned_virt + off));
+        let frame = PhysFrame::<x86_64::structures::paging::Size2MiB>::containing_address(PhysAddr::new(phys_addr + off));
+        unsafe {
+            mapper.map_to(page, frame, flags, pmm).map_err(|_| "MAP_2MIB_FAILED")?.flush();
+        }
+        HUGE_PAGES_MAPPED.fetch_add(1, Ordering::Relaxed);
+    }
+    Ok(aligned_virt)
+}
+
+/// Resolves a Ring 3 write `#PF` on a Copy-on-Write (`BIT_10`) page.
+pub fn try_handle_cow_fault(fault_addr: u64) -> bool {
+    if fault_addr < 0x1000 || fault_addr >= USER_RANGE_LIMIT {
+        return false;
+    }
+    let page = fault_addr & !0xFFF;
+    let _guard = VMM_LOCK.lock();
+    let cr3 = current_cr3();
+    if cr3 == 0 || cr3 == kernel_cr3() {
+        return false;
+    }
+    let hhdm = HHDM_OFFSET.load(Ordering::SeqCst);
+    let idx = [
+        ((page >> 39) & 0x1FF) as usize,
+        ((page >> 30) & 0x1FF) as usize,
+        ((page >> 21) & 0x1FF) as usize,
+        ((page >> 12) & 0x1FF) as usize,
+    ];
+    let mut table_phys = cr3;
+    for level in 0..3 {
+        let t: &PageTable = unsafe { &*((table_phys + hhdm) as *const PageTable) };
+        let f = t[idx[level]].flags();
+        if !f.contains(PageTableFlags::PRESENT | PageTableFlags::USER_ACCESSIBLE)
+            || f.contains(PageTableFlags::HUGE_PAGE)
+        {
+            return false;
+        }
+        table_phys = t[idx[level]].addr().as_u64();
+    }
+    let pt: &mut PageTable = unsafe { &mut *((table_phys + hhdm) as *mut PageTable) };
+    let entry = &mut pt[idx[3]];
+    let mut flags = entry.flags();
+    if !flags.contains(PageTableFlags::PRESENT | PageTableFlags::USER_ACCESSIBLE | COW_FLAG) {
+        return false;
+    }
+    let old_phys = entry.addr().as_u64();
+    if cow_ref_count(old_phys) <= 1 {
+        let _ = cow_ref_dec(old_phys);
+        flags.remove(COW_FLAG);
+        flags.insert(PageTableFlags::WRITABLE);
+        entry.set_addr(PhysAddr::new(old_phys), flags);
+        tlb::flush(VirtAddr::new(page));
+        return true;
+    }
+    let new_phys = {
+        let mut pmm_guard = PMM.lock();
+        let Some(pmm) = pmm_guard.as_mut() else { return false; };
+        let Some(np) = pmm.alloc_frame() else { return false; };
+        unsafe {
+            core::ptr::copy_nonoverlapping(
+                pmm.phys_to_virt(old_phys) as *const u8,
+                pmm.phys_to_virt(np) as *mut u8,
+                PAGE_SIZE as usize,
+            );
+        }
+        np
+    };
+    let should_free_old = cow_ref_dec(old_phys);
+    flags.remove(COW_FLAG);
+    flags.insert(PageTableFlags::WRITABLE);
+    entry.set_addr(PhysAddr::new(new_phys), flags);
+    tlb::flush(VirtAddr::new(page));
+    if should_free_old {
+        if let Some(ref mut pmm) = *PMM.lock() {
+            pmm.free_frame(old_phys);
+        }
+    }
+    true
+}
+
+/// Minimum safe Ring 3 virtual address (protects low 64 KiB against NULL-deref exploits).
+pub const MIN_USER_VADDR: u64 = 0x1_0000;
+
+/// Per-CR3 W^X exemption list for JIT engines (e.g. Firefox IonMonkey / JVM).
+static JIT_WX_EXEMPT: Mutex<Vec<u64>> = Mutex::new(Vec::new());
+
+#[allow(dead_code)]
+pub fn grant_jit_wx_exemption(cr3_phys: u64) {
+    let mut list = JIT_WX_EXEMPT.lock();
+    if cr3_phys != 0 && !list.contains(&cr3_phys) && list.len() < 64 {
+        list.push(cr3_phys);
+    }
+}
+
+#[allow(dead_code)]
+pub fn is_jit_wx_exempt(cr3_phys: u64) -> bool {
+    JIT_WX_EXEMPT.lock().contains(&cr3_phys)
+}
 
 /// Enable or disable hard blocking of simultaneous `WRITABLE | EXECUTABLE` user mappings.
 #[allow(dead_code)]
@@ -236,6 +407,7 @@ pub fn destroy_user_cr3(cr3_phys: u64) -> usize {
     let _guard = VMM_LOCK.lock();
     SHARED_VIEWS.lock().retain(|(owner, _)| *owner != cr3_phys);
     RESERVATIONS.lock().retain(|r| r.0 != cr3_phys);
+    JIT_WX_EXEMPT.lock().retain(|&c| c != cr3_phys);
     crate::subsystems::linux::cleanup_demand_maps(cr3_phys);
     crate::subsystems::windows::cleanup_win32_process(cr3_phys);
     if current_cr3() == cr3_phys {
@@ -272,9 +444,14 @@ pub fn destroy_user_cr3(cr3_phys: u64) -> usize {
 
                 for m in 0..512 {
                     if l1[m].flags().contains(PageTableFlags::PRESENT) {
-                        // An alias is owned by the original mapping within this CR3.
-                        if !l1[m].flags().contains(PageTableFlags::BIT_9) {
-                            pmm.free_frame(l1[m].addr().as_u64());
+                        // An alias (BIT_9) is owned by the original mapping within this CR3.
+                        // A CoW frame (BIT_10) is freed only when its last owner drops it.
+                        let f = l1[m].flags();
+                        let phys = l1[m].addr().as_u64();
+                        if !f.contains(PageTableFlags::BIT_9) {
+                            if !f.contains(COW_FLAG) || cow_ref_dec(phys) {
+                                pmm.free_frame(phys);
+                            }
                         }
                         l1[m].set_unused();
                         leaf_pages += 1;
@@ -534,7 +711,7 @@ pub fn protect_user_range(
     if new_writable && !new_no_exec {
         WX_VIOLATIONS.fetch_add(1, Ordering::Relaxed);
         crate::subsystems::audit::record("WX", crate::sched::current_pid(), "Solicitacao RWX em pagina de usuario");
-        if STRICT_WX.load(Ordering::Acquire) {
+        if STRICT_WX.load(Ordering::Acquire) && !is_jit_wx_exempt(cr3_phys) {
             return Err(5); // ERROR_ACCESS_DENIED (strict W^X policy)
         }
     }
@@ -793,30 +970,37 @@ pub fn map_shared_file(backing: &SharedMapping, dst: u64, offset: usize, size: u
     Some(frames.0.len()-before)
 }
 
-// Eager snapshot for fork/exec. Never copy the kernel half or large MMIO pages.
+// Copy-on-Write (CoW) snapshot for fork(). Never copy the kernel half or large MMIO pages.
 pub fn fork_address_space() -> Option<(u64, usize)> {
     fn copy_level(pmm: &mut super::pmm::PhysicalMemoryManager, src: u64, dst: u64, level: u8) -> Option<usize> {
-        let from = unsafe { &*(pmm.phys_to_virt(src) as *const PageTable) };
+        let from = unsafe { &mut *(pmm.phys_to_virt(src) as *mut PageTable) };
         let to = unsafe { &mut *(pmm.phys_to_virt(dst) as *mut PageTable) };
         let mut pages = 0;
         for i in 0..if level == 4 { 256 } else { 512 } {
             let mut flags = from[i].flags();
             if !flags.contains(PageTableFlags::PRESENT | PageTableFlags::USER_ACCESSIBLE) { continue; }
             if flags.contains(PageTableFlags::HUGE_PAGE) { return None; }
-            if level == 1 && flags.contains(PageTableFlags::BIT_9) {
-                to[i] = from[i].clone();
-                continue;
-            }
-            let old = from[i].addr().as_u64();
-            let new = pmm.alloc_frame()?;
-            let ptr = pmm.phys_to_virt(new) as *mut u8;
-            flags.remove(PageTableFlags::BIT_9);
             if level == 1 {
-                unsafe { core::ptr::copy_nonoverlapping(pmm.phys_to_virt(old) as *const u8, ptr, 4096); }
-                to[i].set_addr(PhysAddr::new(new), flags);
+                if flags.contains(PageTableFlags::BIT_9) {
+                    to[i] = from[i].clone();
+                    continue;
+                }
+                let old = from[i].addr().as_u64();
+                // Mark both parent and child read-only + COW_FLAG (BIT_10) for zero-copy fork.
+                if flags.contains(PageTableFlags::WRITABLE) || flags.contains(COW_FLAG) {
+                    flags.remove(PageTableFlags::WRITABLE);
+                    flags.insert(COW_FLAG);
+                    from[i].set_addr(PhysAddr::new(old), flags);
+                }
+                cow_ref_inc(old);
+                to[i].set_addr(PhysAddr::new(old), flags);
                 pages += 1;
             } else {
+                let old = from[i].addr().as_u64();
+                let new = pmm.alloc_frame()?;
+                let ptr = pmm.phys_to_virt(new) as *mut u8;
                 unsafe { core::ptr::write_bytes(ptr, 0, 4096); }
+                flags.remove(PageTableFlags::BIT_9);
                 to[i].set_addr(PhysAddr::new(new), flags);
                 pages += copy_level(pmm, old, new, level - 1)?;
             }
@@ -834,6 +1018,8 @@ pub fn fork_address_space() -> Option<(u64, usize)> {
         destroy_user_cr3(child);
         return None;
     };
+    // Flush parent TLB so CoW read-only transitions take effect immediately.
+    tlb::flush_all();
     let mut views = SHARED_VIEWS.lock();
     for i in 0..views.len() {
         if views[i].0 == parent {

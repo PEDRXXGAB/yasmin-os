@@ -24,7 +24,7 @@
 - [x] Release Candidate 2 (`1.0.0-rc.2`) — **Modo Tablet (Tela Inicial em blocos)** com rolagem horizontal, Live Tiles, menus rápidos e seleção no OOBE / Menu Iniciar / Painel de Controle; **Lote 1 de otimizações de RAM/CPU** (redesenhos regionais, blur em faixas com ponto fixo, LUT de sombras 7× mais rápida, liberação de cache de previews, zero `z_order.clone()`, loop ocioso em 0,3% CPU); identidade visual Aero roxo refinada; tela de boot roxa e som de login AC'97; endurecimento do instalador `.deb` e syscalls Linux (`waitid`, `shutdown`, `kill`)
 
 ## Próximos Passos (pós 1.0.0)
-- [ ] Atualizar `sha2` (`0.10.9`) em conjunto com `pbkdf2`/`digest` via `cargo update` para eliminar aviso de `future-incompat`
+- [x] Atualizar `sha2` (`0.10.9`) em conjunto com `pbkdf2`/`digest` via `cargo update` para eliminar aviso de `future-incompat`
 - [x] Removido `disk_c.tar` (~89 MB, tarball acidental contendo `disk_c.img`, `yasmin-os.iso` e `.git/`) do repositório
 - [ ] Suporte MMIO (VirtIO 1.0 modern `1AF4:1041`) no `virtio_net.rs`
 - [ ] Porte completo de `musl` libc / `rustc` target `x86_64-unknown-yasmin` e balanceamento multi-core SMP (`swapgs`)

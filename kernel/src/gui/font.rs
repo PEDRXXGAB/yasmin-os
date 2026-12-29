@@ -22,6 +22,17 @@ pub struct ArialFont {
     cache: BTreeMap<(char, u16, bool), CachedGlyph>,
 }
 
+const MAX_CACHED_GLYPHS: usize = 1024;
+
+/// Fast integer gamma-boost curve for crisper anti-aliased text coverage (no floats).
+#[allow(dead_code)]
+#[inline]
+pub fn gamma_boost_alpha(alpha: u8) -> u8 {
+    let a = alpha as u32;
+    let boosted = (a * (510 - a)) / 255;
+    boosted.min(255) as u8
+}
+
 impl ArialFont {
     pub fn new() -> Option<Self> {
         let regular = FontRef::try_from_slice(ARIAL_REG).ok()?;
@@ -71,9 +82,25 @@ impl ArialFont {
             } else {
                 CachedGlyph { width: 0, height: 0, min_x: 0, min_y: 0, advance, alpha: Vec::new() }
             };
+            if self.cache.len() >= MAX_CACHED_GLYPHS {
+                // Evict oldest key in BTreeMap order to cap RAM usage.
+                if let Some(&first_key) = self.cache.keys().next() {
+                    self.cache.remove(&first_key);
+                }
+            }
             self.cache.insert(key, cached);
         }
         self.cache.get(&key).unwrap()
+    }
+
+    #[allow(dead_code)]
+    pub fn cache_len(&self) -> usize {
+        self.cache.len()
+    }
+
+    #[allow(dead_code)]
+    pub fn clear_cache(&mut self) {
+        self.cache.clear();
     }
 
     pub fn measure_width(&mut self, text: &str, px: u16) -> usize {

@@ -247,26 +247,58 @@ impl Desktop {
         };
         self.draw_text_aa(bx + 16, cy + 184, rng_lbl, 10, if crate::rng::is_hw_seeded() { (74, 198, 132) } else { (224, 168, 72) }, bw - 32);
 
-        // Botao Alternar Firewall
+        // Botao Alternar Firewall + Perfil Yasmin Guard + Lockdown
         let by_btn = cy + 202;
-        self.fill_vgrad(bx + 16, by_btn, 260, 32, if on { (196, 68, 62) } else { (42, 148, 84) }, if on { (148, 38, 34) } else { (24, 108, 56) });
+        self.fill_vgrad(bx + 16, by_btn, 220, 30, if on { (196, 68, 62) } else { (42, 148, 84) }, if on { (148, 38, 34) } else { (24, 108, 56) });
         self.draw_text_shadow_bold(
-            bx + 28,
-            by_btn + 9,
-            if on { "Desativar Bloqueio de Entrada" } else { "Ativar Bloqueio de Entrada (Firewall)" },
+            bx + 26,
+            by_btn + 8,
+            if on { "Desativar Bloqueio" } else { "Ativar Bloqueio (Firewall)" },
             11,
             (255, 255, 255),
-            240,
+            200,
         );
+        self.fill_vgrad(bx + 244, by_btn, 130, 30, (66, 98, 178), (44, 68, 132));
+        self.draw_text_shadow_bold(bx + 256, by_btn + 8, "Trocar Perfil", 11, (255, 255, 255), 112);
+        self.fill_vgrad(bx + 382, by_btn, 136, 30, (164, 34, 52), (112, 18, 34));
+        self.draw_text_shadow_bold(bx + 394, by_btn + 8, "Lockdown Guard", 11, (255, 255, 255), 118);
+
+        let guard_line = crate::subsystems::guard::format_summary_line();
+        self.draw_text_aa(bx + 16, by_btn + 34, &guard_line, 9, (120, 188, 228), bw - 32);
+
+        // Visualizador do Log de Auditoria de Seguranca (audit.rs)
+        let ay = by_btn + 50;
+        let audit_total = crate::subsystems::audit::count();
+        self.draw_text_bold(bx + 16, ay, &format!("Log de Auditoria de Segurança ({} eventos):", audit_total), 10, fg, bw - 32);
+        let events = crate::subsystems::audit::recent(3);
+        if events.is_empty() {
+            self.draw_text_aa(bx + 16, ay + 15, "Nenhum evento de segurança registrado.", 9, (128, 152, 174), bw - 32);
+        } else {
+            for (i, ev) in events.iter().enumerate() {
+                let row = format!("[{}] PID {} — {}", ev.category, ev.pid, ev.detail);
+                self.draw_text_aa(bx + 16, ay + 15 + i * 14, &row, 9, (196, 172, 108), bw - 32);
+            }
+        }
     }
 
     pub(super) fn handle_firewall_click(&mut self, mx: usize, my: usize, bx: usize, by: usize, sh: &Shell) {
         let by_btn = by + 28 + 68 + 202;
-        if mx >= bx + 16 && mx < bx + 276 && my >= by_btn && my < by_btn + 32 {
-            let next = !net::is_firewall_enabled();
-            net::set_firewall_enabled(next);
-            self.show_toast("Yasmin Firewall", if next { "Bloqueio de entrada ativado!" } else { "Firewall em modo aberto." });
-            self.redraw_all(sh);
+        if my >= by_btn && my < by_btn + 30 {
+            if mx >= bx + 16 && mx < bx + 236 {
+                let next = !net::is_firewall_enabled();
+                net::set_firewall_enabled(next);
+                let _ = net::save_firewall_rules_to_disk();
+                self.show_toast("Yasmin Firewall", if next { "Bloqueio de entrada ativado e salvo!" } else { "Firewall em modo aberto e salvo." });
+                self.redraw_all(sh);
+            } else if mx >= bx + 244 && mx < bx + 374 {
+                let prof = crate::subsystems::guard::cycle_firewall_profile();
+                self.show_toast("Yasmin Guard", &format!("Perfil alterado: {:?}", prof));
+                self.redraw_all(sh);
+            } else if mx >= bx + 382 && mx < bx + 518 {
+                crate::subsystems::guard::emergency_lockdown();
+                self.show_toast("Yasmin Guard", "LOCKDOWN ativado: rede restrita, /YASMIN Read-Only!");
+                self.redraw_all(sh);
+            }
         }
     }
 

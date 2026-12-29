@@ -141,6 +141,44 @@ pub fn unveil(pid: u64, prefix: &str, perms: &str) -> Result<(), &'static str> {
     Ok(())
 }
 
+static PENDING_SANDBOX_ALERT: Mutex<Option<(u64, String)>> = Mutex::new(None);
+
+/// Take any pending sandbox denial alert for display as a GUI toast or prompt.
+#[allow(dead_code)]
+pub fn take_sandbox_alert() -> Option<(u64, String)> {
+    PENDING_SANDBOX_ALERT.try_lock().and_then(|mut s| s.take())
+}
+
+/// Check `pledge()` capability and emit an audit event + alert if denied.
+#[allow(dead_code)]
+pub fn check_pledge_with_audit(pid: u64, required: u32, action: &str) -> bool {
+    if check_pledge(pid, required) {
+        return true;
+    }
+    let detail = alloc::format!("pledge negou '{}' (req={})", action, format_promises(required));
+    crate::subsystems::audit::record("PLEDGE", pid, &detail);
+    if (required & (flags::INET | flags::DEVICE | flags::WPATH | flags::CPATH | flags::EXEC)) != 0 {
+        if let Some(mut slot) = PENDING_SANDBOX_ALERT.try_lock() {
+            *slot = Some((pid, detail));
+        }
+    }
+    false
+}
+
+/// Applies sensible default `pledge()`/`unveil()` sandboxes for built-in network/server apps.
+#[allow(dead_code)]
+pub fn apply_default_app_sandbox(pid: u64, app_name: &str) {
+    let up = app_name.to_ascii_uppercase();
+    if up.contains("HTTPD") || up.contains("FTPD") || up.contains("TELNETD") {
+        let _ = pledge(pid, flags::STDIO | flags::RPATH | flags::INET);
+        let _ = unveil(pid, "/WWW", "r");
+        let _ = unveil(pid, "/PUBLIC", "r");
+        let _ = unveil(pid, "", "");
+    } else if up.contains("BROWSER") {
+        let _ = pledge(pid, flags::STDIO | flags::RPATH | flags::WPATH | flags::CPATH | flags::INET | flags::GUI);
+    }
+}
+
 pub fn check_pledge(pid: u64, required: u32) -> bool {
     let list = POLICIES.lock();
     match list.iter().find(|p| p.pid == pid) {

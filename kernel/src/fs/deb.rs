@@ -94,6 +94,75 @@ pub struct DebReport {
     pub executables: Vec<String>,
     pub maintainer_scripts: Vec<String>,
     pub skipped_unsafe_paths: usize,
+    pub sha256: String,
+}
+
+fn sha256_hex(bytes: &[u8]) -> String {
+    use sha2::Digest;
+    let d = sha2::Sha256::digest(bytes);
+    let mut out = String::with_capacity(64);
+    for b in d {
+        use core::fmt::Write;
+        let _ = write!(out, "{:02x}", b);
+    }
+    out
+}
+
+/// Verify a `.deb` archive against an expected SHA-256 hex digest (constant-time via `audit.rs`).
+#[allow(dead_code)]
+pub fn verify_deb_sha256(bytes: &[u8], expected_hex: &str) -> bool {
+    crate::subsystems::audit::verify_sha256_hex(bytes, expected_hex)
+}
+
+/// Verify a `.deb` archive against a detached ASCII-hex signature/manifest file.
+#[allow(dead_code)]
+pub fn verify_deb_detached_sig(deb_bytes: &[u8], sig_file: &[u8]) -> Result<(), &'static str> {
+    let text = core::str::from_utf8(sig_file).map_err(|_| "SIG_ENCODING_INVALIDO")?;
+    let digest_hex = text.lines().next().unwrap_or("").trim();
+    if digest_hex.len() < 64 {
+        crate::subsystems::audit::record("DEB", crate::sched::current_pid(), "Assinatura .deb ausente ou curta");
+        return Err("DEB_ASSINATURA_INCOMPLETA");
+    }
+    if !verify_deb_sha256(deb_bytes, &digest_hex[..64]) {
+        return Err("DEB_ASSINATURA_INVALIDA");
+    }
+    Ok(())
+}
+
+/// Public helper to decompress a `.gz` (gzip/deflate) stream for `.tar.gz` archives.
+#[allow(dead_code)]
+pub fn decompress_gzip(data: &[u8]) -> Result<Vec<u8>, &'static str> {
+    gunzip(data)
+}
+
+/// Public helper to list and extract regular file entries from a POSIX ustar `.tar` buffer.
+#[allow(dead_code)]
+pub fn extract_tar_entries(tar: &[u8]) -> Vec<(String, Vec<u8>)> {
+    let mut out = Vec::new();
+    let mut off = 0usize;
+    while off.checked_add(512).is_some_and(|e| e <= tar.len()) {
+        let hdr = &tar[off..off + 512];
+        if hdr.iter().all(|&b| b == 0) {
+            break;
+        }
+        let raw_name = cstr_trim(&hdr[0..100]);
+        let size = parse_octal(&hdr[124..136]);
+        let typeflag = hdr[156];
+        off += 512;
+        let Some(end) = off.checked_add(size) else { break; };
+        if end > tar.len() {
+            break;
+        }
+        if (typeflag == b'0' || typeflag == 0) && !raw_name.is_empty() {
+            if let Some(safe) = normalize_tar_path_safe(raw_name) {
+                out.push((safe, tar[off..end].to_vec()));
+            }
+        }
+        let blocks = size.div_ceil(512).saturating_mul(512);
+        let Some(next) = off.checked_add(blocks) else { break; };
+        off = next;
+    }
+    out
 }
 
 fn gunzip(data: &[u8]) -> Result<Vec<u8>, &'static str> {
@@ -318,6 +387,7 @@ fn extract_tar_data(tar: &[u8], report: &mut DebReport) {
 }
 
 pub fn install_deb(bytes: &[u8]) -> Result<DebReport, &'static str> {
+    let sha256 = sha256_hex(bytes);
     let entries = parse_ar(bytes)?;
     let mut report = DebReport {
         package: String::new(),
@@ -329,6 +399,7 @@ pub fn install_deb(bytes: &[u8]) -> Result<DebReport, &'static str> {
         executables: Vec::new(),
         maintainer_scripts: Vec::new(),
         skipped_unsafe_paths: 0,
+        sha256,
     };
 
     // Passo 1: validar assinatura debian-binary e ler metadados de control.tar* antes de extrair data.tar*!
@@ -381,6 +452,11 @@ pub fn install_deb(bytes: &[u8]) -> Result<DebReport, &'static str> {
     }
 
     persist_deb_metadata(&report);
+    crate::subsystems::audit::record(
+        "DEB",
+        crate::sched::current_pid(),
+        &format!("{} {} sha256={}...", report.package, report.version, &report.sha256[..12.min(report.sha256.len())]),
+    );
     Ok(report)
 }
 
@@ -391,8 +467,8 @@ pub fn format_report(r: &DebReport) -> String {
         r.executables.join(", ")
     };
     let mut out = format!(
-        "Pacote .deb instalado!\nNome: {} ({})\nArquitetura: {}\nArquivos extraidos: {}\nExecutaveis: {}\nDependencias: {}",
-        r.package, r.version, r.arch, r.files_installed, bins, r.depends
+        "Pacote .deb instalado!\nNome: {} ({})\nArquitetura: {}\nSHA-256: {}\nArquivos extraidos: {}\nExecutaveis: {}\nDependencias: {}",
+        r.package, r.version, r.arch, r.sha256, r.files_installed, bins, r.depends
     );
     if !r.maintainer_scripts.is_empty() {
         out.push_str(&format!(
@@ -407,4 +483,93 @@ pub fn format_report(r: &DebReport) -> String {
         ));
     }
     out
+}
+
+/// Identifies compression container format of a `.deb` `data.tar.*` payload.
+#[allow(dead_code)]
+pub fn detect_tar_compression(data: &[u8]) -> &'static str {
+    if data.len() >= 2 && data[0] == 0x1F && data[1] == 0x8B {
+        "gzip"
+    } else if data.len() >= 6 && data[..6] == [0xFD, b'7', b'z', b'X', b'Z', 0x00] {
+        "xz"
+    } else if data.len() >= 4 && data[..4] == [0x28, 0xB5, 0x2F, 0xFD] {
+        "zstd"
+    } else {
+        "none"
+    }
+}
+
+/// Resolves missing dependencies from a `.deb` `Depends:` list against installed packages.
+#[allow(dead_code)]
+pub fn missing_dependencies(depends: &str) -> Vec<String> {
+    parse_depends_list(depends)
+        .into_iter()
+        .filter(|dep| !is_deb_installed(dep))
+        .collect()
+}
+
+/// Parses a Debian `Depends:` header into clean package names (stripping version constraints).
+#[allow(dead_code)]
+pub fn parse_depends_list(depends: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    for item in depends.split(',') {
+        let first_alt = item.split('|').next().unwrap_or("").trim();
+        let pkg = first_alt.split_whitespace().next().unwrap_or("").trim();
+        if !pkg.is_empty() && !pkg.eq_ignore_ascii_case("nenhuma") {
+            out.push(String::from(pkg));
+        }
+    }
+    out
+}
+
+/// Returns a formatted summary of installed `.deb` packages for the Store / package UI.
+#[allow(dead_code)]
+pub fn format_installed_packages_summary() -> String {
+    load_persisted_metadata();
+    let list = DESKTOP_ENTRIES.lock();
+    if list.is_empty() {
+        return String::from("Nenhum pacote .deb instalado.");
+    }
+    let mut out = format!("Pacotes .deb instalados ({}):\n", list.len());
+    for (name, exec) in list.iter() {
+        out.push_str(&format!("- {} ({})\n", name, exec));
+    }
+    out
+}
+
+/// Returns `true` if `pkg_name` is registered in `C:\YASMIN\DEB_PKGS.INI`.
+#[allow(dead_code)]
+pub fn is_deb_installed(pkg_name: &str) -> bool {
+    load_persisted_metadata();
+    DESKTOP_ENTRIES.lock().iter().any(|(n, _)| n.eq_ignore_ascii_case(pkg_name))
+}
+
+/// Removes a `.deb` package entry from `DEB_PKGS.INI` and the desktop launcher registry.
+#[allow(dead_code)]
+pub fn remove_deb(pkg_name: &str) -> Result<(), &'static str> {
+    let target = pkg_name.trim();
+    if target.is_empty() {
+        return Err("NOME_PACOTE_VAZIO");
+    }
+    DESKTOP_ENTRIES.lock().retain(|(n, _)| !n.eq_ignore_ascii_case(target));
+    let ydir = fat32::find_entry(fat32::root_cluster(), "YASMIN")
+        .filter(|e| e.is_dir)
+        .map(|e| e.first_cluster)
+        .unwrap_or_else(fat32::root_cluster);
+    let cur = fat32::find_entry(ydir, "DEB_PKGS.INI")
+        .and_then(|e| fat32::read_complete(&e, 16 * 1024).ok())
+        .and_then(|b| String::from_utf8(b).ok())
+        .unwrap_or_default();
+    let prefix = format!("{}|", target);
+    let remaining: Vec<&str> = cur
+        .lines()
+        .filter(|l| !l.is_empty() && !l.starts_with(&prefix))
+        .collect();
+    let mut out = remaining.join("\n");
+    if !out.is_empty() {
+        out.push('\n');
+    }
+    let _ = fat32::save_file_exact(ydir, "DEB_PKGS.INI", out.as_bytes());
+    crate::subsystems::audit::record("DEB", crate::sched::current_pid(), &format!("Removido pacote {}", target));
+    Ok(())
 }

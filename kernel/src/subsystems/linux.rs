@@ -136,8 +136,39 @@ pub fn demand_maps_for_cr3(cr3: u64) -> Vec<(u64, u64)> {
         .collect()
 }
 
+#[derive(Clone, Copy)]
+struct DemandAnonRange {
+    cr3: u64,
+    start: u64,
+    end: u64,
+    writable: bool,
+}
+
+static DEMAND_ANON_RANGES: Mutex<Vec<DemandAnonRange>> = Mutex::new(Vec::new());
+static DEMAND_ANON_FAULTS: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
+
+/// Registers a large anonymous lazy `mmap` range whose pages are zero-filled on first `#PF`.
+#[allow(dead_code)]
+pub fn register_demand_anon_range(cr3: u64, start: u64, end: u64, writable: bool) {
+    if cr3 == 0 || start >= end || start < 0x1000 {
+        return;
+    }
+    DEMAND_ANON_RANGES.lock().push(DemandAnonRange {
+        cr3,
+        start: start & !0xFFF,
+        end: (end + 0xFFF) & !0xFFF,
+        writable,
+    });
+}
+
+#[allow(dead_code)]
+pub fn demand_anon_fault_count() -> u64 {
+    DEMAND_ANON_FAULTS.load(core::sync::atomic::Ordering::Relaxed)
+}
+
 pub fn cleanup_demand_maps(cr3: u64) {
     DEMAND_EXT2_MAPS.lock().retain(|m| m.cr3 != cr3);
+    DEMAND_ANON_RANGES.lock().retain(|m| m.cr3 != cr3);
     SIG_HANDLERS.lock().retain(|(c, _)| *c != cr3);
 }
 
@@ -153,6 +184,19 @@ pub fn clone_demand_maps(parent_cr3: u64, child_cr3: u64) {
         })
         .collect();
     maps.extend(cloned);
+    drop(maps);
+
+    let mut anon = DEMAND_ANON_RANGES.lock();
+    let cloned_anon: Vec<DemandAnonRange> = anon
+        .iter()
+        .filter(|m| m.cr3 == parent_cr3)
+        .copied()
+        .map(|mut m| {
+            m.cr3 = child_cr3;
+            m
+        })
+        .collect();
+    anon.extend(cloned_anon);
 }
 
 pub fn try_handle_demand_page_fault(fault_addr: u64) -> bool {
@@ -162,7 +206,26 @@ pub fn try_handle_demand_page_fault(fault_addr: u64) -> bool {
         let maps = DEMAND_EXT2_MAPS.lock();
         maps.iter().rev().find(|m| m.cr3 == cr3 && page >= m.start && page < m.end).cloned()
     };
-    let Some(m) = found else { return false; };
+    let Some(m) = found else {
+        // Fallback: check anonymous lazy mmap demand-paging ranges.
+        let anon_hit = DEMAND_ANON_RANGES
+            .lock()
+            .iter()
+            .rev()
+            .find(|m| m.cr3 == cr3 && page >= m.start && page < m.end)
+            .copied();
+        let Some(range) = anon_hit else { return false; };
+        if vmm::user_page_present(page) { return false; }
+        let Some(added) = vmm::map_user_range_in_cr3(cr3, page, 4096) else {
+            return false;
+        };
+        if !range.writable {
+            let _ = vmm::protect_user_range(cr3, page, 4096, false, vmm::nx_supported());
+        }
+        DEMAND_ANON_FAULTS.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
+        sched::with_current_mut(|p| p.pages_mapped += added);
+        return true;
+    };
     // Mapeia janela de 64 KB (16 paginas) por #PF para reduzir roundtrips de fault em 4x!
     let win_start = page;
     // A backwards fault must not overwrite relocated pages already in memory.
@@ -3633,6 +3696,137 @@ pub fn handle_syscall(regs: &mut SyscallRegs) -> i64 {
             -(38i64)
         }
     }
+}
+
+/// Per-PID syscall tracer (`strace`) for rapid Linux ABI debugging over serial.
+static STRACE_PID: AtomicU64 = AtomicU64::new(0);
+
+#[allow(dead_code)]
+pub fn set_strace_pid(pid: u64) -> Result<(), &'static str> {
+    let (uid, _) = sched::current_uid_gid();
+    if uid != 0 {
+        crate::subsystems::audit::record("PTRACE", sched::current_pid(), "Tentativa nao autorizada de strace");
+        return Err("EPERM");
+    }
+    STRACE_PID.store(pid, Ordering::Release);
+    Ok(())
+}
+
+/// Checks whether a target process is alive for `pidfd_open` / `pidfd_send_signal`.
+#[allow(dead_code)]
+pub fn pidfd_target_alive(target_pid: u64) -> bool {
+    sched::list_processes().iter().any(|p| p.pid == target_pid)
+}
+
+/// Unified symlink resolver consulting both RAM symlinks and VFS metadata symlinks.
+#[allow(dead_code)]
+pub fn resolve_symlink_any(cwd: &str, path: &str) -> Option<String> {
+    let key = symlink_key(cwd, path);
+    if let Some((_, tgt)) = RAM_SYMLINKS.lock().iter().find(|(k, _)| k == &key) {
+        return Some(tgt.clone());
+    }
+    vfs::read_symlink(&key)
+}
+
+/// Minimal `ptrace` permission gate restricting attach/peek to root (`uid == 0`).
+#[allow(dead_code)]
+pub fn ptrace_allowed(actor_uid: u32, target_pid: u64) -> bool {
+    if actor_uid == 0 {
+        return true;
+    }
+    crate::subsystems::audit::record("PTRACE", target_pid, "ptrace bloqueado para UID != 0");
+    false
+}
+
+/// Returns default Linux `rlimit64` `(cur, max)` bounds derived from `sched::ProcessLimits`.
+#[allow(dead_code)]
+pub fn default_rlimit(resource: u32) -> (u64, u64) {
+    let lim = sched::ProcessLimits::default();
+    match resource {
+        7 => (lim.max_fds as u64, lim.max_fds as u64), // RLIMIT_NOFILE
+        9 => ((lim.max_pages as u64) * 4096, (lim.max_pages as u64) * 4096), // RLIMIT_AS
+        _ => (u64::MAX, u64::MAX),
+    }
+}
+
+/// Per-process UTS hostname override registry for minimal `SYS_unshare(CLONE_NEWUTS)`.
+static UTS_OVERRIDES: Mutex<Vec<(u64, String)>> = Mutex::new(Vec::new());
+
+#[allow(dead_code)]
+pub fn set_uts_hostname(pid: u64, hostname: &str) {
+    let mut list = UTS_OVERRIDES.lock();
+    if let Some((_, h)) = list.iter_mut().find(|(p, _)| *p == pid) {
+        *h = String::from(hostname);
+    } else if list.len() < 64 {
+        list.push((pid, String::from(hostname)));
+    }
+}
+
+#[allow(dead_code)]
+pub fn get_uts_hostname(pid: u64) -> Option<String> {
+    UTS_OVERRIDES.lock().iter().find(|(p, _)| *p == pid).map(|(_, h)| h.clone())
+}
+
+/// Formats `/proc/<pid>/status` and `/proc/<pid>/statm` text snapshots for Linux tools (`htop`/`ps`).
+#[allow(dead_code)]
+pub fn proc_pid_status(pid: u64) -> Option<String> {
+    let p = sched::list_processes().into_iter().find(|proc_info| proc_info.pid == pid)?;
+    let vm_kb = p.pages_mapped.saturating_mul(4);
+    Some(format!(
+        "Name:\t{}\nState:\t{}\nTgid:\t{}\nPid:\t{}\nVmSize:\t{} kB\nVmRSS:\t{} kB\n",
+        p.name,
+        p.state.label(),
+        p.tgid,
+        p.pid,
+        vm_kb,
+        vm_kb
+    ))
+}
+
+#[allow(dead_code)]
+pub fn proc_pid_statm(pid: u64) -> Option<String> {
+    let p = sched::list_processes().into_iter().find(|proc_info| proc_info.pid == pid)?;
+    let pages = p.pages_mapped;
+    Some(format!("{} {} 0 0 0 0 0\n", pages, pages))
+}
+
+/// Minimal `AF_NETLINK` interface summary returning active IPv4/IPv6 addresses for glibc tools.
+#[allow(dead_code)]
+pub fn netlink_interface_summary() -> String {
+    if let Some(st) = net::status() {
+        format!(
+            "lo: 127.0.0.1/8\neth0: {}/24 ipv6={}\n",
+            net::format_ip(st.ip),
+            if st.ipv6_ok { net::format_ipv6(st.ipv6) } else { String::from("none") }
+        )
+    } else {
+        String::from("lo: 127.0.0.1/8\n")
+    }
+}
+
+#[allow(dead_code)]
+pub fn trace_syscall_if_enabled(pid: u64, nr: u64, a0: u64, a1: u64) {
+    let target = STRACE_PID.load(Ordering::Acquire);
+    if target != 0 && target == pid {
+        serial_println!("[STRACE pid={}] sys={}({:#x}, {:#x})", pid, nr, a0, a1);
+    }
+}
+
+/// Cooperative poll backoff helper to prevent busy-spin loops in GTK/Firefox.
+#[allow(dead_code)]
+pub fn should_yield_poll(has_ready: bool, elapsed_ticks: u64) -> bool {
+    !has_ready && elapsed_ticks < 5
+}
+
+/// Minimal `inotify` watch descriptor mapping onto `vfs::watch_dir()`.
+#[allow(dead_code)]
+pub fn inotify_register_path(path: &str) -> u64 {
+    vfs::watch_dir(path)
+}
+
+#[allow(dead_code)]
+pub fn inotify_has_event(watch_id: u64) -> bool {
+    vfs::poll_fs_change(watch_id)
 }
 
 pub fn format_reaped_report(res: &ReapedProc) -> String {

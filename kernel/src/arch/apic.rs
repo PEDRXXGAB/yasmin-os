@@ -1,4 +1,4 @@
-use core::sync::atomic::{AtomicU64, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use x86_64::instructions::port::Port;
 use x86_64::registers::model_specific::Msr;
 
@@ -15,6 +15,8 @@ const IOAPIC_DEFAULT_PHYS: u64 = 0xFEC0_0000;
 
 static LAPIC_VIRT: AtomicU64 = AtomicU64::new(0);
 static IOAPIC_VIRT: AtomicU64 = AtomicU64::new(0);
+static CALIBRATED_TICKS_10MS: AtomicU32 = AtomicU32::new(100_000);
+static TICKLESS_ACTIVE: AtomicBool = AtomicBool::new(false);
 
 #[inline]
 fn lapic_read(offset: u32) -> u32 {
@@ -116,6 +118,8 @@ pub fn init(ioapic_phys: u64) -> bool {
 
     // 3. Calibra e liga o Local APIC Timer em modo periodico a 100 Hz (Vetor 32)
     let ticks_10ms = calibrate_lapic_10ms();
+    CALIBRATED_TICKS_10MS.store(ticks_10ms, Ordering::Release);
+    TICKLESS_ACTIVE.store(false, Ordering::Release);
     lapic_write(0x3E0, 0x3);
     lapic_write(0x320, 0x2_0000 | (VECTOR_TIMER as u32));
     lapic_write(0x380, ticks_10ms);
@@ -136,4 +140,40 @@ pub fn init(ioapic_phys: u64) -> bool {
     }
 
     true
+}
+
+/// Switches LAPIC Timer into one-shot mode for up to `max_ms` while the CPU is completely idle.
+/// PS/2 keyboard/mouse and external IRQs continue to wake the CPU immediately from `HLT`.
+pub fn enter_tickless_idle(max_ms: u32) {
+    if LAPIC_VIRT.load(Ordering::Relaxed) == 0 {
+        return;
+    }
+    if TICKLESS_ACTIVE.swap(true, Ordering::AcqRel) {
+        return;
+    }
+    let base_10ms = CALIBRATED_TICKS_10MS.load(Ordering::Acquire).max(1_000);
+    let slices = (max_ms / 10).clamp(1, 50);
+    let count = base_10ms.saturating_mul(slices);
+    // LVT Timer: one-shot (bit 17 = 0), unmasked (bit 16 = 0), vector 32.
+    lapic_write(0x320, VECTOR_TIMER as u32);
+    lapic_write(0x380, count);
+}
+
+/// Restores the periodic 100 Hz LAPIC timer after waking from tickless idle.
+pub fn exit_tickless_idle() {
+    if LAPIC_VIRT.load(Ordering::Relaxed) == 0 {
+        return;
+    }
+    if !TICKLESS_ACTIVE.swap(false, Ordering::AcqRel) {
+        return;
+    }
+    let base_10ms = CALIBRATED_TICKS_10MS.load(Ordering::Acquire).max(1_000);
+    lapic_write(0x3E0, 0x3);
+    lapic_write(0x320, 0x2_0000 | (VECTOR_TIMER as u32));
+    lapic_write(0x380, base_10ms);
+}
+
+#[allow(dead_code)]
+pub fn is_tickless_idle() -> bool {
+    TICKLESS_ACTIVE.load(Ordering::Relaxed)
 }

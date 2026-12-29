@@ -649,8 +649,8 @@ impl Desktop {
         self.setup.busy = false;
         match res {
             Ok(report) => {
-                self.setup.password.clear();
-                self.setup.confirmation.clear();
+                crate::subsystems::vault_crypto::zeroize_string(&mut self.setup.password);
+                crate::subsystems::vault_crypto::zeroize_string(&mut self.setup.confirmation);
                 self.setup.progress_phase = "Concluído";
                 self.setup.progress_pct = 100;
                 self.setup.installed_summary = format!(
@@ -686,8 +686,8 @@ impl Desktop {
         self.local_user = self.setup.user.clone();
         self.user_name = self.local_user.clone();
         self.password_hash = hash;
-        self.setup.password.clear();
-        self.setup.confirmation.clear();
+        crate::subsystems::vault_crypto::zeroize_string(&mut self.setup.password);
+        crate::subsystems::vault_crypto::zeroize_string(&mut self.setup.confirmation);
         self.load_saved_theme_from_disk();
         self.welcome.startup = self.session_config.welcome;
         self.apply_setup_preferences();

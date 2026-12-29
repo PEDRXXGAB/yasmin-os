@@ -43,6 +43,20 @@ pub fn count() -> usize {
     AUDIT_LOG.lock().len()
 }
 
+/// Persists buffered security audit events to `C:\YASMIN\AUDIT.LOG` (bounded ring).
+#[allow(dead_code)]
+pub fn flush_to_disk() -> Result<usize, &'static str> {
+    let snapshot: Vec<AuditEvent> = AUDIT_LOG.lock().iter().cloned().collect();
+    let mut out = String::new();
+    for ev in &snapshot {
+        use core::fmt::Write;
+        let _ = writeln!(out, "{}|{}|{}|{}", ev.tick, ev.pid, ev.category, ev.detail);
+    }
+    let dir = crate::fs::fat32::directory("C:/YASMIN")?;
+    crate::fs::fat32::save_file_exact(dir, "AUDIT.LOG", out.as_bytes())?;
+    Ok(snapshot.len())
+}
+
 /// Constant-time SHA-256 hex digest verification for OTA images and packages.
 #[allow(dead_code)]
 pub fn verify_sha256_hex(bytes: &[u8], expected_hex: &str) -> bool {
@@ -69,4 +83,23 @@ pub fn verify_sha256_hex(bytes: &[u8], expected_hex: &str) -> bool {
         record("INTEGRITY", 0, "Falha de verificacao SHA-256");
     }
     ok
+}
+
+/// Parses a `C:\YASMIN\MANIFEST.SHA` file (`<sha256_hex>  <path>`) into `(path, digest_hex)` pairs.
+#[allow(dead_code)]
+pub fn parse_manifest_sha(raw: &str) -> Vec<(String, String)> {
+    let mut out = Vec::new();
+    for line in raw.lines() {
+        let t = line.trim();
+        if t.is_empty() || t.starts_with('#') {
+            continue;
+        }
+        let mut it = t.split_whitespace();
+        if let (Some(hex), Some(path)) = (it.next(), it.next()) {
+            if hex.len() == 64 && out.len() < 256 {
+                out.push((String::from(path), String::from(hex)));
+            }
+        }
+    }
+    out
 }

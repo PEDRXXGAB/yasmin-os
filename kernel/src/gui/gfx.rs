@@ -1,5 +1,144 @@
 /// Motor grafico 2D anti-aliased fiel ao Windows Vista Aero (zero float no loop critico!)
 
+/// Rectangle describing a modified framebuffer region for unified damage tracking.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[allow(dead_code)]
+pub struct DamageRect {
+    pub x: usize,
+    pub y: usize,
+    pub w: usize,
+    pub h: usize,
+}
+
+#[allow(dead_code)]
+impl DamageRect {
+    pub fn union(self, other: Self) -> Self {
+        let x0 = self.x.min(other.x);
+        let y0 = self.y.min(other.y);
+        let x1 = self.x.saturating_add(self.w).max(other.x.saturating_add(other.w));
+        let y1 = self.y.saturating_add(self.h).max(other.y.saturating_add(other.h));
+        Self { x: x0, y: y0, w: x1.saturating_sub(x0), h: y1.saturating_sub(y0) }
+    }
+}
+
+/// Unified damage tracker merging dirty rects before flushing to the GOP framebuffer.
+#[allow(dead_code)]
+pub struct DamageTracker {
+    dirty: Option<DamageRect>,
+}
+
+#[allow(dead_code)]
+impl DamageTracker {
+    pub const fn new() -> Self {
+        Self { dirty: None }
+    }
+
+    pub fn mark(&mut self, rect: DamageRect) {
+        if rect.w == 0 || rect.h == 0 {
+            return;
+        }
+        self.dirty = Some(match self.dirty {
+            Some(existing) => existing.union(rect),
+            None => rect,
+        });
+    }
+
+    pub fn take(&mut self) -> Option<DamageRect> {
+        self.dirty.take()
+    }
+}
+
+/// Delta-time helper keeping animations consistent across 25/50/100 Hz refresh rates.
+#[allow(dead_code)]
+pub fn frame_delta_ms(prev_tick: u64, now_tick: u64) -> u32 {
+    (now_tick.saturating_sub(prev_tick).saturating_mul(10)).clamp(1, 100) as u32
+}
+
+/// Integer cubic ease-out (`0..=255` input -> `0..=255` output).
+#[allow(dead_code)]
+#[inline]
+pub fn ease_out_cubic(t255: u32) -> u32 {
+    let inv = 255u32.saturating_sub(t255.min(255));
+    let cube = (inv * inv * inv) / (255 * 255);
+    255u32.saturating_sub(cube)
+}
+
+/// Unified window snap layout presets shared across Aero, Aurora, and Hyper.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[allow(dead_code)]
+pub enum SnapLayout {
+    LeftHalf,
+    RightHalf,
+    TwoThirdsLeft,
+    OneThirdRight,
+    TopLeft,
+    TopRight,
+    BottomLeft,
+    BottomRight,
+}
+
+#[allow(dead_code)]
+pub fn snap_rect(layout: SnapLayout, wx: usize, wy: usize, ww: usize, wh: usize) -> (usize, usize, usize, usize) {
+    let hw = ww / 2;
+    let hh = wh / 2;
+    let tw = (ww * 2) / 3;
+    let ow = ww.saturating_sub(tw);
+    match layout {
+        SnapLayout::LeftHalf => (wx, wy, hw, wh),
+        SnapLayout::RightHalf => (wx + hw, wy, ww - hw, wh),
+        SnapLayout::TwoThirdsLeft => (wx, wy, tw, wh),
+        SnapLayout::OneThirdRight => (wx + tw, wy, ow, wh),
+        SnapLayout::TopLeft => (wx, wy, hw, hh),
+        SnapLayout::TopRight => (wx + hw, wy, ww - hw, hh),
+        SnapLayout::BottomLeft => (wx, wy + hh, hw, wh - hh),
+        SnapLayout::BottomRight => (wx + hw, wy + hh, ww - hw, wh - hh),
+    }
+}
+
+/// Samples a wallpaper framebuffer slice and computes an average dominant accent RGB color.
+#[allow(dead_code)]
+pub fn extract_dominant_accent(pixels_rgb24: &[u32]) -> (u8, u8, u8) {
+    if pixels_rgb24.is_empty() {
+        return (108, 92, 231); // Yasmin default purple accent
+    }
+    let step = (pixels_rgb24.len() / 512).max(1);
+    let (mut sr, mut sg, mut sb, mut n) = (0u64, 0u64, 0u64, 0u64);
+    for &px in pixels_rgb24.iter().step_by(step) {
+        let r = (px >> 16) & 0xFF;
+        let g = (px >> 8) & 0xFF;
+        let b = px & 0xFF;
+        sr += r as u64;
+        sg += g as u64;
+        sb += b as u64;
+        n += 1;
+    }
+    if n == 0 {
+        (108, 92, 231)
+    } else {
+        ((sr / n) as u8, (sg / n) as u8, (sb / n) as u8)
+    }
+}
+
+/// Lightweight inline integer calculator (`a + b`, `a - b`, `a * b`, `a / b`) for global search.
+#[allow(dead_code)]
+pub fn evaluate_inline_calc(expr: &str) -> Option<i64> {
+    let clean = expr.trim();
+    for (op_ch, op_id) in [('+', 0u8), ('-', 1), ('*', 2), ('/', 3)] {
+        if let Some((lhs, rhs)) = clean.split_once(op_ch) {
+            let a: i64 = lhs.trim().parse().ok()?;
+            let b: i64 = rhs.trim().parse().ok()?;
+            return match op_id {
+                0 => a.checked_add(b),
+                1 => a.checked_sub(b),
+                2 => a.checked_mul(b),
+                3 if b != 0 => a.checked_div(b),
+                _ => None,
+            };
+        }
+    }
+    None
+}
+
 #[inline]
 pub fn pack_rgb24(r: u8, g: u8, b: u8) -> u32 {
     ((r as u32) << 16) | ((g as u32) << 8) | (b as u32)

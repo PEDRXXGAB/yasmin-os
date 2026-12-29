@@ -81,6 +81,63 @@ pub fn drive_d_info() -> Option<ExtraVolume> {
     DRIVE_D.lock().clone()
 }
 
+/// Parsed exFAT geometry needed for directory traversal and cluster R/W.
+#[derive(Clone, Copy, Debug)]
+#[allow(dead_code)]
+pub struct ExFatParams {
+    pub bytes_per_sector: u64,
+    pub sectors_per_cluster: u64,
+    pub fat_offset: u64,
+    pub cluster_heap_offset: u64,
+    pub root_dir_cluster: u32,
+    pub cluster_count: u32,
+}
+
+/// Reads core exFAT BPB parameters from the VBR at `part_lba`.
+#[allow(dead_code)]
+pub fn read_exfat_params(part_lba: u64) -> Option<ExFatParams> {
+    let mut vbr = [0u8; 512];
+    drivers::read_sectors(part_lba, 1, &mut vbr).ok()?;
+    if &vbr[3..11] != b"EXFAT   " {
+        return None;
+    }
+    let fat_offset = u32::from_le_bytes([vbr[80], vbr[81], vbr[82], vbr[83]]) as u64;
+    let cluster_heap_offset = u32::from_le_bytes([vbr[88], vbr[89], vbr[90], vbr[91]]) as u64;
+    let cluster_count = u32::from_le_bytes([vbr[92], vbr[93], vbr[94], vbr[95]]);
+    let root_dir_cluster = u32::from_le_bytes([vbr[96], vbr[97], vbr[98], vbr[99]]);
+    let bps_shift = vbr[108].clamp(9, 12);
+    let spc_shift = vbr[109].min(25u8.saturating_sub(bps_shift));
+    Some(ExFatParams {
+        bytes_per_sector: 1u64 << bps_shift,
+        sectors_per_cluster: 1u64 << spc_shift,
+        fat_offset,
+        cluster_heap_offset,
+        root_dir_cluster,
+        cluster_count,
+    })
+}
+
+/// Computes the absolute LBA for exFAT cluster `cluster` (>= 2).
+#[allow(dead_code)]
+pub fn exfat_cluster_lba(part_lba: u64, params: &ExFatParams, cluster: u32) -> Option<u64> {
+    if cluster < 2 || cluster >= params.cluster_count.saturating_add(2) {
+        return None;
+    }
+    let rel = (cluster as u64 - 2).checked_mul(params.sectors_per_cluster)?;
+    part_lba.checked_add(params.cluster_heap_offset)?.checked_add(rel)
+}
+
+/// Safely unmounts/ejects `D:\`, invalidating cached EXT2 metadata when applicable.
+#[allow(dead_code)]
+pub fn eject_drive_d() -> Result<ExtraVolume, &'static str> {
+    let vol = DRIVE_D.lock().take().ok_or("UNIDADE_D_NAO_MONTADA")?;
+    if vol.kind == ExtraFsKind::Ext2 {
+        super::ext2::invalidate_caches();
+    }
+    serial_println!("[FS] Unidade D:\\ desmontada com seguranca ('{}').", vol.label);
+    Ok(vol)
+}
+
 pub fn drive_d_summary() -> String {
     match DRIVE_D.lock().as_ref() {
         Some(v) => format!("D:\\ {} ({:?}, {} MB)", v.label, v.kind, v.size_mb),

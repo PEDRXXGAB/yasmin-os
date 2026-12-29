@@ -10,6 +10,28 @@ use crate::memory::vmm;
 const MAX_UACCESS_BYTES: usize = 16 * 1024 * 1024;
 const MAX_CSTR_BYTES: usize = 4096;
 
+struct SmapGuard(bool);
+
+impl SmapGuard {
+    #[inline]
+    fn enter() -> Self {
+        let active = crate::arch::smap_active();
+        if active {
+            unsafe { core::arch::asm!("stac", options(nostack, nomem)); }
+        }
+        Self(active)
+    }
+}
+
+impl Drop for SmapGuard {
+    #[inline]
+    fn drop(&mut self) {
+        if self.0 {
+            unsafe { core::arch::asm!("clac", options(nostack, nomem)); }
+        }
+    }
+}
+
 pub fn read_bytes(ptr: u64, len: usize) -> Option<Vec<u8>> {
     if len == 0 {
         return Some(Vec::new());
@@ -19,6 +41,7 @@ pub fn read_bytes(ptr: u64, len: usize) -> Option<Vec<u8>> {
     }
     let mut out = Vec::new();
     out.try_reserve_exact(len).ok()?;
+    let _smap = SmapGuard::enter();
     unsafe {
         out.extend_from_slice(core::slice::from_raw_parts(ptr as *const u8, len));
     }
@@ -32,6 +55,7 @@ pub fn write_bytes(ptr: u64, data: &[u8]) -> bool {
     if data.len() > MAX_UACCESS_BYTES || ptr == 0 || !vmm::user_range_ok(ptr, data.len(), true) {
         return false;
     }
+    let _smap = SmapGuard::enter();
     unsafe {
         core::ptr::copy_nonoverlapping(data.as_ptr(), ptr as *mut u8, data.len());
     }
@@ -55,7 +79,9 @@ pub fn read_cstr(ptr: u64, max: usize) -> Option<String> {
             }
             checked_page = page;
         }
+        let _smap = SmapGuard::enter();
         let c = unsafe { (addr as *const u8).read() };
+        drop(_smap);
         if c == 0 {
             return Some(String::from_utf8_lossy(&bytes).into_owned());
         }

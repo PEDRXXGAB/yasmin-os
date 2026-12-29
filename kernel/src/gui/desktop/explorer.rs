@@ -416,10 +416,10 @@ impl Desktop {
             self.redraw_all(sh);
             return true;
         }
-        let v = &mut self.explorer.view;
-        if !v.searching {
-            return false;
+        if !self.explorer.view.searching {
+            return self.explorer_selection_key(key, sh);
         }
+        let v = &mut self.explorer.view;
         match key {
             KeyEvent::Char(c) if !c.is_control() => {
                 if v.query.len() < 40 {
@@ -440,6 +440,42 @@ impl Desktop {
         self.redraw_all(sh);
         true
     }
+    fn explorer_selection_key(&mut self, key: KeyEvent, sh: &Shell) -> bool {
+        if !matches!(key, KeyEvent::Up | KeyEvent::Down) {
+            return false;
+        }
+
+        let layout = self.explorer_layout(self.rects[0]);
+        let explorer = &mut self.explorer;
+        let view = &mut explorer.view;
+        if view.visible.is_empty() || layout.rows == 0 {
+            return true;
+        }
+
+        let last = view.visible.len() - 1;
+        let selected = view
+            .selected
+            .and_then(|id| view.visible.iter().position(|&entry| entry == id));
+        let first_visible = (explorer.scroll_offset * layout.cols).min(last);
+        let next = match (key, selected) {
+            (KeyEvent::Up, Some(index)) if index >= layout.cols => index - layout.cols,
+            (KeyEvent::Down, Some(index)) if index / layout.cols < last / layout.cols => {
+                (index + layout.cols).min(last)
+            }
+            (_, Some(index)) => index,
+            (_, None) => first_visible,
+        };
+
+        view.selected = Some(view.visible[next]);
+        view.click_tick = 0;
+        view.hover = None;
+        let row = next / layout.cols;
+        let first_row_for_selection = (row + 1).saturating_sub(layout.rows);
+        explorer.scroll_offset = explorer.scroll_offset.clamp(first_row_for_selection, row);
+        self.redraw_all(sh);
+        true
+    }
+
     pub(super) fn explorer_title(&self) -> String {
         let name = self
             .explorer
@@ -1404,7 +1440,8 @@ impl Desktop {
             }
         } else if x >= l.list + l.width && x < l.list+l.width+16 && y >= l.top && y < l.foot {
             let max = l.limit(self.explorer.view.visible.len());
-            self.explorer.scroll_offset = (y - l.top) * (max + 1) / (l.foot - l.top);
+            let track = (l.foot - l.top).saturating_sub(1).max(1);
+            self.explorer.scroll_offset = (y - l.top) * max / track;
         } else if self.explorer.view.mode == 0 {
             for i in 0..3 {
                 if l.column(i).contains(x, y) {

@@ -10,6 +10,38 @@ struct NamedAcl { user: bool, id: u32, bits: u8 }
 struct Metadata { path: String, uid: u32, gid: u32, mode: u16, named: Vec<NamedAcl> }
 
 static META: Mutex<Vec<Metadata>> = Mutex::new(Vec::new());
+static USER_QUOTAS: Mutex<Vec<(u32, u64)>> = Mutex::new(Vec::new());
+
+/// Assigns a disk quota (bytes) to `uid` (`0` removes the quota limit).
+#[allow(dead_code)]
+pub fn set_user_quota(uid: u32, max_bytes: u64) {
+    let mut quotas = USER_QUOTAS.lock();
+    if max_bytes == 0 {
+        quotas.retain(|&(u, _)| u != uid);
+        return;
+    }
+    if let Some((_, limit)) = quotas.iter_mut().find(|(u, _)| *u == uid) {
+        *limit = max_bytes;
+    } else if quotas.len() < 64 {
+        quotas.push((uid, max_bytes));
+    }
+}
+
+/// Returns the configured disk quota in bytes for `uid`, if any.
+#[allow(dead_code)]
+pub fn user_quota_bytes(uid: u32) -> Option<u64> {
+    USER_QUOTAS.lock().iter().find(|(u, _)| *u == uid).map(|(_, q)| *q)
+}
+
+/// Returns `true` if adding `add_bytes` to `current_used` stays within `uid`'s quota.
+#[allow(dead_code)]
+pub fn check_user_quota(uid: u32, current_used: u64, add_bytes: u64) -> bool {
+    if uid == 0 {
+        return true;
+    }
+    let Some(limit) = user_quota_bytes(uid) else { return true; };
+    current_used.saturating_add(add_bytes) <= limit
+}
 
 fn same_path(a: &str, b: &str) -> bool { a.eq_ignore_ascii_case(b) }
 
@@ -95,8 +127,17 @@ pub fn metadata(path: &str, is_dir: bool, uid: u32, gid: u32) -> (u32, u32, u16)
         || path.eq_ignore_ascii_case("/DEV/SHM") || path.starts_with("/DEV/SHM/");
     if path.eq_ignore_ascii_case("/TMP") || path.eq_ignore_ascii_case("/VAR/TMP") || path.eq_ignore_ascii_case("/DEV/SHM") {
         (0, 0, 0o1777)
-    } else if user_space { (uid, gid, if is_dir { 0o755 } else { 0o644 }) }
-    else { (0, 0, if is_dir { 0o755 } else { 0o644 }) }
+    } else if user_space {
+        // Strict 0700 / 0600 isolation for per-user HOME/USERS directories.
+        let is_root_dir = path.eq_ignore_ascii_case("/HOME") || path.eq_ignore_ascii_case("/USERS");
+        if is_root_dir {
+            (0, 0, 0o755)
+        } else {
+            (uid, gid, if is_dir { 0o700 } else { 0o600 })
+        }
+    } else {
+        (0, 0, if is_dir { 0o755 } else { 0o644 })
+    }
 }
 
 pub fn sticky_allows(parent: &str, target: &str, uid: u32) -> bool {

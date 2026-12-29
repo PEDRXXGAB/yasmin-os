@@ -372,6 +372,75 @@ pub fn send_frame(frame: &[u8]) -> Result<(), &'static str> {
     Ok(())
 }
 
+const VIRTIO_NET_MODERN_DEVICE_ID: u16 = 0x1041;
+const PCI_CAP_ID_VENDOR_SPECIFIC: u8 = 0x09;
+const VIRTIO_PCI_CAP_COMMON_CFG: u8 = 1;
+const VIRTIO_PCI_CAP_NOTIFY_CFG: u8 = 2;
+const VIRTIO_PCI_CAP_ISR_CFG: u8 = 3;
+const VIRTIO_PCI_CAP_DEVICE_CFG: u8 = 4;
+
+/// Parsed PCI capability offsets for VirtIO 1.0 modern devices (`1AF4:1041`).
+#[derive(Clone, Copy, Debug, Default)]
+#[allow(dead_code)]
+pub struct VirtioModernCaps {
+    pub common_cfg: Option<(u8, u32, u32)>,
+    pub notify_cfg: Option<(u8, u32, u32, u32)>,
+    pub isr_cfg: Option<(u8, u32, u32)>,
+    pub device_cfg: Option<(u8, u32, u32)>,
+}
+
+/// Walks the PCI capability list of a VirtIO 1.0 modern device (`1AF4:1041`)
+/// to locate MMIO `common`, `notify`, `isr`, and `device` configuration regions.
+#[allow(dead_code)]
+pub fn scan_modern_caps(dev: &pci::PciDevice) -> VirtioModernCaps {
+    let mut caps = VirtioModernCaps::default();
+    let status = (pci::read_u32(dev.bus, dev.dev, dev.func, 0x04) >> 16) as u16;
+    if (status & (1 << 4)) == 0 {
+        return caps;
+    }
+    let mut ptr = (pci::read_u32(dev.bus, dev.dev, dev.func, 0x34) & 0xFC) as u8;
+    let mut steps = 0u8;
+    while ptr != 0 && steps < 48 {
+        steps += 1;
+        let dw0 = pci::read_u32(dev.bus, dev.dev, dev.func, ptr);
+        let cap_id = (dw0 & 0xFF) as u8;
+        let next = ((dw0 >> 8) & 0xFC) as u8;
+        if cap_id == PCI_CAP_ID_VENDOR_SPECIFIC {
+            let cfg_type = ((dw0 >> 24) & 0xFF) as u8;
+            let dw1 = pci::read_u32(dev.bus, dev.dev, dev.func, ptr + 4);
+            let bar = (dw1 & 0xFF) as u8;
+            let offset = pci::read_u32(dev.bus, dev.dev, dev.func, ptr + 8);
+            let length = pci::read_u32(dev.bus, dev.dev, dev.func, ptr + 12);
+            match cfg_type {
+                VIRTIO_PCI_CAP_COMMON_CFG => caps.common_cfg = Some((bar, offset, length)),
+                VIRTIO_PCI_CAP_NOTIFY_CFG => {
+                    let mult = pci::read_u32(dev.bus, dev.dev, dev.func, ptr + 16);
+                    caps.notify_cfg = Some((bar, offset, length, mult));
+                }
+                VIRTIO_PCI_CAP_ISR_CFG => caps.isr_cfg = Some((bar, offset, length)),
+                VIRTIO_PCI_CAP_DEVICE_CFG => caps.device_cfg = Some((bar, offset, length)),
+                _ => {}
+            }
+        }
+        ptr = next;
+    }
+    caps
+}
+
+/// Probes for a VirtIO 1.0 modern NIC (`1AF4:1041`) and logs its MMIO capability map.
+#[allow(dead_code)]
+pub fn probe_modern_device() -> Option<VirtioModernCaps> {
+    let dev = pci::devices_snapshot()
+        .into_iter()
+        .find(|d| d.vendor_id == 0x1AF4 && d.device_id == VIRTIO_NET_MODERN_DEVICE_ID)?;
+    let caps = scan_modern_caps(&dev);
+    serial_println!(
+        "[VIRTIO-NET] Modern 1.0 (1AF4:1041) encontrado: common={:?} notify={:?} dev={:?}",
+        caps.common_cfg, caps.notify_cfg, caps.device_cfg
+    );
+    Some(caps)
+}
+
 pub fn recv_frame() -> Option<Vec<u8>> {
     let mut guard = VIRTIO_NET.lock();
     let dev = guard.as_mut()?;

@@ -171,6 +171,46 @@ pub fn month_short(month: u8) -> &'static str {
     }
 }
 
+/// Converts Unix epoch seconds (e.g. from SNTP/NTP UDP 123) into a UTC `DateTime`.
+#[allow(dead_code)]
+pub fn datetime_from_unix_secs(unix_secs: u64) -> DateTime {
+    let secs_in_day = unix_secs % 86_400;
+    let mut days = unix_secs / 86_400;
+    let hour = (secs_in_day / 3_600) as u8;
+    let minute = ((secs_in_day % 3_600) / 60) as u8;
+    let second = (secs_in_day % 60) as u8;
+
+    let mut year: u16 = 1970;
+    loop {
+        let leap = year % 4 == 0 && (year % 100 != 0 || year % 400 == 0);
+        let ydays = if leap { 366 } else { 365 };
+        if days >= ydays {
+            days -= ydays;
+            year += 1;
+        } else {
+            break;
+        }
+    }
+    let mut month: u8 = 1;
+    loop {
+        let md = days_in_month(year, month) as u64;
+        if days >= md {
+            days -= md;
+            month += 1;
+        } else {
+            break;
+        }
+    }
+    DateTime {
+        year,
+        month,
+        day: (days + 1) as u8,
+        hour,
+        minute,
+        second,
+    }
+}
+
 /// Algoritmo de Sakamoto para dia da semana exato em qualquer data do calendario gregoriano
 pub fn weekday_pt(year: u16, month: u8, day: u8) -> &'static str {
     const T: [i32; 12] = [0, 3, 2, 5, 0, 3, 5, 1, 4, 6, 2, 4];

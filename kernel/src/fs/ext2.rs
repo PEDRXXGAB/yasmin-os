@@ -94,6 +94,58 @@ fn rd_u32(b: &[u8], off: usize) -> u32 {
     u32::from_le_bytes([b[off], b[off + 1], b[off + 2], b[off + 3]])
 }
 
+#[allow(dead_code)]
+pub struct Ext2Status {
+    pub block_size: usize,
+    pub blocks_count: u32,
+    pub inodes_count: u32,
+    pub memory_backed: bool,
+    pub writable: bool,
+}
+
+/// Returns geometry and backend status for the currently mounted EXT2 volume.
+#[allow(dead_code)]
+pub fn status() -> Option<Ext2Status> {
+    let guard = EXT2.lock();
+    let fs = guard.as_ref()?;
+    let memory_backed = matches!(fs.backend, Ext2Backend::Memory(_));
+    Some(Ext2Status {
+        block_size: fs.block_size,
+        blocks_count: fs.blocks_count,
+        inodes_count: fs.inodes_count,
+        memory_backed,
+        writable: !memory_backed,
+    })
+}
+
+/// Invalidates EXT2 block and inode caches (e.g. before unmount or after external write).
+#[allow(dead_code)]
+pub fn invalidate_caches() {
+    EXT2_BLOCK_CACHE.lock().clear();
+    EXT2_INODE_CACHE.lock().clear();
+    *EXT2_BLOCK_CURSOR.lock() = 0;
+}
+
+/// Writes a single disk block directly to a disk-backed EXT2 volume and invalidates cache.
+#[allow(dead_code)]
+pub fn write_block(block_num: u32, data: &[u8]) -> Result<(), &'static str> {
+    let guard = EXT2.lock();
+    let fs = guard.as_ref().ok_or("EXT2_NAO_MONTADO")?;
+    let Ext2Backend::Disk { part_lba } = fs.backend else {
+        return Err("EXT2_MEMORIA_SOMENTE_LEITURA");
+    };
+    if block_num == 0 || block_num >= fs.blocks_count || data.len() < fs.block_size {
+        return Err("EXT2_BLOCO_INVALIDO");
+    }
+    let sectors_per_block = (fs.block_size / 512) as u16;
+    let lba = part_lba.checked_add((block_num as u64).checked_mul(sectors_per_block as u64).ok_or("EXT2_OVERFLOW")?)
+        .ok_or("EXT2_OVERFLOW")?;
+    drivers::write_sectors(lba, sectors_per_block, &data[..fs.block_size])?;
+    drop(guard);
+    EXT2_BLOCK_CACHE.lock().retain(|(b, _)| *b != block_num);
+    Ok(())
+}
+
 impl Ext2Fs {
     fn read_block(&self, block_num: u32, out: &mut [u8]) -> bool {
         if block_num == 0 || block_num >= self.blocks_count || out.len() < self.block_size {

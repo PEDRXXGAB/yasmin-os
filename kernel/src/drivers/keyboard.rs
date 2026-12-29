@@ -56,6 +56,8 @@ pub enum KeyEvent {
 struct KeyboardState {
     shift: bool,
     caps: bool,
+    num_lock: bool,
+    scroll_lock: bool,
     alt: bool,
     ctrl: bool,
     win: bool,
@@ -74,6 +76,8 @@ impl KeyboardState {
         Self {
             shift: false,
             caps: false,
+            num_lock: false,
+            scroll_lock: false,
             alt: false,
             ctrl: false,
             win: false,
@@ -86,6 +90,11 @@ impl KeyboardState {
             head: 0,
             tail: 0,
         }
+    }
+
+    #[inline]
+    fn led_mask(&self) -> u8 {
+        (self.scroll_lock as u8) | ((self.num_lock as u8) << 1) | ((self.caps as u8) << 2)
     }
 
     fn push(&mut self, ev: KeyEvent) {
@@ -112,6 +121,28 @@ impl KeyboardState {
 }
 
 static KEYBOARD: Mutex<KeyboardState> = Mutex::new(KeyboardState::new());
+
+fn sync_ps2_leds(mask: u8) {
+    use x86_64::instructions::port::Port;
+    unsafe {
+        let mut status: Port<u8> = Port::new(0x64);
+        let mut data: Port<u8> = Port::new(0x60);
+        for _ in 0..10_000u32 {
+            if (status.read() & 0x02) == 0 {
+                break;
+            }
+            core::hint::spin_loop();
+        }
+        data.write(0xED); // Set/Reset LEDs command
+        for _ in 0..10_000u32 {
+            if (status.read() & 0x02) == 0 {
+                break;
+            }
+            core::hint::spin_loop();
+        }
+        data.write(mask & 0x07);
+    }
+}
 
 pub fn handle_scancode(sc: u8) {
     let mut kb = KEYBOARD.lock();
@@ -165,7 +196,27 @@ pub fn handle_scancode(sc: u8) {
         0xAA | 0xB6 => { kb.shift = false; return; }
         0x1D => { kb.ctrl = true; return; }
         0x9D => { kb.ctrl = false; return; }
-        0x3A => { kb.caps = !kb.caps; return; }
+        0x3A => {
+            kb.caps = !kb.caps;
+            let mask = kb.led_mask();
+            drop(kb);
+            sync_ps2_leds(mask);
+            return;
+        }
+        0x45 => {
+            kb.num_lock = !kb.num_lock;
+            let mask = kb.led_mask();
+            drop(kb);
+            sync_ps2_leds(mask);
+            return;
+        }
+        0x46 => {
+            kb.scroll_lock = !kb.scroll_lock;
+            let mask = kb.led_mask();
+            drop(kb);
+            sync_ps2_leds(mask);
+            return;
+        }
         0x38 => { kb.alt = true; return; }
         0xB8 => {
             kb.alt = false;

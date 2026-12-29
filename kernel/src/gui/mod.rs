@@ -1,5 +1,6 @@
 pub mod app_host;
 pub mod clipboard;
+pub mod cursor;
 pub mod desktop;
 pub mod font;
 pub mod gfx;

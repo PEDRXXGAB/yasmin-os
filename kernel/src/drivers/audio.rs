@@ -57,6 +57,78 @@ fn delay_loops(n: u32) {
 }
 
 static AUDIO_PROBE: spin::Mutex<(&str, &str)> = spin::Mutex::new(("ausente", "ausente"));
+/// Returns detected Intel HDA codec bitmask and count when HDA backend is active.
+#[allow(dead_code)]
+pub fn hda_codec_summary() -> Option<(u16, u32)> {
+    let guard = AUDIO.lock();
+    match guard.as_ref()?.backend {
+        AudioBackend::IntelHda { codecs, .. } => Some((codecs, codecs.count_ones())),
+        _ => None,
+    }
+}
+
+/// Per-application virtual audio stream descriptor for software PCM mixing.
+#[derive(Clone, Copy, Debug)]
+#[allow(dead_code)]
+pub struct AppAudioStream {
+    pub pid: u64,
+    pub volume: u8,
+    pub muted: bool,
+}
+
+static APP_AUDIO_STREAMS: Mutex<Vec<AppAudioStream>> = Mutex::new(Vec::new());
+
+/// Registers or updates per-app volume/mute state in the software audio mixer.
+#[allow(dead_code)]
+pub fn set_app_stream_volume(pid: u64, volume: u8, muted: bool) {
+    let vol = volume.min(100);
+    let mut list = APP_AUDIO_STREAMS.lock();
+    if let Some(s) = list.iter_mut().find(|s| s.pid == pid) {
+        s.volume = vol;
+        s.muted = muted;
+    } else if list.len() < 32 {
+        list.push(AppAudioStream { pid, volume: vol, muted });
+    }
+}
+
+/// Returns a snapshot of per-app audio mixer channels.
+#[allow(dead_code)]
+pub fn app_audio_streams() -> Vec<AppAudioStream> {
+    APP_AUDIO_STREAMS.lock().clone()
+}
+
+/// Saturating software mixer for two 16-bit signed PCM slices scaled by `gain_pct` (0..=100).
+#[allow(dead_code)]
+pub fn mix_pcm_i16(dst: &mut [i16], src: &[i16], gain_pct: u8) {
+    let gain = gain_pct.min(100) as i32;
+    let n = dst.len().min(src.len());
+    for i in 0..n {
+        let scaled = (src[i] as i32 * gain) / 100;
+        dst[i] = (dst[i] as i32 + scaled).clamp(i16::MIN as i32, i16::MAX as i32) as i16;
+    }
+}
+
+/// Minimal ALSA/Pulse-compatible PCM submission stub tracking per-PID stream volume.
+#[allow(dead_code)]
+pub fn alsa_pcm_write(pid: u64, pcm_i16_le: &[u8]) -> usize {
+    let vol = APP_AUDIO_STREAMS
+        .lock()
+        .iter()
+        .find(|s| s.pid == pid)
+        .map(|s| if s.muted { 0 } else { s.volume })
+        .unwrap_or(100);
+    if vol == 0 {
+        return pcm_i16_le.len();
+    }
+    pcm_i16_le.len() & !1
+}
+
+/// Minimal PulseAudio/PipeWire protocol greeting descriptor for Linux audio clients.
+#[allow(dead_code)]
+pub fn pulse_server_info() -> &'static str {
+    "YasminAudio (PulseCompat 16.0 / 48000Hz s16le 2ch)"
+}
+
 pub fn probe_result() -> (&'static str, &'static str) {
     *AUDIO_PROBE.lock()
 }

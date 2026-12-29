@@ -1,6 +1,90 @@
 use core::sync::atomic::{AtomicBool, AtomicPtr, AtomicU64, AtomicUsize, Ordering};
+use x86_64::registers::model_specific::Msr;
 
 use crate::serial_println;
+
+pub const MAX_CPUS: usize = 16;
+const IA32_KERNEL_GS_BASE: u32 = 0xC000_0102;
+
+#[repr(C, align(64))]
+pub struct PerCpuData {
+    pub cpu_id: AtomicUsize,
+    pub lapic_id: AtomicUsize,
+    pub online: AtomicBool,
+    pub idle_ticks: AtomicU64,
+    pub jobs_run: AtomicU64,
+    pub current_pid: AtomicU64,
+    pub kernel_rsp: AtomicU64,
+    pub user_rsp_scratch: AtomicU64,
+}
+
+impl PerCpuData {
+    const fn new() -> Self {
+        Self {
+            cpu_id: AtomicUsize::new(0),
+            lapic_id: AtomicUsize::new(0),
+            online: AtomicBool::new(false),
+            idle_ticks: AtomicU64::new(0),
+            jobs_run: AtomicU64::new(0),
+            current_pid: AtomicU64::new(0),
+            kernel_rsp: AtomicU64::new(0),
+            user_rsp_scratch: AtomicU64::new(0),
+        }
+    }
+}
+
+static PER_CPU: [PerCpuData; MAX_CPUS] = [const { PerCpuData::new() }; MAX_CPUS];
+
+fn bind_per_cpu_gs(slot: usize, lapic_id: u32) {
+    let idx = slot.min(MAX_CPUS - 1);
+    PER_CPU[idx].cpu_id.store(idx, Ordering::Relaxed);
+    PER_CPU[idx].lapic_id.store(lapic_id as usize, Ordering::Relaxed);
+    PER_CPU[idx].online.store(true, Ordering::Release);
+    let ptr = &PER_CPU[idx] as *const PerCpuData as u64;
+    let mut kgs = Msr::new(IA32_KERNEL_GS_BASE);
+    unsafe {
+        kgs.write(ptr);
+    }
+}
+
+#[allow(dead_code)]
+pub fn per_cpu(cpu_id: usize) -> Option<&'static PerCpuData> {
+    PER_CPU.get(cpu_id)
+}
+
+/// Read the logical CPU ID via `swapgs` when available, defaulting to 0 (BSP).
+#[allow(dead_code)]
+pub fn current_cpu_id() -> usize {
+    let kgs = unsafe { Msr::new(IA32_KERNEL_GS_BASE).read() };
+    if kgs == 0 {
+        return 0;
+    }
+    let ptr = kgs as *const PerCpuData;
+    unsafe { (*ptr).cpu_id.load(Ordering::Relaxed).min(MAX_CPUS - 1) }
+}
+
+/// Toggle `GS` and `IA32_KERNEL_GS_BASE` around a kernel closure that needs per-CPU access.
+#[allow(dead_code)]
+#[inline]
+pub fn with_swapgs<R>(f: impl FnOnce() -> R) -> R {
+    unsafe { core::arch::asm!("swapgs", options(nostack, preserves_flags)); }
+    let res = f();
+    unsafe { core::arch::asm!("swapgs", options(nostack, preserves_flags)); }
+    res
+}
+
+#[allow(dead_code)]
+pub fn cpu_load_snapshot() -> [(bool, u64, u64); MAX_CPUS] {
+    let mut out = [(false, 0u64, 0u64); MAX_CPUS];
+    for (i, slot) in out.iter_mut().enumerate() {
+        *slot = (
+            PER_CPU[i].online.load(Ordering::Relaxed),
+            PER_CPU[i].jobs_run.load(Ordering::Relaxed),
+            PER_CPU[i].idle_ticks.load(Ordering::Relaxed),
+        );
+    }
+    out
+}
 
 #[repr(C)]
 pub struct RawMpInfo {
@@ -93,30 +177,53 @@ fn startup_job(_cpu_id: u32, _arg: u64) {}
 unsafe extern "C" fn ap_entry(info: *const RawMpInfo) -> ! {
     crate::arch::enable_sse();
     let processor_id = if !info.is_null() { unsafe { (*info).processor_id } } else { 1 };
+    let lapic_id = if !info.is_null() { unsafe { (*info).lapic_id } } else { processor_id };
+    let slot = (processor_id as usize).min(MAX_CPUS - 1);
+    bind_per_cpu_gs(slot, lapic_id);
+
     let mut last_generation = AP_JOB_GENERATION.load(Ordering::Acquire);
+    let mut idle_spins: u32 = 0;
     ONLINE_CPUS.fetch_add(1, Ordering::SeqCst);
     loop {
         let generation = AP_JOB_GENERATION.load(Ordering::Acquire);
         if generation != last_generation {
             last_generation = generation;
+            idle_spins = 0;
             let f_addr = AP_JOB_FN.load(Ordering::Acquire);
             let arg = AP_JOB_ARG.load(Ordering::Acquire);
             if f_addr != 0 {
                 let f: fn(u32, u64) = unsafe { core::mem::transmute(f_addr as usize) };
+                PER_CPU[slot].jobs_run.fetch_add(1, Ordering::Relaxed);
                 f(processor_id, arg);
                 let done = AP_JOBS_DONE.fetch_add(1, Ordering::AcqRel) + 1;
                 if done >= AP_JOB_EXPECTED.load(Ordering::Acquire) {
                     AP_JOB_ACTIVE.store(false, Ordering::Release);
                 }
             }
+        } else {
+            idle_spins = idle_spins.saturating_add(1);
+            if idle_spins >= 256 {
+                PER_CPU[slot].idle_ticks.fetch_add(1, Ordering::Relaxed);
+                idle_spins = 0;
+                // AP idle low-power backoff: HLT when interrupts are enabled, else pause loop.
+                if x86_64::instructions::interrupts::are_enabled() {
+                    x86_64::instructions::hlt();
+                } else {
+                    for _ in 0..64 {
+                        core::hint::spin_loop();
+                    }
+                }
+            } else {
+                core::hint::spin_loop();
+            }
         }
-        core::hint::spin_loop();
     }
 }
 
 /// Acorda todos os nucleos secundarios (SMP) via protocolo Limine MP!
 pub fn init(mp_resp: *const RawMpResponse) {
     if mp_resp.is_null() {
+        bind_per_cpu_gs(0, 0);
         serial_println!("[SMP] Resposta MP indisponivel (modo 1 nucleo).");
         return;
     }
@@ -125,6 +232,7 @@ pub fn init(mp_resp: *const RawMpResponse) {
     let count = (resp.cpu_count as usize).clamp(1, 128);
     TOTAL_CPUS.store(count, Ordering::SeqCst);
     let bsp_id = resp.bsp_lapic_id;
+    bind_per_cpu_gs(0, bsp_id);
 
     if !resp.cpus.is_null() && count > 1 {
         let entry_addr = ap_entry as *const () as u64;

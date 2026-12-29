@@ -88,6 +88,7 @@ pub struct XhciController {
     db_base: u64,
     dcbaa_virt: u64,
     csz: usize,
+    max_ports: usize,
     cmd_ring: Ring,
     evt_phys: u64,
     evt_virt: u64,
@@ -576,6 +577,7 @@ pub fn init() -> usize {
         db_base,
         dcbaa_virt: dcbaa_v,
         csz,
+        max_ports,
         cmd_ring,
         evt_phys: evt_p,
         evt_virt: evt_v,
@@ -622,4 +624,43 @@ pub fn poll() {
 
 pub fn connected_hids() -> usize {
     XHCI_CTRL.lock().as_ref().map_or(0, |c| c.hids.len())
+}
+
+/// Scans xHCI root-hub `PORTSC` registers for Connect Status Change (`CSC`, bit 17)
+/// and returns `(port_index, connected)` pairs for USB hotplug handling.
+#[allow(dead_code)]
+pub fn poll_hotplug_events() -> Vec<(u8, bool)> {
+    let mut changes = Vec::new();
+    let Some(ref ctrl) = *XHCI_CTRL.lock() else {
+        return changes;
+    };
+    for p in 1..=ctrl.max_ports {
+        let off = 0x400 + ((p as u64) - 1) * 0x10;
+        let portsc = ctrl.op_read32(off);
+        const PORTSC_CSC: u32 = 1 << 17;
+        const PORTSC_CCS: u32 = 1 << 0;
+        if (portsc & PORTSC_CSC) != 0 {
+            let connected = (portsc & PORTSC_CCS) != 0;
+            // Write-1-to-clear CSC while preserving PP (bit 9).
+            ctrl.op_write32(off, (portsc & (1 << 9)) | PORTSC_CSC);
+            changes.push((p as u8, connected));
+        }
+    }
+    changes
+}
+
+/// Maps USB HID Consumer Control usage codes (Page 0x0C) to named multimedia actions.
+#[allow(dead_code)]
+pub fn map_hid_consumer_usage(usage: u16) -> Option<&'static str> {
+    match usage {
+        0x00E9 => Some("VOLUME_UP"),
+        0x00EA => Some("VOLUME_DOWN"),
+        0x00E2 => Some("VOLUME_MUTE"),
+        0x006F => Some("BRIGHTNESS_UP"),
+        0x0070 => Some("BRIGHTNESS_DOWN"),
+        0x00CD => Some("PLAY_PAUSE"),
+        0x00B5 => Some("NEXT_TRACK"),
+        0x00B6 => Some("PREV_TRACK"),
+        _ => None,
+    }
 }

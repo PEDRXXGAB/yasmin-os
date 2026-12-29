@@ -161,6 +161,89 @@ impl WlClient {
     }
 }
 
+/// Reports the Wayland protocol capability set advertised to Linux clients.
+#[allow(dead_code)]
+pub fn protocol_capabilities() -> &'static str {
+    "wl_compositor v4, wl_shm v1, xdg_wm_base v3, wl_seat v5, wl_output v2, wl_data_device_manager v3, wl_subcompositor v1, zxdg_decoration_manager_v1 v1 (server-side)"
+}
+
+/// Bidirectional clipboard bridge between Wayland `wl_data_device` and native `gui::clipboard`.
+#[allow(dead_code)]
+pub fn sync_clipboard_from_wayland(utf8_text: &str) {
+    crate::gui::clipboard::set_text(utf8_text);
+}
+
+#[allow(dead_code)]
+pub fn sync_clipboard_to_wayland() -> String {
+    crate::gui::clipboard::get_text()
+}
+
+/// Pending drag-and-drop file URI queue from native Explorer into Wayland clients.
+static DND_URI_QUEUE: Mutex<VecDeque<String>> = Mutex::new(VecDeque::new());
+
+#[allow(dead_code)]
+pub fn push_dnd_uri(uri: &str) {
+    let mut q = DND_URI_QUEUE.lock();
+    if q.len() >= 16 {
+        q.pop_front();
+    }
+    q.push_back(String::from(uri));
+}
+
+#[allow(dead_code)]
+pub fn pop_dnd_uri() -> Option<String> {
+    DND_URI_QUEUE.lock().pop_front()
+}
+
+/// Unified ABNT2 Unicode -> XKB keysym mapper for Wayland clients.
+#[allow(dead_code)]
+pub fn abnt2_char_to_xkb_keysym(ch: char) -> u32 {
+    match ch {
+        '\n' | '\r' => 0xFF0D,
+        '\t' => 0xFF09,
+        '\x08' => 0xFF08,
+        '\x1B' => 0xFF1B,
+        ' '..='~' => ch as u32,
+        // Latin-1 supplement (ç, ã, õ, á, é, í, ó, ú, â, ê, ô, à, etc.) maps 1:1 in XKB!
+        '\u{00A0}'..='\u{00FF}' => ch as u32,
+        _ => 0x0100_0000 | (ch as u32),
+    }
+}
+
+/// Viewport destination scaling state backing `wp_viewporter`.
+#[derive(Clone, Copy, Debug)]
+#[allow(dead_code)]
+pub struct WlViewport {
+    pub surface_id: u32,
+    pub dst_width: i32,
+    pub dst_height: i32,
+}
+
+/// Tracks active grabbed `xdg_popup` surface for automatic `Esc`/click-outside dismissal.
+static ACTIVE_POPUP_GRAB: Mutex<Option<u32>> = Mutex::new(None);
+
+#[allow(dead_code)]
+pub fn set_active_popup_grab(surface_id: Option<u32>) {
+    *ACTIVE_POPUP_GRAB.lock() = surface_id;
+}
+
+#[allow(dead_code)]
+pub fn dismiss_active_popup() -> Option<u32> {
+    ACTIVE_POPUP_GRAB.lock().take()
+}
+
+/// Builds a Wayland `wl_data_offer::offer` UTF-8 text payload synced from the native clipboard.
+#[allow(dead_code)]
+pub fn pending_clipboard_utf8_bytes() -> Vec<u8> {
+    sync_clipboard_to_wayland().into_bytes()
+}
+
+/// Converts a native ABNT2 character into `(xkb_keysym, pressed_flag)` for `wl_keyboard::key`.
+#[allow(dead_code)]
+pub fn format_wl_key_event(ch: char, pressed: bool) -> (u32, u32) {
+    (abnt2_char_to_xkb_keysym(ch), if pressed { 1 } else { 0 })
+}
+
 struct WaylandCompositor {
     next_id: usize,
     clients: Vec<WlClient>,
