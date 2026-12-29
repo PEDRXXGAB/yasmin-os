@@ -4,6 +4,7 @@ use alloc::vec::Vec;
 
 use super::{Desktop, DesktopShell, WindowId, WindowRect};
 use crate::fs::fat32;
+use crate::drivers::keyboard::KeyEvent;
 use crate::gui::{gfx, qoi};
 use crate::shell::Shell;
 
@@ -54,6 +55,9 @@ pub enum ContextAction {
     TaskbarNewWindow(WindowId),
     TaskbarCloseAll(WindowId),
     TaskbarRecent(usize),
+    ProductivityInsert(usize),
+    KeyboardLayout(bool),
+    Widget(usize),
     WindowMinimize(WindowId),
     WindowToggleMax(WindowId),
     WindowClose(WindowId),
@@ -87,6 +91,37 @@ pub struct AltTabState {
 }
 
 impl Desktop {
+    pub fn show_productivity_panel(&mut self, sh: &Shell) {
+        let mut items = alloc::vec![
+            ContextItem { label: String::from("😀  😄  😂  🥰  😊  👍  ❤️"), action: ContextAction::ProductivityInsert(0) },
+            ContextItem { label: String::from("©  ™  €  °  ±  →  ✓  §  •"), action: ContextAction::ProductivityInsert(1) },
+        ];
+        for (index, text) in crate::gui::clipboard::history().iter().enumerate() {
+            let label: String = text.chars().map(|c| if c.is_control() { ' ' } else { c }).take(28).collect();
+            items.push(ContextItem { label: format!("Recente: {}", label), action: ContextAction::PasteHistory(index) });
+        }
+        self.open_context_menu(self.width / 2, self.bar_y, items, sh);
+    }
+
+    pub fn show_keyboard_layout_menu(&mut self, sh: &Shell) {
+        let items = alloc::vec![
+            ContextItem { label: String::from(if self.keyboard_abnt2 { "✓ PT-BR (ABNT2)" } else { "PT-BR (ABNT2)" }), action: ContextAction::KeyboardLayout(true) },
+            ContextItem { label: String::from(if self.keyboard_abnt2 { "EN-US (Internacional)" } else { "✓ EN-US (Internacional)" }), action: ContextAction::KeyboardLayout(false) },
+        ];
+        self.open_context_menu(self.width.saturating_sub(270), self.bar_y, items, sh);
+    }
+
+    pub fn show_widgets_menu(&mut self, sh: &Shell) {
+        let items = alloc::vec![
+            ContextItem { label: String::from("Clima"), action: ContextAction::Widget(0) },
+            ContextItem { label: String::from("Calendário"), action: ContextAction::Widget(1) },
+            ContextItem { label: String::from("Notas"), action: ContextAction::Widget(2) },
+            ContextItem { label: String::from("Saúde do Sistema / Yasmin Guard"), action: ContextAction::Widget(3) },
+            ContextItem { label: String::from("Notícias"), action: ContextAction::Widget(4) },
+        ];
+        self.open_context_menu(8, self.bar_y, items, sh);
+    }
+
     pub fn open_snap_layouts(&mut self, id: WindowId, sh: &Shell) {
         let items = alloc::vec![
             ContextItem { label: String::from("Duas colunas 50/50"), action: ContextAction::SnapLayout(id, 0) },
@@ -412,7 +447,7 @@ impl Desktop {
                         }
                     } else if *id == WindowId::Notepad {
                         items.push(ContextItem {
-                            label: format!("Abrir arquivo recente: {}", self.notepad.filename),
+                            label: format!("Arquivo atual: {}", self.notepad.filename),
                             action: ContextAction::TaskbarNewWindow(WindowId::Notepad),
                         });
                     }
@@ -424,7 +459,8 @@ impl Desktop {
         }
 
         // 2. Clique direito dentro de uma janela visivel (Z-order frente -> tras)
-        let rev_order: Vec<WindowId> = self.z_order.iter().rev().copied().collect();
+        let (window_order, window_count) = self.snapshot_z_order();
+        let rev_order: Vec<WindowId> = window_order[..window_count].iter().rev().copied().collect();
         for id in rev_order {
             if self.minimized[id.index()] {
                 continue;
@@ -697,11 +733,8 @@ impl Desktop {
             }
             ContextAction::TaskbarNewWindow(id) => {
                 self.open_or_focus(id, sh);
-                if id == WindowId::Explorer {
+                if matches!(id, WindowId::Explorer | WindowId::Console) {
                     self.files_key(KeyEvent::NewTab, sh);
-                } else if id == WindowId::Notepad {
-                    self.notepad.load_file("NOVO.TXT", b"");
-                    self.redraw_all(sh);
                 }
             }
             ContextAction::TaskbarCloseAll(id) => {
@@ -712,6 +745,33 @@ impl Desktop {
                     self.open_or_focus(WindowId::Explorer, sh);
                     self.redraw_all(sh);
                 }
+            }
+            ContextAction::ProductivityInsert(index) => {
+                let text = match index {
+                    0 => "😀 😄 😂 🥰 😊 👍 ❤️",
+                    _ => "© ™ € ° ± → ✓ § •",
+                };
+                crate::gui::clipboard::set_text(text);
+                self.handle_clipboard_paste(sh);
+            }
+            ContextAction::KeyboardLayout(abnt2) => {
+                self.keyboard_abnt2 = abnt2;
+                crate::drivers::keyboard::set_abnt2(abnt2);
+                crate::set_language(!abnt2);
+                self.context_menu = None;
+                self.show_toast("Idioma e teclado", if abnt2 { "PT-BR (ABNT2)" } else { "EN-US (Internacional)" });
+                self.redraw_all(sh);
+            }
+            ContextAction::Widget(widget) => {
+                self.context_menu = None;
+                match widget {
+                    0 => { self.refresh_weather(); self.open_or_focus(WindowId::ClockApp, sh); }
+                    1 => self.open_or_focus(WindowId::CalendarApp, sh),
+                    2 => self.open_or_focus(WindowId::StickyNote, sh),
+                    3 => self.open_or_focus(WindowId::SysMonitor, sh),
+                    _ => { self.refresh_news_rss(); self.open_or_focus(WindowId::NewsApp, sh); }
+                }
+                self.redraw_all(sh);
             }
             ContextAction::OpenNotepad => {
                 if let Some(act) = self.try_launch_system_app("NOTEPAD.ELF") {

@@ -595,6 +595,10 @@ pub struct Desktop {
     pub timer_running: bool,
     pub timer_preset_secs: u64,
     pub timer_target_ticks: u64,
+    pub keyboard_abnt2: bool,
+    pub focus_active: bool,
+    pub focus_start_ticks: u64,
+    pub focus_saved_dnd: bool,
     pub weather_city: String,
     pub weather_text: String,
     pub wei_scores: [u8; 4],
@@ -917,6 +921,10 @@ impl Desktop {
             timer_running: false,
             timer_preset_secs: 30,
             timer_target_ticks: 0,
+            keyboard_abnt2: crate::drivers::keyboard::is_abnt2(),
+            focus_active: false,
+            focus_start_ticks: 0,
+            focus_saved_dnd: false,
             weather_city: String::from("Sao_Paulo"),
             weather_text: String::from("Sem leitura"),
             wei_scores: [64, 68, 62, 59],
@@ -2909,7 +2917,8 @@ impl Desktop {
         }
 
         // 4. Janelas abertas (Z-order frente -> tras)
-        let rev_order: Vec<WindowId> = self.z_order.iter().rev().copied().collect();
+        let (window_order, window_count) = self.snapshot_z_order();
+        let rev_order: Vec<WindowId> = window_order[..window_count].iter().rev().copied().collect();
         for id in rev_order {
             if self.minimized[id.index()] || self.win_workspace[id.index()] != self.active_workspace { continue; }
             let r = self.rects[id.index()];

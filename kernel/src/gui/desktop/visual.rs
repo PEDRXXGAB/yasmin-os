@@ -929,6 +929,11 @@ impl Desktop {
         true
     }
 
+    pub fn show_workspace_overview(&mut self, sh: &Shell) {
+        self.visual.overview = true;
+        self.redraw_all(sh);
+    }
+
     pub(super) fn click_workspace_overview(&mut self, x: usize, y: usize, sh: &Shell) -> bool {
         if !self.visual.overview {
             return false;

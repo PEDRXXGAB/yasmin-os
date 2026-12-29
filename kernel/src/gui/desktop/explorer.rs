@@ -7,7 +7,7 @@ use alloc::{format, string::String, vec, vec::Vec};
 
 #[derive(Clone, Default)]
 pub(super) struct View {
-    history: Vec<String>,
+    pub(super) history: Vec<String>,
     current: usize,
     query: String,
     searching: bool,

@@ -265,7 +265,7 @@ impl Desktop {
 
     pub(super) fn sync_taskbar_order(&mut self) {
         let previous = self.taskbar_order.len();
-        self.taskbar_order.retain(|id| self.z_order.contains(id));
+        self.taskbar_order.retain(|id| self.z_order.contains(id) || self.taskbar_pinned[id.index()]);
         if self.taskbar_order.len() != previous {
             self.taskbar_hover = None;
         }
