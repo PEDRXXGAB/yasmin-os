@@ -948,6 +948,85 @@ impl IdleAutoLock {
     }
 }
 
+/// WinRust-inspired efficiency mode for minimized Ring 3 windows:
+/// lowers MLFQ priority (`nice = 10`) while minimized and restores normal speed on focus.
+#[allow(dead_code)]
+pub fn set_window_efficiency_mode(win_slot: usize, minimized: bool) -> bool {
+    let target_pid = interrupts::without_interrupts(|| {
+        let sched = SCHED.lock();
+        sched.tasks[1..MAX_TASKS]
+            .iter()
+            .find(|t| t.win_slot == Some(win_slot) && !matches!(t.state, ProcState::Unused | ProcState::Zombie))
+            .map(|t| t.pid)
+    });
+    let Some(pid) = target_pid else { return false; };
+    set_nice(pid, if minimized { 10 } else { 0 })
+}
+
+/// System-wide performance profile (`Balanced`, `Game`, `Work`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u8)]
+#[allow(dead_code)]
+pub enum PerformanceProfile {
+    Balanced = 0,
+    Game = 1,
+    Work = 2,
+}
+
+static PERF_PROFILE: core::sync::atomic::AtomicU8 = core::sync::atomic::AtomicU8::new(0);
+
+#[allow(dead_code)]
+pub fn set_performance_profile(profile: PerformanceProfile) {
+    PERF_PROFILE.store(profile as u8, Ordering::Release);
+    crate::subsystems::audit::record("PERF", current_pid(), &format!("Perfil de desempenho -> {:?}", profile));
+}
+
+#[allow(dead_code)]
+pub fn performance_profile() -> PerformanceProfile {
+    match PERF_PROFILE.load(Ordering::Acquire) {
+        1 => PerformanceProfile::Game,
+        2 => PerformanceProfile::Work,
+        _ => PerformanceProfile::Balanced,
+    }
+}
+
+/// Purges clean VFS standby caches and returns the number of freed 4 KiB blocks.
+#[allow(dead_code)]
+pub fn purge_standby_caches() -> usize {
+    let freed = crate::fs::vfs::page_cache_purge_clean();
+    crate::subsystems::audit::record("PERF", current_pid(), &format!("Standby cache limpo ({} blocos)", freed));
+    freed
+}
+
+/// "What is slow" diagnostic report listing unresponsive windows, CPU/heap pressure, and profile.
+#[allow(dead_code)]
+pub fn diagnose_slowdowns() -> String {
+    let now = idt::ticks();
+    let hung: Vec<(u64, String)> = interrupts::without_interrupts(|| {
+        let sched = SCHED.lock();
+        sched.tasks[1..MAX_TASKS]
+            .iter()
+            .filter(|t| {
+                t.win_slot.is_some()
+                    && matches!(t.state, ProcState::Ready | ProcState::Running)
+                    && t.last_event_tick != 0
+                    && now.saturating_sub(t.last_event_tick) > 500
+            })
+            .map(|t| (t.pid, t.name.clone()))
+            .collect()
+    });
+    let mut out = format!(
+        "=== DIAGNÓSTICO DE DESEMPENHO ({:?}) ===\n{}\nJanelas sem resposta: {}\n",
+        performance_profile(),
+        system_health_summary(),
+        hung.len()
+    );
+    for (pid, name) in hung {
+        out.push_str(&format!("  - PID {} ({}) travada (>5s sem consumir eventos)\n", pid, name));
+    }
+    out
+}
+
 /// Builds a consolidated kernel health report (SMP, heap/slab, huge pages, VFS cache, runnable).
 #[allow(dead_code)]
 pub fn system_health_summary() -> String {

@@ -215,6 +215,15 @@ pub fn page_cache_invalidate(path: &str) {
     PAGE_CACHE.lock().retain(|e| e.path_hash != key);
 }
 
+/// Drops all clean (non-dirty) page cache blocks to reclaim standby memory immediately.
+#[allow(dead_code)]
+pub fn page_cache_purge_clean() -> usize {
+    let mut cache = PAGE_CACHE.lock();
+    let before = cache.len();
+    cache.retain(|e| e.dirty);
+    before.saturating_sub(cache.len())
+}
+
 #[allow(dead_code)]
 pub fn page_cache_stats() -> (usize, u64, u64, usize) {
     let cache = PAGE_CACHE.lock();
