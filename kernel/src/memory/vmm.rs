@@ -173,6 +173,7 @@ pub fn try_handle_cow_fault(fault_addr: u64) -> bool {
 }
 
 /// Minimum safe Ring 3 virtual address (protects low 64 KiB against NULL-deref exploits).
+#[allow(dead_code)]
 pub const MIN_USER_VADDR: u64 = 0x1_0000;
 
 /// Per-CR3 W^X exemption list for JIT engines (e.g. Firefox IonMonkey / JVM).

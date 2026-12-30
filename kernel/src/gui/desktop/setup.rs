@@ -731,6 +731,7 @@ struct Layout {
     w: usize,
     rail: usize,
     footer: usize,
+    #[allow(dead_code)]
     selection: [WindowRect; 8],
 }
 impl Layout {

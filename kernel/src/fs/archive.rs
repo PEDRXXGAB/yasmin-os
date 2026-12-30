@@ -5,6 +5,7 @@ use alloc::string::String;
 use alloc::vec::Vec;
 
 #[derive(Clone, Debug)]
+#[allow(dead_code)]
 pub struct ArchiveEntry {
     pub name: String,
     pub uncompressed_size: u64,

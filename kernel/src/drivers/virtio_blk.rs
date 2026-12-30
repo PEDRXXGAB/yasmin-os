@@ -14,6 +14,7 @@ const REG_BLK_CAPACITY_LO: u16 = 0x14;
 const REG_BLK_CAPACITY_HI: u16 = 0x18;
 
 #[derive(Clone, Copy, Debug)]
+#[allow(dead_code)]
 pub struct VirtioBlkInfo {
     pub bus: u8,
     pub dev: u8,

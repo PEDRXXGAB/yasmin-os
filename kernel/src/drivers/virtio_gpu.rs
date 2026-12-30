@@ -11,6 +11,7 @@ const VIRTIO_VENDOR: u16 = 0x1AF4;
 const VIRTIO_GPU_DEVICE_MODERN: u16 = 0x1050;
 
 #[derive(Clone, Copy, Debug)]
+#[allow(dead_code)]
 pub struct VirtioGpuInfo {
     pub bus: u8,
     pub dev: u8,

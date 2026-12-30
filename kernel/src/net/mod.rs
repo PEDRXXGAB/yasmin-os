@@ -107,6 +107,7 @@ const FW_INBOUND: u8 = 0;
 const FW_OUTBOUND: u8 = 1;
 
 #[derive(Clone)]
+#[allow(dead_code)]
 pub struct FirewallEvent {
     pub tick: u64,
     pub pid: u64,

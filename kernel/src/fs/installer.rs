@@ -199,6 +199,7 @@ pub struct InstallReport {
 }
 
 /// Install to existing FAT32 partitions. The partition table and other volumes are kept.
+#[allow(dead_code)]
 pub fn install_selected(system_lba: u64, efi_lba: u64, user: &str, config: &[u8]) -> Result<(), &'static str> {
     install_selected_with_progress(system_lba, efi_lba, user, config, |_, _| {})
         .map(|_| ())

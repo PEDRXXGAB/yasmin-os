@@ -762,9 +762,9 @@ impl Desktop {
         let ai_w = 512usize.min(work_w.saturating_sub(120));
         let ai_h = 326usize.min(bar_y.saturating_sub(68));
         rects[15] = WindowRect { x: 210usize.min(work_w.saturating_sub(ai_w)), y: 74, w: ai_w, h: ai_h };
-        let fw_w = 532usize.min(work_w.saturating_sub(120));
-        let fw_h = 318usize.min(bar_y.saturating_sub(68));
-        rects[16] = WindowRect { x: 196usize.min(work_w.saturating_sub(fw_w)), y: 82, w: fw_w, h: fw_h };
+        let fw_w = 556usize.min(work_w.saturating_sub(110));
+        let fw_h = 472usize.min(bar_y.saturating_sub(48));
+        rects[16] = WindowRect { x: 196usize.min(work_w.saturating_sub(fw_w)), y: 56, w: fw_w, h: fw_h };
         let ce_w = 576usize.min(work_w.saturating_sub(110));
         let ce_h = 368usize.min(bar_y.saturating_sub(64));
         rects[17] = WindowRect { x: 148usize.min(work_w.saturating_sub(ce_w)), y: 58, w: ce_w, h: ce_h };
@@ -1957,6 +1957,8 @@ impl Desktop {
         self.draw_tray_popup();
         self.draw_context_menu();
         self.draw_alt_tab_overlay();
+        self.draw_shell_switcher_overlay();
+        self.draw_perf_hud_overlay();
         self.draw_serenity_overlay();
         self.draw_extra_overlay();
         self.draw_dev_center_overlay();

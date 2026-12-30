@@ -119,6 +119,7 @@ pub fn format_mod_permission_prompt(m: &ModManifest) -> String {
 }
 
 #[derive(Clone, Copy, Debug)]
+#[allow(dead_code)]
 pub struct GuardStatus {
     pub wp: bool,
     pub smep: bool,

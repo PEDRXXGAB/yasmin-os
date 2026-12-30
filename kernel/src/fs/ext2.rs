@@ -34,6 +34,7 @@ struct Ext2Geometry {
     block_size: usize,
     blocks_count: u32,
     inodes_count: u32,
+    #[allow(dead_code)]
     blocks_per_group: u32,
     group_count: u32,
     inodes_per_group: u32,

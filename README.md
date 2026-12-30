@@ -7,7 +7,7 @@
 **Sem kernel Linux • Sem Windows NT • Sem Unix — com 3 Interfaces Oficiais (`Aero`, `Aurora`, `Hyper`) + Modo Tablet, Subsistema Win32 PE32+, Compatibilidade Linux ELF64 (`glibc` + `EXT2` + Wayland) e Instalador UEFI/GPT**
 
 <p>
-  <a href="https://github.com/PEDRXXGAB/yasmin-os/releases/tag/v1.0.0-rc.3.1"><img src="https://img.shields.io/badge/release-v1.0.0--rc.3.1-7c3aed?style=for-the-badge" alt="Release v1.0.0-rc.3.1"></a>
+  <a href="https://github.com/PEDRXXGAB/yasmin-os/releases/tag/v1.1.0"><img src="https://img.shields.io/badge/release-v1.1.0%20Guard-7c3aed?style=for-the-badge" alt="Release v1.1.0 Guard Edition"></a>
   <a href="https://github.com/PEDRXXGAB/yasmin-os/actions/workflows/build.yml"><img src="https://img.shields.io/github/actions/workflow/status/PEDRXXGAB/yasmin-os/build.yml?branch=main&style=for-the-badge&label=CI%20Build" alt="CI Build"></a>
   <img src="https://img.shields.io/badge/arch-x86__64%20(AMD64)-2563eb?style=for-the-badge" alt="AMD64">
   <img src="https://img.shields.io/badge/lang-Rust%20no__std-ea580c?style=for-the-badge" alt="Rust no_std">
@@ -44,6 +44,28 @@
 ---
 
 ## Galeria de Capturas
+
+### Novidades da `v1.1.0 — Guard Edition` (Capturas Reais QEMU)
+
+<table>
+  <tr>
+    <td width="33%" align="center">
+      <img src="docs/screenshots/yasmin-guard.png" alt="Yasmin Guard 1.0 + Routines" width="100%"><br>
+      <b>Yasmin Guard 1.0 &amp; Routines</b><br>
+      <sub>Perfis de Firewall, Lockdown de emergência, auditoria e automações <code>ROUTINES.INI</code>.</sub>
+    </td>
+    <td width="33%" align="center">
+      <img src="docs/screenshots/perf-hud.png" alt="HUD de Desempenho Win+G" width="100%"><br>
+      <b>HUD de Desempenho (<code>Win+G</code>)</b><br>
+      <sub>CPU, RAM, RX/TX, taxa real de hits do Slab Allocator, HugePages 2 MiB e PageCache.</sub>
+    </td>
+    <td width="33%" align="center">
+      <img src="docs/screenshots/shell-switcher.png" alt="Seletor Instantâneo Ctrl+Alt+S" width="100%"><br>
+      <b>Seletor de Interface (<code>Ctrl+Alt+S</code>)</b><br>
+      <sub>Troca instantânea entre Aero, Aurora, Hyper e Modo Tablet com prévia visual.</sub>
+    </td>
+  </tr>
+</table>
 
 ### Bootloader, Multitarefa & Experiência Aero
 
