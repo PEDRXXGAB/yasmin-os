@@ -554,12 +554,14 @@ impl Desktop {
 
                 let mut items = alloc::vec![
                     ContextItem { label: String::from("Nova Pasta (NOVA)"), action: ContextAction::ExplorerNewFolder },
-                    ContextItem { label: String::from("Abrir terminal nesta pasta"), action: ContextAction::ExplorerOpenTerminalHere(None) },
-                    ContextItem { label: String::from("Comparar com pasta anterior"), action: ContextAction::ExplorerCompareParent },
-                    ContextItem { label: String::from("Renomear arquivos em lote (BATCHnnn)"), action: ContextAction::ExplorerBatchRename },
                     ContextItem { label: String::from("Atualizar"), action: ContextAction::ExplorerRefresh },
                 ];
-                if self.file_clipboard.is_some(){items.push(ContextItem{label:"Colar arquivo aqui".into(),action:ContextAction::ExplorerPaste});}
+                if self.file_clipboard.is_some() {
+                    items.push(ContextItem { label: "Colar arquivo aqui".into(), action: ContextAction::ExplorerPaste });
+                }
+                items.push(ContextItem { label: String::from("Abrir terminal nesta pasta"), action: ContextAction::ExplorerOpenTerminalHere(None) });
+                items.push(ContextItem { label: String::from("Comparar com pasta anterior"), action: ContextAction::ExplorerCompareParent });
+                items.push(ContextItem { label: String::from("Renomear arquivos em lote (BATCHnnn)"), action: ContextAction::ExplorerBatchRename });
                 self.open_context_menu(mx, my, items, sh);
                 return None;
             }
