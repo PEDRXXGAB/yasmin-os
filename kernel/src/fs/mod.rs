@@ -1,3 +1,4 @@
+pub mod archive;
 pub mod deb;
 pub mod ext2;
 pub mod extra_fs;

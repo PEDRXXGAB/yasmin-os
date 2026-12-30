@@ -260,6 +260,7 @@ pub fn handle_scancode(sc: u8) {
         0x22 if kb.win => { kb.win_used = true; Some(KeyEvent::PerfHud) }
         0x1F if kb.ctrl && kb.alt => Some(KeyEvent::ShellSwitcher),
         0x1f if kb.win && kb.shift => { kb.win_used = true; Some(KeyEvent::Snip) }
+        0x1f if kb.win => { kb.win_used = true; Some(KeyEvent::WinR) }
         0x14 if kb.ctrl => Some(KeyEvent::NewTab),
         0x0f if kb.ctrl => Some(KeyEvent::NextTab),
         0x11 if kb.ctrl => Some(KeyEvent::CloseTab),

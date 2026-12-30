@@ -32,6 +32,7 @@ pub enum ContextAction {
     RemoveDesktopIcon(usize),
     RestoreDesktopIcons,
     ExplorerOpenEntry(usize),
+    ExplorerInspectArchive(usize),
     ExplorerInstallExe(usize),
     ExplorerCopyEntry(usize),
     ExplorerPaste,
@@ -163,6 +164,8 @@ impl Desktop {
             ContextItem { label: String::from("Desligar"), action: ContextAction::PowerUser(7) },
             ContextItem { label: String::from("Reiniciar"), action: ContextAction::PowerUser(8) },
             ContextItem { label: String::from("Suspender (S3)"), action: ContextAction::PowerUser(9) },
+            ContextItem { label: String::from("Ejetar D:\\ com segurança"), action: ContextAction::PowerUser(11) },
+            ContextItem { label: String::from("Modo Recuperação (fsck / OTA)"), action: ContextAction::PowerUser(12) },
             ContextItem { label: String::from("Área de Trabalho"), action: ContextAction::PowerUser(10) },
         ];
         self.open_context_menu(8, self.bar_y, items, sh);
@@ -513,6 +516,13 @@ impl Desktop {
                             });
                         }
                         if !entry.is_dir && entry.name != ".." {
+                            let lower = entry.name.to_ascii_lowercase();
+                            if lower.ends_with(".zip") || lower.ends_with(".tar.gz") || lower.ends_with(".tgz") {
+                                items.push(ContextItem {
+                                    label: format!("Explorar '{}'", entry.name),
+                                    action: ContextAction::ExplorerInspectArchive(idx),
+                                });
+                            }
                             items.push(ContextItem {
                                 label: format!("Copiar '{}'", entry.name),
                                 action: ContextAction::ExplorerCopyEntry(idx),
@@ -650,6 +660,16 @@ impl Desktop {
                 7 => return super::ClickAction::Shutdown,
                 8 => return super::ClickAction::Reboot,
                 9 => return super::ClickAction::Suspend,
+                11 => {
+                    match crate::fs::extra_fs::eject_drive_d() {
+                        Ok(v) => self.show_toast("Ejeção Segura", &format!("D:\\ ({}) ejetado com segurança!", v.label)),
+                        Err(e) => self.show_toast("Ejeção Segura", e),
+                    }
+                    self.redraw_all(sh);
+                }
+                12 => {
+                    let _ = self.execute_run_dialog("recovery", sh);
+                }
                 _ => {
                     self.toggle_show_desktop(sh);
                     self.context_menu = None;
@@ -928,6 +948,19 @@ impl Desktop {
                 self.explorer.refresh();
                 self.show_toast("Renomear em lote", &format!("{} arquivo(s) renomeado(s).", renamed));
                 self.redraw_all(sh);
+            }
+            ContextAction::ExplorerInspectArchive(idx) => {
+                if let Some(entry) = self.explorer.entries.get(idx).cloned() {
+                    let body = fat32::read_complete(&entry, 4 * 1024 * 1024)
+                        .map(|bytes| crate::fs::archive::format_archive_listing(&entry.name, &bytes))
+                        .unwrap_or_else(|e| format!("Falha ao ler '{}': {}", entry.name, e));
+                    self.dialog = Some(crate::subsystems::windows::WinMessageBox {
+                        title: format!("Conteúdo de {}", entry.name),
+                        text: body,
+                        flags: 0,
+                    });
+                    self.redraw_all(sh);
+                }
             }
             ContextAction::ExplorerOpenEntry(idx) => {
                 if let Some(entry) = self.explorer.entries.get(idx).cloned() {

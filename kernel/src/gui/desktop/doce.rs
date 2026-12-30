@@ -55,7 +55,71 @@ impl Desktop {
         self.run_last = String::from(raw.trim());
         // Fecha a caixa Executar ao lancar
         self.z_order.retain(|&w| w != WindowId::RunDialog);
+
+        // Busca Instantanea: Calculadora inline (`2+2`, `15*8`, etc.)
+        if let Some(val) = crate::gui::gfx::evaluate_inline_calc(&q) {
+            let msg = alloc::format!("{} = {}", raw.trim(), val);
+            crate::gui::clipboard::set_text(&alloc::format!("{}", val));
+            self.show_toast("Calculadora Rápida (copiado)", &msg);
+            self.redraw_all(sh);
+            return ClickAction::None;
+        }
+        // Busca Instantanea: `kill <pid_ou_nome>`
+        if let Some(arg) = q.strip_prefix("kill ") {
+            let target = arg.trim();
+            let pid = target.parse::<u64>().ok().or_else(|| {
+                crate::sched::list_processes()
+                    .into_iter()
+                    .find(|p| p.name.to_ascii_lowercase().contains(target))
+                    .map(|p| p.pid)
+            });
+            if let Some(p) = pid {
+                let ok = crate::sched::kill_pid(p);
+                self.show_toast("Busca Instantânea", if ok { "Processo encerrado." } else { "Falha ao encerrar processo." });
+            } else {
+                self.show_toast("Busca Instantânea", "Processo não encontrado.");
+            }
+            self.redraw_all(sh);
+            return ClickAction::None;
+        }
+
         match q.as_str() {
+            "guard" | "firewall" | "routines" | "seguranca" => { self.open_or_focus(WindowId::Firewall, sh); ClickAction::None }
+            "eject" | "ejetar" => {
+                match crate::fs::extra_fs::eject_drive_d() {
+                    Ok(v) => self.show_toast("Ejeção Segura", &alloc::format!("D:\\ ({}) ejetado!", v.label)),
+                    Err(e) => self.show_toast("Ejeção Segura", e),
+                }
+                self.redraw_all(sh);
+                ClickAction::None
+            }
+            "recovery" | "recuperacao" | "fsck" => {
+                let fsck = crate::fs::fat32::check_consistency().unwrap_or_else(|e| alloc::string::String::from(e));
+                self.dialog = Some(crate::subsystems::windows::WinMessageBox {
+                    title: "Modo Recuperação — Yasmin OS".into(),
+                    text: alloc::format!(
+                        "{}\n\nComandos rápidos (Win+R / Win+S):\n• fsck — Verificar FAT32\n• rollback — Voltar slot OTA anterior\n• resetconfig — Restaurar CONFIG.INI padrão",
+                        fsck
+                    ),
+                    flags: 0,
+                });
+                self.redraw_all(sh);
+                ClickAction::None
+            }
+            "rollback" => {
+                match crate::fs::installer::rollback_boot_slot() {
+                    Ok(slot) => self.show_toast("Rollback OTA", &alloc::format!("Boot configurado para slot {}.", slot)),
+                    Err(e) => self.show_toast("Rollback OTA", e),
+                }
+                self.redraw_all(sh);
+                ClickAction::None
+            }
+            "resetconfig" => {
+                let res = crate::fs::journal::atomic_save_file("C:/YASMIN", "CONFIG.INI", b"THEME=0\nDARK=0\n");
+                self.show_toast("Recuperação", if res.is_ok() { "CONFIG.INI restaurado com backup!" } else { "Falha ao restaurar CONFIG.INI" });
+                self.redraw_all(sh);
+                ClickAction::None
+            }
             "setup" | "oobe" => { self.reopen_setup(sh); ClickAction::None }
             "space" | "spaceanalyzer" | "analisador" | "serenity" => { self.open_serenity_tool(super::serenity_pack::SerenityTab::SpaceAnalyzer, sh); ClickAction::None }
             "crash" | "crashreporter" => { self.open_serenity_tool(super::serenity_pack::SerenityTab::CrashReporter, sh); ClickAction::None }
