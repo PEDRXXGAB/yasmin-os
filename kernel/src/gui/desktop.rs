@@ -1,4 +1,5 @@
 mod aero;
+mod app_picker;
 mod aurora;
 mod hyper;
 mod welcome;
@@ -648,6 +649,7 @@ pub struct Desktop {
     pub shell_switcher_open: bool,
     pub shell_switcher_sel: usize,
     pub perf_hud_open: bool,
+    app_picker: app_picker::AppPickerState,
     tablet: tablet::TabletState,
     calc_path: String,
     pub calc_cells: Vec<String>,
@@ -975,6 +977,7 @@ impl Desktop {
             shell_switcher_open: false,
             shell_switcher_sel: 0,
             perf_hud_open: false,
+            app_picker: app_picker::AppPickerState::default(),
             tablet: tablet::TabletState::default(),
             calc_path: "C:/YASMIN/PLANILHA.CSV".into(),
             calc_cells: v4::default_calc_cells(),
@@ -1920,6 +1923,7 @@ impl Desktop {
             self.draw_alt_tab_overlay();
             self.draw_shell_switcher_overlay();
             self.draw_perf_hud_overlay();
+            self.draw_app_picker_overlay();
             self.draw_serenity_overlay();
             self.draw_extra_overlay();
             self.draw_dev_center_overlay();
@@ -1959,6 +1963,7 @@ impl Desktop {
         self.draw_alt_tab_overlay();
         self.draw_shell_switcher_overlay();
         self.draw_perf_hud_overlay();
+        self.draw_app_picker_overlay();
         self.draw_serenity_overlay();
         self.draw_extra_overlay();
         self.draw_dev_center_overlay();

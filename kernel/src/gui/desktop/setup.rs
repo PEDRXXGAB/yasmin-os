@@ -555,6 +555,10 @@ impl Desktop {
             return;
         }
         self.startup_pending = false;
+        if !super::app_picker::has_completed_selection() {
+            self.app_picker.open = true;
+            self.welcome.startup = false;
+        }
         self.welcome.startup &= self.session_config.welcome;
         if !self.welcome.startup {
             self.z_order.retain(|id| *id != WindowId::SysMonitor);

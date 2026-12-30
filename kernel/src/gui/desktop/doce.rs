@@ -84,6 +84,7 @@ impl Desktop {
         }
 
         match q.as_str() {
+            "picker" | "apppicker" | "instalar" => { self.open_app_picker(sh); ClickAction::None }
             "guard" | "firewall" | "routines" | "seguranca" => { self.open_or_focus(WindowId::Firewall, sh); ClickAction::None }
             "eject" | "ejetar" => {
                 match crate::fs::extra_fs::eject_drive_d() {

@@ -282,6 +282,9 @@ pub unsafe extern "C" fn kmain() -> ! {
                 let _ = desktop.handle_lock_key(ev,&sh) || desktop.handle_oobe_key(ev,&sh);
                 continue;
             }
+            if desktop.handle_app_picker_key(ev, &sh) {
+                continue;
+            }
             if desktop.handle_shell_switcher_key(ev, &sh) {
                 continue;
             }
@@ -591,6 +594,9 @@ pub unsafe extern "C" fn kmain() -> ! {
             }
 
             if let Some((click_x,click_y))=desktop.route_aero_mouse(&ms,&sh) {
+                if desktop.handle_app_picker_click(click_x, click_y, &sh) {
+                    continue;
+                }
                 if desktop.handle_shell_switcher_click(click_x, click_y, &sh) {
                     continue;
                 }

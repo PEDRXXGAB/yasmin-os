@@ -30,6 +30,9 @@ subprocess.run(["cp", os.environ.get("YASMIN_DISK", "disk_c.img"), DISK], check=
 with open(f"{WORKDIR}/oobe.ini", "w") as f:
     f.write("DONE=1\nUSER=Pedro\nPASS=\nABNT2=1\nBOOTS=2\n")
 subprocess.run(["mcopy", "-o", "-i", f"{DISK}@@35M", f"{WORKDIR}/oobe.ini", "::/YASMIN/OOBE.CFG"], check=True)
+with open(f"{WORKDIR}/apps_sel.cfg", "w") as f:
+    f.write("DONE=1\n")
+subprocess.run(["mcopy", "-o", "-i", f"{DISK}@@35M", f"{WORKDIR}/apps_sel.cfg", "::/YASMIN/APPS_SEL.CFG"], check=True)
 # Fixtures somente no disco descartavel da VM.
 def put_fixture(dest, data):
     subprocess.run(["mcopy","-o","-i",f"{DISK}@@35M","-",dest],input=data,check=True)

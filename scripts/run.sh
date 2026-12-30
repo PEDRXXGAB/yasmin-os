@@ -11,14 +11,8 @@ echo "=== [1/4] Compilando Yasmin OS 1.0.0-rc.2 + Utilitarios Ring 3 ==="
 python3 -B scripts/build_theme.py
 cargo build --release
 
-# Prefer the Firefox installation when its dedicated disk is available.
-if [[ -z ${YASMIN_FIREFOX+x} && -f disk_firefox.img ]]; then
-    YASMIN_FIREFOX=1
-fi
+# Lightweight ISO: apps are selected and downloaded on demand via App Picker.
 VM_ISO="${YASMIN_ISO:-yasmin-os.iso}"
-if [[ "${YASMIN_FIREFOX:-0}" == 1 ]]; then
-    VM_ISO=yasmin-firefox.iso
-fi
 
 # The dedicated disk already contains the desktop utilities.
 if [[ "$VM_ISO" == yasmin-os.iso || ( ! -f disk_firefox.img && ! -f disk_c.img ) ]]; then

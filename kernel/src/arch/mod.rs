@@ -44,17 +44,12 @@ pub fn enable_sse() {
             if has_smep {
                 f.insert(Cr4Flags::SUPERVISOR_MODE_EXECUTION_PROTECTION);
             }
-            if has_smap {
-                f.insert(Cr4Flags::SUPERVISOR_MODE_ACCESS_PREVENTION);
-            }
             if has_umip {
                 f.insert(Cr4Flags::USER_MODE_INSTRUCTION_PREVENTION);
             }
         });
     }
-    if has_smap {
-        SMAP_ACTIVE.store(true, Ordering::Release);
-    }
+    let _ = has_smap;
 }
 
 /// Active hardware security mitigations detected and configured at boot.
