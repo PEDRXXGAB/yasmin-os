@@ -8,27 +8,31 @@ const IA32_KERNEL_GS_BASE: u32 = 0xC000_0102;
 
 #[repr(C, align(64))]
 pub struct PerCpuData {
+    // Fixos nos offsets 0 e 8 para acesso direto via `gs:[0]` / `gs:[8]` em `yasmin_syscall_entry`.
+    pub kernel_rsp: AtomicU64,
+    pub user_rsp_scratch: AtomicU64,
     pub cpu_id: AtomicUsize,
     pub lapic_id: AtomicUsize,
     pub online: AtomicBool,
     pub idle_ticks: AtomicU64,
     pub jobs_run: AtomicU64,
     pub current_pid: AtomicU64,
-    pub kernel_rsp: AtomicU64,
-    pub user_rsp_scratch: AtomicU64,
 }
+
+const _: () = assert!(core::mem::offset_of!(PerCpuData, kernel_rsp) == 0);
+const _: () = assert!(core::mem::offset_of!(PerCpuData, user_rsp_scratch) == 8);
 
 impl PerCpuData {
     const fn new() -> Self {
         Self {
+            kernel_rsp: AtomicU64::new(0),
+            user_rsp_scratch: AtomicU64::new(0),
             cpu_id: AtomicUsize::new(0),
             lapic_id: AtomicUsize::new(0),
             online: AtomicBool::new(false),
             idle_ticks: AtomicU64::new(0),
             jobs_run: AtomicU64::new(0),
             current_pid: AtomicU64::new(0),
-            kernel_rsp: AtomicU64::new(0),
-            user_rsp_scratch: AtomicU64::new(0),
         }
     }
 }
@@ -44,6 +48,27 @@ fn bind_per_cpu_gs(slot: usize, lapic_id: u32) {
     let mut kgs = Msr::new(IA32_KERNEL_GS_BASE);
     unsafe {
         kgs.write(ptr);
+    }
+}
+
+/// Garante que o BSP tenha `IA32_KERNEL_GS_BASE` apontando para `PER_CPU[0]`
+/// mesmo antes de `smp::init()` rodar (evita #GP/deref nula em `swapgs`).
+pub fn ensure_bsp_gs_bound() {
+    let cur = unsafe { Msr::new(IA32_KERNEL_GS_BASE).read() };
+    if cur == 0 {
+        bind_per_cpu_gs(0, 0);
+    }
+}
+
+/// Atualiza o `kernel_rsp` per-CPU da CPU logica atual (usado em `SYSCALL` via `gs:[0]`).
+#[inline]
+pub fn set_current_kernel_rsp(rsp0: u64) {
+    let kgs = unsafe { Msr::new(IA32_KERNEL_GS_BASE).read() };
+    if kgs != 0 {
+        let ptr = kgs as *const PerCpuData;
+        unsafe { (*ptr).kernel_rsp.store(rsp0, Ordering::Release); }
+    } else {
+        PER_CPU[0].kernel_rsp.store(rsp0, Ordering::Release);
     }
 }
 

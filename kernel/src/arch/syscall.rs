@@ -1,11 +1,10 @@
 use core::arch::global_asm;
 use core::cell::UnsafeCell;
-use core::sync::atomic::{AtomicU64, Ordering};
 use x86_64::VirtAddr;
 use x86_64::registers::model_specific::{Efer, EferFlags, LStar, SFMask, Star};
 use x86_64::registers::rflags::RFlags;
 
-use crate::arch::gdt;
+use crate::arch::{gdt, smp};
 use crate::serial_println;
 use crate::subsystems::{linux, windows};
 
@@ -14,12 +13,6 @@ struct SyscallStack(UnsafeCell<[u8; 4096 * 16]>);
 unsafe impl Sync for SyscallStack {}
 
 static SYSCALL_STACK: SyscallStack = SyscallStack(UnsafeCell::new([0; 4096 * 16]));
-
-#[unsafe(no_mangle)]
-static SYSCALL_KERNEL_RSP: AtomicU64 = AtomicU64::new(0);
-
-#[unsafe(no_mangle)]
-static SAVED_USER_RSP: AtomicU64 = AtomicU64::new(0);
 
 #[repr(C)]
 pub struct SyscallRegs {
@@ -45,12 +38,16 @@ global_asm!(
     r#"
 .global yasmin_syscall_entry
 yasmin_syscall_entry:
-    // Entrada nativa da instrucao AMD64 SYSCALL (CPL 3 -> CPL 0, IF=0, DF=0)
-    mov [rip + SAVED_USER_RSP], rsp
-    mov rsp, [rip + SYSCALL_KERNEL_RSP]
+    // Entrada nativa AMD64 SYSCALL (CPL 3 -> CPL 0, IF=0, DF=0).
+    // SMP-safe: usa PerCpuData via IA32_KERNEL_GS_BASE (gs:[0]=kernel_rsp, gs:[8]=user_rsp_scratch).
+    swapgs
+    mov qword ptr gs:[8], rsp
+    mov rsp, qword ptr gs:[0]
+    push qword ptr gs:[8]
+    // Restaura GS_BASE do usuario imediatamente para manter sched/ARCH_SET_GS/yasmin_fork_return intactos.
+    swapgs
 
-    // Salva todos os 16 registradores na pilha de kernel EXCLUSIVA do processo atual!
-    push qword ptr [rip + SAVED_USER_RSP]
+    // Salva os demais registradores na pilha de kernel EXCLUSIVA do processo atual!
     push rcx
     push r11
     push rbx
@@ -125,7 +122,7 @@ pub extern "C" fn rust_syscall_handler(regs: &mut SyscallRegs) -> i64 {
 
 #[inline]
 pub fn set_syscall_kernel_rsp(rsp0: u64) {
-    SYSCALL_KERNEL_RSP.store(rsp0, Ordering::Release);
+    smp::set_current_kernel_rsp(rsp0);
 }
 
 pub fn default_syscall_rsp() -> u64 {
@@ -137,6 +134,7 @@ pub fn init() {
     assert_eq!(sel.user_data.0, 0x1B);
     assert_eq!(sel.user_code.0, 0x23);
 
+    smp::ensure_bsp_gs_bound();
     set_syscall_kernel_rsp(default_syscall_rsp());
     unsafe {
         Efer::update(|flags| *flags |= EferFlags::SYSTEM_CALL_EXTENSIONS);
@@ -148,7 +146,7 @@ pub fn init() {
     SFMask::write(RFlags::INTERRUPT_FLAG | RFlags::DIRECTION_FLAG);
 
     serial_println!(
-        "[SYSCALL] AMD64 SYSCALL/SYSRET multitarefa ativo! (Ring 3 CS={:#x} SS={:#x})",
+        "[SYSCALL] AMD64 SYSCALL/SYSRET SMP-safe (swapgs per-CPU) ativo! (Ring 3 CS={:#x} SS={:#x})",
         sel.user_code.0, sel.user_data.0
     );
 }
