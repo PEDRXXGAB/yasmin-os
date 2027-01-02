@@ -2538,25 +2538,35 @@ pub fn handle_syscall(regs: &mut SyscallRegs) -> i64 {
             let target_fd = regs.rdx as i32;
             let mut g = eh.lock();
             if let vfs::OpenFileKind::Epoll { ref mut watches } = g.kind {
-                if op == 2 {
-                    watches.retain(|w| w.0 != target_fd);
-                } else if let Some(ev) = uaccess::read_bytes(regs.r10, 12) {
-                    let events = rd_u32(&ev, 0);
-                    let data = rd_u64(&ev, 4);
-                    watches.retain(|w| w.0 != target_fd);
-                    if watches.len() >= vfs::MAX_FDS { return -28; }
-                    watches.push((target_fd, events, data));
+                match op {
+                    2 => {
+                        watches.retain(|w| w.0 != target_fd);
+                        0
+                    }
+                    1 | 3 => {
+                        let Some(ev) = uaccess::read_bytes(regs.r10, 12) else { return EFAULT; };
+                        let events = rd_u32(&ev, 0);
+                        let data = rd_u64(&ev, 4);
+                        watches.retain(|w| w.0 != target_fd);
+                        if watches.len() >= vfs::MAX_FDS { return -28; }
+                        watches.push((target_fd, events, data));
+                        0
+                    }
+                    _ => EINVAL,
                 }
-                0
             } else {
                 EINVAL
             }
         }
-        232 | 281 => { // epoll_wait and epoll_pwait (same event layout)
-            // epoll_wait(epfd, events_out, maxevents, timeout_ms)
+        232 | 281 => { // epoll_wait(232) e epoll_pwait(281)
+            const EPOLLONESHOT: u32 = 1 << 30;
             let Some(eh) = sched::get_fd(regs.rdi as usize) else { return EBADF; };
             let out_ptr = regs.rsi;
-            let maxev = (regs.rdx as usize).min(32);
+            let maxev_i = regs.rdx as i32;
+            if maxev_i <= 0 { return EINVAL; }
+            let maxev = (maxev_i as usize).min(256);
+            if !vmm::user_range_ok(out_ptr, maxev * 12, true) { return EFAULT; }
+
             let watches = {
                 let g = eh.lock();
                 if let vfs::OpenFileKind::Epoll { ref watches } = g.kind {
@@ -2565,16 +2575,35 @@ pub fn handle_syscall(regs: &mut SyscallRegs) -> i64 {
                     return EINVAL;
                 }
             };
-            let wait_ms = {
-                let t = regs.r10 as i32;
-                if t == 0 { 0u64 } else if t < 0 { 50u64 } else { (t as u64).min(50) }
+
+            // epoll_pwait(epfd, events, maxevents, timeout, sigmask, sigsetsize)
+            let saved_sigmask = if regs.rax == 281 && regs.r8 != 0 {
+                if regs.r9 != 8 { return EINVAL; }
+                let Some(mb) = uaccess::read_bytes(regs.r8, 8) else { return EFAULT; };
+                let old = sched::current_sigmask();
+                sched::set_current_sigmask(rd_u64(&mb, 0));
+                Some(old)
+            } else {
+                None
             };
-            let start_ticks = idt::ticks();
-            let wait_ticks = (wait_ms / 10).max(u64::from(wait_ms > 0));
-            loop {
+
+            let timeout_ms = regs.r10 as i32;
+            let deadline = if timeout_ms == 0 {
+                Some(idt::ticks())
+            } else if timeout_ms < 0 {
+                None // espera infinita ate evento ou sinal
+            } else {
+                let wait_ticks = (timeout_ms as u64).div_ceil(10).max(1);
+                Some(idt::ticks().saturating_add(wait_ticks))
+            };
+            let tgid = sched::with_current_mut(|p| p.tgid).unwrap_or(0);
+
+            let result = loop {
                 let mut count = 0usize;
+                let mut oneshot_fired: Vec<i32> = Vec::new();
                 for &(fd, ev_mask, udata) in &watches {
                     if count >= maxev { break; }
+                    if ev_mask == 0 { continue; } // desarmado por EPOLLONESHOT
                     let mut reported = ev_mask & 5;
                     let ready = if let Some(fh) = sched::get_fd(fd as usize) {
                         let g = fh.lock();
@@ -2625,15 +2654,45 @@ pub fn handle_syscall(regs: &mut SyscallRegs) -> i64 {
                         let mut rec = [0u8; 12];
                         rec[0..4].copy_from_slice(&reported.to_le_bytes());
                         rec[4..12].copy_from_slice(&udata.to_le_bytes());
-                        let _ = uaccess::write_bytes(out_ptr + (count as u64) * 12, &rec);
+                        if !uaccess::write_bytes(out_ptr + (count as u64) * 12, &rec) {
+                            break EFAULT;
+                        }
+                        if (ev_mask & EPOLLONESHOT) != 0 {
+                            oneshot_fired.push(fd);
+                        }
                         count += 1;
                     }
                 }
-                if count > 0 || wait_ms == 0 || idt::ticks().saturating_sub(start_ticks) >= wait_ticks {
-                    return count as i64;
+                if !oneshot_fired.is_empty() {
+                    let mut g = eh.lock();
+                    if let vfs::OpenFileKind::Epoll { ref mut watches } = g.kind {
+                        for w in watches.iter_mut() {
+                            if oneshot_fired.contains(&w.0) {
+                                w.1 = 0;
+                            }
+                        }
+                    }
                 }
-                sched::sleep_current_ms(5);
+                if count > 0 {
+                    break count as i64;
+                }
+                if let Some(d) = deadline {
+                    if idt::ticks() >= d {
+                        break 0;
+                    }
+                }
+                // Verifica sinal pendente nao mascarado (-EINTR).
+                let unblocked = !sched::current_sigmask();
+                if tgid != 0 && PENDING_SIGNALS.lock().iter().any(|(t, m)| *t == tgid && (*m & unblocked) != 0) {
+                    break -4; // -EINTR
+                }
+                sched::sleep_current_ms(10);
+            };
+
+            if let Some(old) = saved_sigmask {
+                sched::set_current_sigmask(old);
             }
+            result
         }
 
         // SYS_memfd_create(name, flags) -> FD de memoria compartilhada para Wayland wl_shm!
