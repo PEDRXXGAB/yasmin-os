@@ -242,13 +242,44 @@ fn futex_wake_op(cr3: u64, uaddr: u64, uaddr2: u64, max_wake: usize, max_wake2: 
 }
 static RAM_SYMLINKS: Mutex<Vec<(String, String)>> = Mutex::new(Vec::new());
 
+const MAX_SYMLINKS: usize = 4096;
+
+struct InotifyWatch {
+    wd: i32,
+    vfs_watch_id: u64,
+    #[allow(dead_code)]
+    mask: u32,
+    path: String,
+}
+
+struct InotifyInstance {
+    handle_key: usize,
+    next_wd: i32,
+    watches: Vec<InotifyWatch>,
+}
+
+static INOTIFY_INSTANCES: Mutex<Vec<InotifyInstance>> = Mutex::new(Vec::new());
+
+fn inotify_fd_has_event(handle_key: usize) -> bool {
+    let watch_ids: Vec<u64> = {
+        let instances = INOTIFY_INSTANCES.lock();
+        let Some(inst) = instances.iter().find(|i| i.handle_key == handle_key) else {
+            return false;
+        };
+        inst.watches.iter().map(|w| w.vfs_watch_id).collect()
+    };
+    watch_ids.into_iter().any(vfs::poll_fs_change)
+}
+
 pub fn register_ram_symlink(linkpath: &str, target: &str) {
     let mut syms = RAM_SYMLINKS.lock();
     if let Some((_, v)) = syms.iter_mut().find(|(k, _)| k == linkpath) {
         *v = String::from(target);
-    } else if syms.len() < 128 {
+    } else if syms.len() < MAX_SYMLINKS {
         syms.push((String::from(linkpath), String::from(target)));
     }
+    drop(syms);
+    let _ = vfs::create_symlink(linkpath, target);
 }
 
 fn symlink_key(cwd: &str, path: &str) -> String {
@@ -2224,7 +2255,12 @@ pub fn handle_syscall(regs: &mut SyscallRegs) -> i64 {
             } else {
                 let cwd = sched::current_cwd();
                 let key = symlink_key(&cwd, &path);
-                let found = RAM_SYMLINKS.lock().iter().find(|(k, _)| k == &key).map(|(_, v)| v.clone());
+                let found = RAM_SYMLINKS
+                    .lock()
+                    .iter()
+                    .find(|(k, _)| k == &key)
+                    .map(|(_, v)| v.clone())
+                    .or_else(|| vfs::read_symlink(&key));
                 if let Some(target_s) = found {
                     let target = target_s.as_bytes();
                     let n = target.len().min(bufsiz);
@@ -2628,7 +2664,8 @@ pub fn handle_syscall(regs: &mut SyscallRegs) -> i64 {
                                 p.readers == 0 || (ev_mask & 4 != 0 && p.buf.len() < vfs::PIPE_CAPACITY)
                             }
                             vfs::OpenFileKind::EventFd { counter } => {
-                                if *counter.lock() == 0 { reported &= !1; }
+                                let hkey = alloc::sync::Arc::as_ptr(&fh) as usize;
+                                if *counter.lock() == 0 && !inotify_fd_has_event(hkey) { reported &= !1; }
                                 reported != 0
                             }
                             vfs::OpenFileKind::PosixTcpSocket { sock_id } => {
@@ -3798,11 +3835,17 @@ pub fn handle_syscall(regs: &mut SyscallRegs) -> i64 {
             let cwd = sched::current_cwd();
             let key = symlink_key(&cwd, &linkpath);
             let mut syms = RAM_SYMLINKS.lock();
-            if syms.iter().any(|(k, _)| k == &key) {
+            if syms.iter().any(|(k, _)| k == &key) || vfs::read_symlink(&key).is_some() {
                 return -17; // -EEXIST
             }
-            if syms.len() < 64 {
-                syms.push((key, target));
+            if syms.len() >= MAX_SYMLINKS {
+                return -28; // -ENOSPC
+            }
+            syms.push((key.clone(), target.clone()));
+            drop(syms);
+            if vfs::create_symlink(&key, &target).is_err() {
+                RAM_SYMLINKS.lock().retain(|(k, _)| k != &key);
+                return -28; // -ENOSPC
             }
             0
         }
@@ -3961,8 +4004,74 @@ pub fn handle_syscall(regs: &mut SyscallRegs) -> i64 {
             0
         }
 
-        // SYS_inotify_init(253) | 254 | 255 | 294 -> -ENOSYS silencioso (evita loop em EventFd)
-        252 | 253 | 254 | 255 | 294 => -38,
+        // SYS_inotify_init(253) | SYS_inotify_init1(294) — apoiado por vfs::watch_dir()
+        253 | 294 => {
+            if regs.rax == 294 {
+                let valid = 0x800u64 | 0x80000u64; // IN_NONBLOCK | IN_CLOEXEC
+                if (regs.rdi & !valid) != 0 {
+                    return EINVAL;
+                }
+            }
+            let h = vfs::create_eventfd(0);
+            let handle_key = alloc::sync::Arc::as_ptr(&h) as usize;
+            let Some(fd) = sched::alloc_fd(h) else { return EMFILE; };
+            let mut instances = INOTIFY_INSTANCES.lock();
+            if instances.len() >= 128 {
+                let _ = sched::set_fd(fd, None);
+                return -24; // -EMFILE
+            }
+            instances.push(InotifyInstance {
+                handle_key,
+                next_wd: 1,
+                watches: Vec::new(),
+            });
+            fd as i64
+        }
+        // SYS_inotify_add_watch(fd, pathname, mask)
+        254 => {
+            let Some(h) = sched::get_fd(regs.rdi as usize) else { return EBADF; };
+            let handle_key = alloc::sync::Arc::as_ptr(&h) as usize;
+            let Some(path) = uaccess::read_cstr(regs.rsi, 4096) else { return EFAULT; };
+            let mask = regs.rdx as u32;
+            let cwd = sched::current_cwd();
+            let full_path = symlink_key(&cwd, &path);
+            let mut instances = INOTIFY_INSTANCES.lock();
+            let Some(inst) = instances.iter_mut().find(|i| i.handle_key == handle_key) else {
+                return EINVAL;
+            };
+            if let Some(existing) = inst.watches.iter_mut().find(|w| w.path == full_path) {
+                existing.mask = mask;
+                return existing.wd as i64;
+            }
+            if inst.watches.len() >= 256 {
+                return -28; // -ENOSPC
+            }
+            let wd = inst.next_wd;
+            inst.next_wd = inst.next_wd.saturating_add(1);
+            let vfs_watch_id = vfs::watch_dir(&full_path);
+            inst.watches.push(InotifyWatch {
+                wd,
+                vfs_watch_id,
+                mask,
+                path: full_path,
+            });
+            wd as i64
+        }
+        // SYS_inotify_rm_watch(fd, wd)
+        255 => {
+            let Some(h) = sched::get_fd(regs.rdi as usize) else { return EBADF; };
+            let handle_key = alloc::sync::Arc::as_ptr(&h) as usize;
+            let wd = regs.rsi as i32;
+            let mut instances = INOTIFY_INSTANCES.lock();
+            let Some(inst) = instances.iter_mut().find(|i| i.handle_key == handle_key) else {
+                return EINVAL;
+            };
+            let before = inst.watches.len();
+            inst.watches.retain(|w| w.wd != wd);
+            if inst.watches.len() == before { EINVAL } else { 0 }
+        }
+        // SYS_migrate_pages / outros nao implementados
+        252 => -38,
         // SYS_statx(332)(dirfd, pathname, flags, mask, statxbuf)
         332 => {
             let dirfd = regs.rdi as i32;

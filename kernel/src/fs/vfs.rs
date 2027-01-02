@@ -250,7 +250,7 @@ pub fn create_symlink(link_path: &str, target: &str) -> Result<(), &'static str>
         *dst = String::from(target);
         return Ok(());
     }
-    if list.len() >= 256 {
+    if list.len() >= 4096 {
         return Err("LIMITE_SYMLINKS");
     }
     list.push((norm, String::from(target)));
