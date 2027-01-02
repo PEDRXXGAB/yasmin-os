@@ -162,4 +162,69 @@ mod tests {
         assert!(normalize_tar_path_safe("usr/bin/../../../tmp/x").is_none());
         assert!(normalize_tar_path_safe("usr\\bin\\x").is_none());
     }
+
+    #[test]
+    fn futex_deadline_and_bitset_semantics() {
+        fn parse_timespec_ticks(secs: i64, nsecs: i64) -> Option<u64> {
+            if secs < 0 || !(0..1_000_000_000).contains(&nsecs) {
+                return None;
+            }
+            let ms = (secs as u64)
+                .saturating_mul(1000)
+                .saturating_add((nsecs as u64).div_ceil(1_000_000));
+            Some(ms.div_ceil(10))
+        }
+        // Sem clamp de 500 ms: 2500 ms = 250 ticks (100 Hz)
+        assert_eq!(parse_timespec_ticks(2, 500_000_000), Some(250));
+        assert_eq!(parse_timespec_ticks(0, 0), Some(0));
+        assert!(parse_timespec_ticks(-1, 0).is_none());
+        assert!(parse_timespec_ticks(0, 1_000_000_000).is_none());
+
+        // Bitset matching
+        let waiter_bits = 0b0101u32;
+        assert_ne!(waiter_bits & 0b0100, 0);
+        assert_eq!(waiter_bits & 0b1010, 0);
+    }
+
+    #[test]
+    fn sigmask_protects_sigkill_and_sigstop() {
+        const SIG_UNBLOCKABLE: u64 = (1u64 << 8) | (1u64 << 18);
+        let apply = |old: u64, how: i32, set: u64| -> u64 {
+            let raw = match how {
+                0 => old | set,
+                1 => old & !set,
+                2 => set,
+                _ => old,
+            };
+            raw & !SIG_UNBLOCKABLE
+        };
+        let m = apply(0, 0, SIG_UNBLOCKABLE | (1 << 14));
+        assert_eq!(m & (1 << 8), 0);  // SIGKILL(9) nunca bloqueado
+        assert_eq!(m & (1 << 18), 0); // SIGSTOP(19) nunca bloqueado
+        assert_ne!(m & (1 << 14), 0); // SIGTERM(15) bloqueado
+        assert_eq!(apply(m, 1, 1 << 14), 0);
+    }
+
+    #[test]
+    fn epoll_timeout_and_oneshot_mask() {
+        const EPOLLONESHOT: u32 = 1 << 30;
+        let to_deadline = |now: u64, timeout_ms: i32| -> Option<u64> {
+            if timeout_ms == 0 {
+                Some(now)
+            } else if timeout_ms < 0 {
+                None
+            } else {
+                Some(now.saturating_add((timeout_ms as u64).div_ceil(10).max(1)))
+            }
+        };
+        assert_eq!(to_deadline(100, 0), Some(100));
+        assert_eq!(to_deadline(100, -1), None);
+        assert_eq!(to_deadline(100, 2000), Some(300)); // sem clamp de 50 ms
+
+        let mut watch_mask = 1u32 | EPOLLONESHOT;
+        if (watch_mask & EPOLLONESHOT) != 0 {
+            watch_mask = 0;
+        }
+        assert_eq!(watch_mask, 0);
+    }
 }
