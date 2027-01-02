@@ -139,6 +139,7 @@ pub struct TaskSlot {
     pub tgid: u64,
     pub last_error: u32,
     pub wake_pending: bool,
+    pub sigmask: u64,
     fds: Option<DescriptorTable>,
 }
 
@@ -181,6 +182,7 @@ impl TaskSlot {
             shared_cr3: false, helper_process: false, clear_tid:0, fs_base:0, gs_base:0, tgid:0,
             last_error: 0,
             wake_pending: false,
+            sigmask: 0,
             fds: None,
         }
     }
@@ -456,6 +458,7 @@ pub fn register_spawned_task(
             shared_cr3: false, helper_process: false, clear_tid:0, fs_base:0, gs_base:0, tgid:pid,
             last_error: 0,
             wake_pending: false,
+            sigmask: 0,
             fds: Some(Arc::new(Mutex::new(fds))),
         };
 
@@ -841,6 +844,21 @@ pub fn park_for_object(deadline: Option<u64>) {
     };
     if let Some(p) = plan {
         unsafe { execute_switch(p); }
+    }
+}
+
+pub fn current_sigmask() -> u64 {
+    let sched = SCHED.lock();
+    let cur = sched.current;
+    if cur == 0 { 0 } else { sched.tasks[cur].sigmask }
+}
+
+pub fn set_current_sigmask(mask: u64) {
+    const SIG_UNBLOCKABLE: u64 = (1u64 << 8) | (1u64 << 18); // SIGKILL(9), SIGSTOP(19)
+    let mut sched = SCHED.lock();
+    let cur = sched.current;
+    if cur != 0 {
+        sched.tasks[cur].sigmask = mask & !SIG_UNBLOCKABLE;
     }
 }
 
@@ -1484,6 +1502,7 @@ pub fn spawn_thread_for_current(tid: u64, entry_rip: u64, child_rsp: u64, fs_bas
         };
         let cmdline=sched.tasks[cur].cmdline.clone();
         let tgid=sched.tasks[cur].tgid;
+        let parent_sigmask = sched.tasks[cur].sigmask;
 
         let parent_kind = sched.tasks[cur].kind;
         let t = &mut sched.tasks[slot_idx];
@@ -1501,6 +1520,7 @@ pub fn spawn_thread_for_current(tid: u64, entry_rip: u64, child_rsp: u64, fs_bas
         t.clear_tid=clear_tid;
         t.last_error = 0;
         t.wake_pending = false;
+        t.sigmask = parent_sigmask;
         t.kstack_phys = kstack_phys;
         t.kstack_top = kstack_top;
         t.saved_krsp = init_krsp;

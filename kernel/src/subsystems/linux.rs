@@ -333,9 +333,11 @@ pub fn build_sig_ucontext_frame(sig: usize, fault_addr: u64, rip: u64, rsp: u64)
         return None;
     }
     let mut frame = [0u8; 512];
-    frame[0..8].copy_from_slice(&restorer.to_le_bytes());     // endereco de retorno -> rt_sigreturn
+    let saved_mask = sched::current_sigmask();
+    frame[0..8].copy_from_slice(&restorer.to_le_bytes());      // endereco de retorno -> rt_sigreturn
     frame[8..12].copy_from_slice(&(sig as i32).to_le_bytes()); // siginfo.si_signo
     frame[24..32].copy_from_slice(&fault_addr.to_le_bytes());  // siginfo.si_addr
+    frame[48..56].copy_from_slice(&saved_mask.to_le_bytes());  // sigmask salva para rt_sigreturn
     frame[208..216].copy_from_slice(&rsp.to_le_bytes());       // ucontext.uc_mcontext.gregs[RSP]
     frame[216..224].copy_from_slice(&rip.to_le_bytes());       // ucontext.uc_mcontext.gregs[RIP]
     if !uaccess::write_bytes(new_rsp, &frame) {
@@ -2313,8 +2315,64 @@ pub fn handle_syscall(regs: &mut SyscallRegs) -> i64 {
             }
             0
         }
-        // SYS_rt_sigprocmask(14) | SYS_rt_sigreturn(15) | SYS_alarm(37)
-        14 | 15 | 37 => 0,
+        // SYS_rt_sigprocmask(how, set, oldset, sigsetsize)
+        14 => {
+            let how = regs.rdi as i32;
+            let set_ptr = regs.rsi;
+            let oldset_ptr = regs.rdx;
+            let sigsetsize = regs.r10;
+            if sigsetsize != 8 {
+                return EINVAL;
+            }
+            let old_mask = sched::current_sigmask();
+            if oldset_ptr != 0 {
+                if !uaccess::write_bytes(oldset_ptr, &old_mask.to_le_bytes()) {
+                    return EFAULT;
+                }
+            }
+            if set_ptr != 0 {
+                let Some(bytes) = uaccess::read_bytes(set_ptr, 8) else {
+                    return EFAULT;
+                };
+                let set_val = rd_u64(&bytes, 0);
+                let new_mask = match how {
+                    0 => old_mask | set_val,  // SIG_BLOCK
+                    1 => old_mask & !set_val, // SIG_UNBLOCK
+                    2 => set_val,             // SIG_SETMASK
+                    _ => return EINVAL,
+                };
+                sched::set_current_sigmask(new_mask);
+            }
+            0
+        }
+        // SYS_rt_sigreturn() — restaura contexto e sigmask do frame criado por build_sig_ucontext_frame
+        15 => {
+            let frame_base = regs.user_rsp.saturating_sub(8);
+            if frame_base < 0x1000 || frame_base >= USER_ADDR_LIMIT {
+                return EFAULT;
+            }
+            let Some(frame) = uaccess::read_bytes(frame_base, 232) else {
+                return EFAULT;
+            };
+            let saved_mask = rd_u64(&frame, 48);
+            let saved_rax = rd_u64(&frame, 200);
+            let saved_rsp = rd_u64(&frame, 208);
+            let saved_rip = rd_u64(&frame, 216);
+            let saved_rflags = rd_u64(&frame, 224);
+            if saved_rip == 0 || saved_rip >= USER_ADDR_LIMIT || saved_rsp >= USER_ADDR_LIMIT {
+                return EFAULT;
+            }
+            sched::set_current_sigmask(saved_mask);
+            regs.rcx = saved_rip;
+            regs.user_rsp = saved_rsp;
+            if saved_rflags != 0 {
+                // Garante IF=1 em Ring 3 e limpa bits privilegiados.
+                regs.r11 = (saved_rflags & 0x0000_0000_003F_FFFF) | 0x200;
+            }
+            saved_rax as i64
+        }
+        // SYS_alarm(37)
+        37 => 0,
         // SYS_tgkill(tgid, tid, sig) | SYS_tkill(tid, sig)
         200 | 234 => {
             let (tgid, sig) = if regs.rax == 234 {
