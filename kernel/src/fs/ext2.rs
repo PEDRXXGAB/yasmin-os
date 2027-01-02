@@ -80,13 +80,18 @@ fn parse_geometry(sb: &[u8]) -> Option<Ext2Geometry> {
     })
 }
 
+use core::sync::atomic::{AtomicU64, Ordering};
+
 static EXT2: Mutex<Option<Ext2Fs>> = Mutex::new(None);
-// Cache de blocos EXT2 (512 x 4KB = 2 MB) + cache de inodes (128): acelera leitura de libs grandes (libxul.so / GTK3)!
+// Cache de blocos EXT2 (512 x 4KB = 2 MB) + cache de inodes (512): acelera leitura de libs grandes (libxul.so / GTK3)!
 static EXT2_BLOCK_CACHE: Mutex<Vec<(u32, Vec<u8>)>> = Mutex::new(Vec::new());
 static EXT2_BLOCK_CURSOR: Mutex<usize> = Mutex::new(0);
 static EXT2_INODE_CACHE: Mutex<Vec<Ext2Inode>> = Mutex::new(Vec::new());
+static EXT2_INODE_CURSOR: Mutex<usize> = Mutex::new(0);
+static EXT2_CACHE_HITS: AtomicU64 = AtomicU64::new(0);
+static EXT2_CACHE_MISSES: AtomicU64 = AtomicU64::new(0);
 const MAX_CACHED_BLOCKS: usize = 512;
-const MAX_CACHED_INODES: usize = 128;
+const MAX_CACHED_INODES: usize = 512;
 
 fn rd_u16(b: &[u8], off: usize) -> u16 {
     u16::from_le_bytes([b[off], b[off + 1]])
@@ -125,9 +130,21 @@ pub fn invalidate_caches() {
     EXT2_BLOCK_CACHE.lock().clear();
     EXT2_INODE_CACHE.lock().clear();
     *EXT2_BLOCK_CURSOR.lock() = 0;
+    *EXT2_INODE_CURSOR.lock() = 0;
 }
 
-/// Writes a single disk block directly to a disk-backed EXT2 volume and invalidates cache.
+/// Returns `(cached_blocks, cached_inodes, hits, misses)` for EXT2 cache diagnostics.
+#[allow(dead_code)]
+pub fn cache_stats() -> (usize, usize, u64, u64) {
+    (
+        EXT2_BLOCK_CACHE.lock().len(),
+        EXT2_INODE_CACHE.lock().len(),
+        EXT2_CACHE_HITS.load(Ordering::Relaxed),
+        EXT2_CACHE_MISSES.load(Ordering::Relaxed),
+    )
+}
+
+/// Writes a single disk block directly to a disk-backed EXT2 volume with write-through caching.
 #[allow(dead_code)]
 pub fn write_block(block_num: u32, data: &[u8]) -> Result<(), &'static str> {
     let guard = EXT2.lock();
@@ -135,15 +152,30 @@ pub fn write_block(block_num: u32, data: &[u8]) -> Result<(), &'static str> {
     let Ext2Backend::Disk { part_lba } = fs.backend else {
         return Err("EXT2_MEMORIA_SOMENTE_LEITURA");
     };
-    if block_num == 0 || block_num >= fs.blocks_count || data.len() < fs.block_size {
+    let block_size = fs.block_size;
+    if block_num == 0 || block_num >= fs.blocks_count || data.len() < block_size {
         return Err("EXT2_BLOCO_INVALIDO");
     }
-    let sectors_per_block = (fs.block_size / 512) as u16;
+    let sectors_per_block = (block_size / 512) as u16;
     let lba = part_lba.checked_add((block_num as u64).checked_mul(sectors_per_block as u64).ok_or("EXT2_OVERFLOW")?)
         .ok_or("EXT2_OVERFLOW")?;
-    drivers::write_sectors(lba, sectors_per_block, &data[..fs.block_size])?;
+    drivers::write_sectors(lba, sectors_per_block, &data[..block_size])?;
     drop(guard);
-    EXT2_BLOCK_CACHE.lock().retain(|(b, _)| *b != block_num);
+
+    let owned = data[..block_size].to_vec();
+    let mut cache = EXT2_BLOCK_CACHE.lock();
+    if let Some((_, entry)) = cache.iter_mut().find(|(b, _)| *b == block_num) {
+        *entry = owned;
+    } else if cache.len() < MAX_CACHED_BLOCKS {
+        cache.push((block_num, owned));
+    } else {
+        let mut cur = EXT2_BLOCK_CURSOR.lock();
+        let slot = *cur % MAX_CACHED_BLOCKS;
+        *cur = cur.wrapping_add(1);
+        cache[slot] = (block_num, owned);
+    }
+    // Se algum inode morar neste bloco, invalida o cache de inodes para consistencia.
+    EXT2_INODE_CACHE.lock().clear();
     Ok(())
 }
 
@@ -237,10 +269,17 @@ impl Ext2Fs {
             raw_blocks,
         };
         let mut ic = EXT2_INODE_CACHE.lock();
-        if ic.len() >= MAX_CACHED_INODES {
-            ic.swap_remove(0);
+        if let Some(existing) = ic.iter_mut().find(|e| e.ino == ino) {
+            *existing = inode.clone();
+        } else if ic.len() < MAX_CACHED_INODES {
+            ic.push(inode.clone());
+        } else {
+            let mut cur = EXT2_INODE_CURSOR.lock();
+            let slot = *cur % MAX_CACHED_INODES;
+            *cur = cur.wrapping_add(1);
+            ic[slot] = inode.clone();
         }
-        ic.push(inode.clone());
+        EXT2_CACHE_MISSES.fetch_add(1, Ordering::Relaxed);
         Some(inode)
     }
 
@@ -252,6 +291,7 @@ impl Ext2Fs {
             let cache = EXT2_BLOCK_CACHE.lock();
             if let Some((_, data)) = cache.iter().rev().find(|(id, _)| *id == block) {
                 if data.len() == self.block_size {
+                    EXT2_CACHE_HITS.fetch_add(1, Ordering::Relaxed);
                     return rd_u32(data, index * 4);
                 }
             }
