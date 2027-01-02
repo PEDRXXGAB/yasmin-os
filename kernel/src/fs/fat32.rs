@@ -616,15 +616,51 @@ impl Fat32Volume {
         Ok(())
     }
 
+    /// Remove recursivamente uma pasta e todo o seu conteudo (com limite de profundidade).
+    #[allow(dead_code)]
+    pub fn delete_tree(&self, parent_cluster: u32, name: &str) -> Result<(), &'static str> {
+        if name == "." || name == ".." || name.is_empty() {
+            return Err("NOME INVALIDO");
+        }
+        self.delete_tree_inner(parent_cluster, name, 0)
+    }
+
+    fn delete_tree_inner(&self, parent_cluster: u32, name: &str, depth: usize) -> Result<(), &'static str> {
+        if depth > 32 {
+            return Err("PROFUNDIDADE MAXIMA");
+        }
+        let (raw, _) = format_83_name(name, false)?;
+        let Some((loc, mut ent)) = self.find_slot(parent_cluster, &raw)? else {
+            return Err("ARQUIVO NAO ENCONTRADO");
+        };
+        let is_dir = ent[11] & 0x10 != 0;
+        let first = ((rd_u16(&ent, 20) as u32) << 16) | (rd_u16(&ent, 26) as u32);
+        if is_dir && first >= 2 {
+            let children = self.list_dir(first);
+            for child in children {
+                if child.name == "." || child.name == ".." {
+                    continue;
+                }
+                self.delete_tree_inner(first, &child.name, depth + 1)?;
+            }
+        }
+        ent[0] = 0xE5;
+        self.write_slot(&loc, &ent)?;
+        if first >= 2 {
+            self.free_chain(first);
+        }
+        Ok(())
+    }
+
     pub fn rename_file(&self, parent_cluster: u32, old_name: &str, new_name: &str) -> Result<(), &'static str> {
+        if old_name == "." || old_name == ".." || new_name == "." || new_name == ".." {
+            return Err("NOME INVALIDO");
+        }
         let (old_raw, _) = format_83_name(old_name, false)?;
         let (new_raw, _) = format_83_name(new_name, false)?;
         let Some((old_loc, mut entry)) = self.find_slot(parent_cluster, &old_raw)? else {
             return Err("ARQUIVO NAO ENCONTRADO");
         };
-        if entry[11] & 0x10 != 0 {
-            return Err("PASTA NAO SUPORTADA");
-        }
         if old_raw != new_raw && self.find_slot(parent_cluster, &new_raw)?.is_some() {
             return Err("NOME JA EXISTE");
         }
