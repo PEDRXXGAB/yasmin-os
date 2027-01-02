@@ -1,0 +1,21 @@
+{
+  "llvm-target": "x86_64-unknown-linux-musl",
+  "data-layout": "e-m:e-p270:32:32-p271:32:32-p272:64:64-i64:64-i128:128-f80:128-n8:16:32:64-S128",
+  "arch": "x86_64",
+  "target-endian": "little",
+  "target-pointer-width": "64",
+  "target-c-int-width": "32",
+  "os": "linux",
+  "env": "musl",
+  "vendor": "yasmin",
+  "linker-flavor": "gnu-lld",
+  "linker": "rust-lld",
+  "panic-strategy": "abort",
+  "crt-static-default": true,
+  "has-thread-local": true,
+  "disable-redzone": false,
+  "features": "+sse,+sse2,+mmx",
+  "code-model": "small",
+  "relocation-model": "static",
+  "executables": true
+}
