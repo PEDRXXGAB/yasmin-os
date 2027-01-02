@@ -464,6 +464,8 @@ pub fn register_spawned_task(
 
         ACTIVE_USER_PROCS.fetch_add(1, Ordering::Relaxed);
         crate::subsystems::pledge::inherit(parent_pid, pid);
+        let target_cpu = crate::arch::smp::least_loaded_cpu();
+        crate::arch::smp::enqueue_task_cpu(target_cpu, pid);
         Ok(pid)
     })
 }
@@ -540,6 +542,18 @@ fn pick_next_locked(sched: &mut Scheduler, prefer_desktop: bool) -> Option<usize
         return Some(0);
     }
 
+    // 1. Tenta consumir da runqueue per-CPU local ou via work-stealing.
+    let cpu = crate::arch::smp::current_cpu_id();
+    let candidate_pid = crate::arch::smp::pop_task_cpu(cpu)
+        .or_else(|| crate::arch::smp::steal_task_for(cpu).map(|(_, pid)| pid));
+    if let Some(pid) = candidate_pid {
+        if let Some(idx) = (1..MAX_TASKS).find(|&i| sched.tasks[i].pid == pid && sched.tasks[i].state == ProcState::Ready) {
+            sched.rr_cursor = 1 + (idx % (MAX_TASKS - 1));
+            return Some(idx);
+        }
+    }
+
+    // 2. Fallback MLFQ + Round-Robin classico (garante que nenhuma tarefa Ready fique parada).
     let start = sched.rr_cursor.clamp(1, MAX_TASKS - 1);
     for prio in [TaskPriority::High, TaskPriority::Normal, TaskPriority::Low] {
         for step in 0..(MAX_TASKS - 1) {
@@ -900,6 +914,7 @@ pub fn exit_current(exit_code: i64) -> ! {
 
     // Fecha FDs fora do lock do escalonador: da flush em arquivos FAT32 e sinaliza EOF nos pipes!
     drop(closed_fds);
+    crate::arch::smp::remove_task_from_runqueues(pid);
     if clear_tid != 0 {
         crate::subsystems::linux::futex_wake_addr(cr3_phys, clear_tid, 1);
     }

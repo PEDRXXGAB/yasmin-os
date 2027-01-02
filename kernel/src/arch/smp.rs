@@ -1,9 +1,11 @@
 use core::sync::atomic::{AtomicBool, AtomicPtr, AtomicU64, AtomicUsize, Ordering};
+use spin::Mutex;
 use x86_64::registers::model_specific::Msr;
 
 use crate::serial_println;
 
 pub const MAX_CPUS: usize = 16;
+pub const RUNQ_CAP: usize = 32;
 const IA32_KERNEL_GS_BASE: u32 = 0xC000_0102;
 
 #[repr(C, align(64))]
@@ -17,6 +19,7 @@ pub struct PerCpuData {
     pub idle_ticks: AtomicU64,
     pub jobs_run: AtomicU64,
     pub current_pid: AtomicU64,
+    pub work_stolen: AtomicU64,
 }
 
 const _: () = assert!(core::mem::offset_of!(PerCpuData, kernel_rsp) == 0);
@@ -33,8 +36,224 @@ impl PerCpuData {
             idle_ticks: AtomicU64::new(0),
             jobs_run: AtomicU64::new(0),
             current_pid: AtomicU64::new(0),
+            work_stolen: AtomicU64::new(0),
         }
     }
+}
+
+/// Fila FIFO per-CPU de tamanho fixo (sem alocacoes em heap) para balanceamento SMP.
+pub struct CpuRunQueue {
+    buf: [u64; RUNQ_CAP],
+    head: usize,
+    tail: usize,
+    len: usize,
+}
+
+impl CpuRunQueue {
+    const fn new() -> Self {
+        Self {
+            buf: [0; RUNQ_CAP],
+            head: 0,
+            tail: 0,
+            len: 0,
+        }
+    }
+
+    fn contains(&self, pid: u64) -> bool {
+        for i in 0..self.len {
+            let idx = (self.head + i) % RUNQ_CAP;
+            if self.buf[idx] == pid {
+                return true;
+            }
+        }
+        false
+    }
+
+    fn push(&mut self, pid: u64) -> bool {
+        if pid == 0 || self.len >= RUNQ_CAP || self.contains(pid) {
+            return false;
+        }
+        self.buf[self.tail] = pid;
+        self.tail = (self.tail + 1) % RUNQ_CAP;
+        self.len += 1;
+        true
+    }
+
+    fn pop_front(&mut self) -> Option<u64> {
+        if self.len == 0 {
+            return None;
+        }
+        let pid = self.buf[self.head];
+        self.head = (self.head + 1) % RUNQ_CAP;
+        self.len -= 1;
+        Some(pid)
+    }
+
+    /// Rouba a tarefa mais antiga (FIFO) da vitima em work-stealing.
+    fn steal_back(&mut self) -> Option<u64> {
+        if self.len <= 1 {
+            return None;
+        }
+        self.tail = (self.tail + RUNQ_CAP - 1) % RUNQ_CAP;
+        self.len -= 1;
+        Some(self.buf[self.tail])
+    }
+
+    fn remove(&mut self, pid: u64) {
+        if self.len == 0 {
+            return;
+        }
+        let mut kept = [0u64; RUNQ_CAP];
+        let mut n = 0usize;
+        for i in 0..self.len {
+            let v = self.buf[(self.head + i) % RUNQ_CAP];
+            if v != pid {
+                kept[n] = v;
+                n += 1;
+            }
+        }
+        self.buf = kept;
+        self.head = 0;
+        self.tail = n;
+        self.len = n;
+    }
+}
+
+static PER_CPU_RUNQ: [Mutex<CpuRunQueue>; MAX_CPUS] = [const { Mutex::new(CpuRunQueue::new()) }; MAX_CPUS];
+
+/// Fila de trabalho paralela per-CPU para APs (work-stealing de compute jobs).
+struct ApWorkItem {
+    func: u64,
+    arg: u64,
+}
+
+struct ApWorkQueue {
+    items: [ApWorkItem; 16],
+    head: usize,
+    tail: usize,
+    len: usize,
+}
+
+impl ApWorkQueue {
+    const fn new() -> Self {
+        Self {
+            items: [const { ApWorkItem { func: 0, arg: 0 } }; 16],
+            head: 0,
+            tail: 0,
+            len: 0,
+        }
+    }
+
+    fn push(&mut self, func: fn(u32, u64), arg: u64) -> bool {
+        if self.len >= 16 {
+            return false;
+        }
+        self.items[self.tail] = ApWorkItem {
+            func: func as usize as u64,
+            arg,
+        };
+        self.tail = (self.tail + 1) % 16;
+        self.len += 1;
+        true
+    }
+
+    fn pop(&mut self) -> Option<(u64, u64)> {
+        if self.len == 0 {
+            return None;
+        }
+        let item = &self.items[self.head];
+        let res = (item.func, item.arg);
+        self.head = (self.head + 1) % 16;
+        self.len -= 1;
+        Some(res)
+    }
+}
+
+static AP_WORK_QUEUES: [Mutex<ApWorkQueue>; MAX_CPUS] = [const { Mutex::new(ApWorkQueue::new()) }; MAX_CPUS];
+
+/// Retorna o slot de CPU online com menor fila de tarefas (balanceamento inicial).
+pub fn least_loaded_cpu() -> usize {
+    let online = ONLINE_CPUS.load(Ordering::Acquire).clamp(1, MAX_CPUS);
+    let mut best_cpu = 0usize;
+    let mut best_len = usize::MAX;
+    for cpu in 0..online {
+        if !PER_CPU[cpu].online.load(Ordering::Relaxed) && cpu != 0 {
+            continue;
+        }
+        let len = PER_CPU_RUNQ[cpu].lock().len;
+        if len < best_len {
+            best_len = len;
+            best_cpu = cpu;
+        }
+    }
+    best_cpu
+}
+
+/// Enfileira um PID pronto na runqueue da CPU indicada.
+pub fn enqueue_task_cpu(cpu_id: usize, pid: u64) -> bool {
+    let idx = cpu_id.min(MAX_CPUS - 1);
+    PER_CPU_RUNQ[idx].lock().push(pid)
+}
+
+/// Retira o proximo PID da runqueue local.
+pub fn pop_task_cpu(cpu_id: usize) -> Option<u64> {
+    let idx = cpu_id.min(MAX_CPUS - 1);
+    PER_CPU_RUNQ[idx].lock().pop_front()
+}
+
+/// Work-stealing: tenta roubar uma tarefa pronta da CPU mais carregada.
+pub fn steal_task_for(thief_cpu: usize) -> Option<(usize, u64)> {
+    let thief = thief_cpu.min(MAX_CPUS - 1);
+    let online = ONLINE_CPUS.load(Ordering::Acquire).clamp(1, MAX_CPUS);
+    if online <= 1 {
+        return None;
+    }
+    let mut victim = None;
+    let mut max_len = 1usize;
+    for step in 1..online {
+        let cand = (thief + step) % online;
+        let len = PER_CPU_RUNQ[cand].lock().len;
+        if len > max_len {
+            max_len = len;
+            victim = Some(cand);
+        }
+    }
+    let v = victim?;
+    let stolen = PER_CPU_RUNQ[v].lock().steal_back()?;
+    PER_CPU[thief].work_stolen.fetch_add(1, Ordering::Relaxed);
+    Some((v, stolen))
+}
+
+/// Remove um PID de todas as runqueues per-CPU (ex.: no exit/kill).
+pub fn remove_task_from_runqueues(pid: u64) {
+    for q in &PER_CPU_RUNQ {
+        q.lock().remove(pid);
+    }
+}
+
+/// Enfileira um compute job em um nucleo AP especifico (ou no menos carregado).
+#[allow(dead_code)]
+pub fn enqueue_ap_work(func: fn(u32, u64), arg: u64) -> bool {
+    let target = least_loaded_cpu();
+    AP_WORK_QUEUES[target].lock().push(func, arg)
+}
+
+/// Estatisticas das runqueues per-CPU: (total_enfileirado, maior_fila, total_steals).
+#[allow(dead_code)]
+pub fn per_cpu_runqueue_stats() -> (usize, usize, u64) {
+    let online = ONLINE_CPUS.load(Ordering::Acquire).clamp(1, MAX_CPUS);
+    let mut total = 0usize;
+    let mut busiest = 0usize;
+    let mut steals = 0u64;
+    for cpu in 0..online {
+        let len = PER_CPU_RUNQ[cpu].lock().len;
+        total += len;
+        if len > busiest {
+            busiest = len;
+        }
+        steals = steals.saturating_add(PER_CPU[cpu].work_stolen.load(Ordering::Relaxed));
+    }
+    (total, busiest, steals)
 }
 
 static PER_CPU: [PerCpuData; MAX_CPUS] = [const { PerCpuData::new() }; MAX_CPUS];
@@ -224,6 +443,24 @@ unsafe extern "C" fn ap_entry(info: *const RawMpInfo) -> ! {
                 if done >= AP_JOB_EXPECTED.load(Ordering::Acquire) {
                     AP_JOB_ACTIVE.store(false, Ordering::Release);
                 }
+            }
+        } else if let Some((f_addr, arg)) = AP_WORK_QUEUES[slot].lock().pop().or_else(|| {
+            // Work-stealing entre filas de compute jobs dos APs.
+            let online = ONLINE_CPUS.load(Ordering::Acquire).clamp(1, MAX_CPUS);
+            for step in 1..online {
+                let victim = (slot + step) % online;
+                if let Some(work) = AP_WORK_QUEUES[victim].lock().pop() {
+                    PER_CPU[slot].work_stolen.fetch_add(1, Ordering::Relaxed);
+                    return Some(work);
+                }
+            }
+            None
+        }) {
+            idle_spins = 0;
+            if f_addr != 0 {
+                let f: fn(u32, u64) = unsafe { core::mem::transmute(f_addr as usize) };
+                PER_CPU[slot].jobs_run.fetch_add(1, Ordering::Relaxed);
+                f(processor_id, arg);
             }
         } else {
             idle_spins = idle_spins.saturating_add(1);
