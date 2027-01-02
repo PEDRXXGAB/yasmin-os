@@ -153,3 +153,20 @@ pub fn slab_stats() -> (u64, u64, usize) {
         ALLOCATOR.cached_bytes.load(Ordering::Relaxed),
     )
 }
+
+/// Returns per-class slab cache diagnostics (`16..2048 B`) for `slabstat` / HUD.
+#[allow(dead_code)]
+pub fn slab_stats_summary() -> alloc::string::String {
+    use alloc::fmt::Write;
+    let mut out = alloc::string::String::new();
+    let bins = ALLOCATOR.bins.lock();
+    let hits = ALLOCATOR.hits.load(Ordering::Relaxed);
+    let misses = ALLOCATOR.misses.load(Ordering::Relaxed);
+    let total = hits.saturating_add(misses);
+    let hit_pct = if total == 0 { 0 } else { (hits * 100) / total };
+    let _ = writeln!(out, "Slab hits={} misses={} ({}%)", hits, misses, hit_pct);
+    for (i, &cls) in SLAB_CLASSES.iter().enumerate() {
+        let _ = writeln!(out, "  {}B: {} cached ({} B)", cls, bins[i].cached, bins[i].cached * cls);
+    }
+    out
+}

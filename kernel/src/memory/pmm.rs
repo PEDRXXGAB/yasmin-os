@@ -210,3 +210,43 @@ pub fn init(memmap_resp: &MemmapResponse, hhdm_offset: u64) -> Option<MemoryStat
 pub fn current_stats() -> Option<MemoryStats> {
     PMM.lock().as_ref().map(|p| p.stats())
 }
+
+/// Returns the largest contiguous free frame run hint (for HugePage 2 MiB readiness).
+#[allow(dead_code)]
+pub fn largest_free_run_frames() -> usize {
+    let guard = PMM.lock();
+    let Some(pmm) = guard.as_ref() else {
+        return 0;
+    };
+    let mut best = 0usize;
+    let mut cur = 0usize;
+    let span = pmm.bitmap.len() * 8;
+    for idx in 0..span {
+        if !pmm.is_used(idx) {
+            cur += 1;
+            if cur > best {
+                best = cur;
+            }
+        } else {
+            cur = 0;
+        }
+    }
+    best
+}
+
+static SWAP_CONFIGURED_BYTES: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
+static SWAP_USED_BYTES: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
+
+#[allow(dead_code)]
+pub fn configure_swap(total_bytes: u64) {
+    SWAP_CONFIGURED_BYTES.store(total_bytes, core::sync::atomic::Ordering::Release);
+    SWAP_USED_BYTES.store(0, core::sync::atomic::Ordering::Release);
+}
+
+#[allow(dead_code)]
+pub fn swap_status() -> (u64, u64) {
+    (
+        SWAP_CONFIGURED_BYTES.load(core::sync::atomic::Ordering::Acquire),
+        SWAP_USED_BYTES.load(core::sync::atomic::Ordering::Acquire),
+    )
+}

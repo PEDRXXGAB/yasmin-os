@@ -826,6 +826,31 @@ pub fn map_mmio_page(phys_addr: u64) -> Option<u64> {
     map_mmio_region(phys_addr, 4096)
 }
 
+/// Invalidates TLB entries for `[start, start + len)` on the current CPU.
+#[allow(dead_code)]
+pub fn tlb_flush_range(start: u64, len: usize) {
+    let mut addr = start & !0xFFF;
+    let end = start.saturating_add(len as u64);
+    let pages = ((end.saturating_sub(addr)) as usize).div_ceil(4096);
+    if pages > 64 {
+        let cr3 = current_cr3();
+        unsafe {
+            core::arch::asm!("mov cr3, {}", in(reg) cr3, options(nostack, preserves_flags));
+        }
+        return;
+    }
+    while addr < end {
+        x86_64::instructions::tlb::flush(VirtAddr::new(addr));
+        addr = addr.saturating_add(4096);
+    }
+}
+
+/// Checks whether `vaddr` falls in a classic unmapped stack guard zone below `stack_base`.
+#[allow(dead_code)]
+pub fn is_guard_page(vaddr: u64, stack_base: u64) -> bool {
+    stack_base >= 4096 && vaddr >= stack_base - 4096 && vaddr < stack_base
+}
+
 pub fn map_mmio_region(phys_addr: u64, size: usize) -> Option<u64> {
     let _guard = VMM_LOCK.lock();
     let hhdm = HHDM_OFFSET.load(Ordering::SeqCst);

@@ -141,6 +141,8 @@ pub struct TaskSlot {
     pub wake_pending: bool,
     pub sigmask: u64,
     pub cpu_affinity: u64,
+    pub minor_faults: u64,
+    pub major_faults: u64,
     fds: Option<DescriptorTable>,
 }
 
@@ -185,6 +187,8 @@ impl TaskSlot {
             wake_pending: false,
             sigmask: 0,
             cpu_affinity: u64::MAX,
+            minor_faults: 0,
+            major_faults: 0,
             fds: None,
         }
     }
@@ -462,6 +466,8 @@ pub fn register_spawned_task(
             wake_pending: false,
             sigmask: 0,
             cpu_affinity: u64::MAX,
+            minor_faults: 0,
+            major_faults: 0,
             fds: Some(Arc::new(Mutex::new(fds))),
         };
 
@@ -902,6 +908,30 @@ pub fn get_cpu_affinity(pid: u64) -> Option<u64> {
     None
 }
 
+#[allow(dead_code)]
+pub fn record_page_fault(major: bool) {
+    let mut sched = SCHED.lock();
+    let cur = sched.current;
+    if cur != 0 {
+        if major {
+            sched.tasks[cur].major_faults = sched.tasks[cur].major_faults.saturating_add(1);
+        } else {
+            sched.tasks[cur].minor_faults = sched.tasks[cur].minor_faults.saturating_add(1);
+        }
+    }
+}
+
+#[allow(dead_code)]
+pub fn current_fault_counts() -> (u64, u64) {
+    let sched = SCHED.lock();
+    let cur = sched.current;
+    if cur == 0 {
+        (0, 0)
+    } else {
+        (sched.tasks[cur].minor_faults, sched.tasks[cur].major_faults)
+    }
+}
+
 pub fn set_current_sigmask(mask: u64) {
     const SIG_UNBLOCKABLE: u64 = (1u64 << 8) | (1u64 << 18); // SIGKILL(9), SIGSTOP(19)
     let mut sched = SCHED.lock();
@@ -950,6 +980,17 @@ pub fn exit_current(exit_code: i64) -> ! {
     // Fecha FDs fora do lock do escalonador: da flush em arquivos FAT32 e sinaliza EOF nos pipes!
     drop(closed_fds);
     crate::arch::smp::remove_task_from_runqueues(pid);
+    // Se nenhum outro processo/thread vivo compartilha este CR3, limpa DEMAND_MAPS e SIG_HANDLERS.
+    let cr3_still_used = {
+        let sched = SCHED.lock();
+        (1..MAX_TASKS).any(|i| {
+            sched.tasks[i].cr3_phys == cr3_phys
+                && !matches!(sched.tasks[i].state, ProcState::Unused | ProcState::Zombie)
+        })
+    };
+    if !cr3_still_used && cr3_phys != 0 {
+        crate::subsystems::linux::cleanup_demand_maps(cr3_phys);
+    }
     if clear_tid != 0 {
         crate::subsystems::linux::futex_wake_addr(cr3_phys, clear_tid, 1);
     }

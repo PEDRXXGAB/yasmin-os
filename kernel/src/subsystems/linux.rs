@@ -2246,8 +2246,56 @@ pub fn handle_syscall(regs: &mut SyscallRegs) -> i64 {
             }
         }
 
-        // SYS_madvise(28) | SYS_setsid(112)
-        28 | 112 => 0,
+        // SYS_mremap(old_address, old_size, new_size, flags, new_address)
+        25 => {
+            let old_addr = regs.rdi;
+            let old_size = regs.rsi as usize;
+            let new_size = regs.rdx as usize;
+            if old_addr == 0 || (old_addr & 0xFFF) != 0 || new_size == 0 {
+                return EINVAL;
+            }
+            if new_size <= old_size {
+                return old_addr as i64;
+            }
+            // Permite crescimento in-place quando o intervalo extra ja esta mapeado.
+            let extra_start = old_addr.saturating_add(old_size as u64);
+            let extra_len = new_size.saturating_sub(old_size);
+            if vmm::user_range_ok(extra_start, extra_len, false) {
+                old_addr as i64
+            } else {
+                -12 // -ENOMEM
+            }
+        }
+        // SYS_madvise(addr, len, advice) — suporta MADV_DONTNEED(4) em paginas gravaveis
+        28 => {
+            let addr = regs.rdi;
+            let len = (regs.rsi as usize).min(256 * 1024);
+            let advice = regs.rdx as i32;
+            if advice == 4 && len > 0 && (addr & 0xFFF) == 0 && vmm::user_range_ok(addr, len, true) {
+                let zeros = [0u8; 4096];
+                let mut off = 0usize;
+                while off < len {
+                    let n = (len - off).min(zeros.len());
+                    let _ = uaccess::write_bytes(addr + off as u64, &zeros[..n]);
+                    off += n;
+                }
+            }
+            0
+        }
+        // SYS_mlock(149) | SYS_munlock(150) — validacao basica de intervalo
+        149 | 150 => {
+            let addr = regs.rdi;
+            let len = regs.rsi as usize;
+            if len == 0 {
+                return 0;
+            }
+            if addr >= USER_ADDR_LIMIT || len > 64 * 1024 * 1024 {
+                return -12; // -ENOMEM
+            }
+            if vmm::user_range_ok(addr, len, false) { 0 } else { -12 }
+        }
+        // SYS_setsid(112)
+        112 => 0,
         // SYS_prctl(157): handle PR_SET_NAME / PR_GET_NAME / PR_SET_NO_NEW_PRIVS / PR_GET_NO_NEW_PRIVS
         157 => {
             let opt = regs.rdi as i32;
@@ -2575,6 +2623,10 @@ pub fn handle_syscall(regs: &mut SyscallRegs) -> i64 {
         }
         // SYS_timerfd_settime(fd, flags, new_value, old_value)
         286 => {
+            if regs.r10 != 0 {
+                let zeros = [0u8; 32];
+                let _ = uaccess::write_bytes(regs.r10, &zeros);
+            }
             if let Some(h) = sched::get_fd(regs.rdi as usize) {
                 if let Some(ts) = uaccess::read_bytes(regs.rdx, 32) {
                     let val_sec = rd_u64(&ts, 16);
@@ -2587,6 +2639,19 @@ pub fn handle_syscall(regs: &mut SyscallRegs) -> i64 {
                 }
             }
             0
+        }
+        // SYS_timerfd_gettime(fd, curr_value)
+        287 => {
+            let Some(h) = sched::get_fd(regs.rdi as usize) else { return EBADF; };
+            let mut its = [0u8; 32];
+            if let vfs::OpenFileKind::EventFd { ref counter } = h.lock().kind {
+                if *counter.lock() > 0 {
+                    its[24..32].copy_from_slice(&1_000_000u64.to_le_bytes()); // ~1ms restante
+                }
+            } else {
+                return EINVAL;
+            }
+            if uaccess::write_bytes(regs.rsi, &its) { 0 } else { EFAULT }
         }
 
         // fallocate on anonymous shared files. Their pages are backed at mmap.
