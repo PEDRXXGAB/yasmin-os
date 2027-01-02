@@ -19,7 +19,36 @@ const USER_ADDR_LIMIT: u64 = 0x0000_7FFF_FFFF_F000;
 const WIN_STUB_BASE: u64 = 0x0000_0000_6FFF_0000;
 const WIN_STUB_SIZE: usize = 4 * 4096;
 const WIN_CMDLINE_ADDR: u64 = WIN_STUB_BASE + 0x0E00;
-static NEXT_DYN_STUB_SLOT: core::sync::atomic::AtomicUsize = core::sync::atomic::AtomicUsize::new(900);
+const DYN_STUB_SLOT_START: usize = 900;
+const DYN_STUB_SLOT_MAX: usize = 1024;
+// Tabela isolada por processo (CR3): (cr3, next_slot, cache (op_id -> stub_addr)).
+static DYN_STUB_CURSORS: Mutex<Vec<(u64, usize, Vec<(u32, u64)>)>> = Mutex::new(Vec::new());
+
+fn alloc_dyn_stub_for_current(op: u32) -> Option<u64> {
+    let cr3 = vmm::current_cr3();
+    let mut table = DYN_STUB_CURSORS.lock();
+    let entry = if let Some(pos) = table.iter().position(|(c, _, _)| *c == cr3) {
+        &mut table[pos]
+    } else {
+        if table.len() >= 128 {
+            table.remove(0);
+        }
+        table.push((cr3, DYN_STUB_SLOT_START, Vec::new()));
+        let last = table.len() - 1;
+        &mut table[last]
+    };
+    if let Some((_, addr)) = entry.2.iter().find(|(cached_op, _)| *cached_op == op) {
+        return Some(*addr);
+    }
+    if entry.1 >= DYN_STUB_SLOT_MAX {
+        return None;
+    }
+    let slot = entry.1;
+    entry.1 += 1;
+    let addr = write_win32_stub(WIN_STUB_BASE, slot, op);
+    entry.2.push((op, addr));
+    Some(addr)
+}
 
 #[inline]
 fn advance_stub_slot(slot: &mut usize) {
@@ -2256,10 +2285,11 @@ pub fn handle_win32_call(regs: &SyscallRegs) -> i64 {
             if let Some(fname) = uaccess::read_cstr(regs.rdx, 64) {
                 let op = resolve_win32_op(&fname);
                 if op != OP_UNKNOWN_API {
-                    let raw = NEXT_DYN_STUB_SLOT.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
-                    let slot = 900 + (raw - 900) % 120;
-                    let addr = write_win32_stub(WIN_STUB_BASE, slot, op);
-                    return addr as i64;
+                    if let Some(addr) = alloc_dyn_stub_for_current(op) {
+                        return addr as i64;
+                    }
+                    serial_println!("[Win32] Limite de stubs dinamicos atingido para {}", fname);
+                    return 0;
                 }
                 serial_println!("[Win32] GetProcAddress nao encontrado: {}", fname);
             }
