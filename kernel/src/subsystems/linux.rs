@@ -259,6 +259,36 @@ struct InotifyInstance {
 }
 
 static INOTIFY_INSTANCES: Mutex<Vec<InotifyInstance>> = Mutex::new(Vec::new());
+static FD_PATHS: Mutex<Vec<(usize, String)>> = Mutex::new(Vec::new());
+
+fn track_fd_path(handle: &FileHandle, cwd: &str, path: &str) {
+    let key = alloc::sync::Arc::as_ptr(handle) as usize;
+    let full = symlink_key(cwd, path);
+    let mut map = FD_PATHS.lock();
+    if let Some((_, existing)) = map.iter_mut().find(|(k, _)| *k == key) {
+        *existing = full;
+    } else if map.len() < 1024 {
+        map.push((key, full));
+    }
+}
+
+fn untrack_fd_resources(handle: &FileHandle) {
+    let key = alloc::sync::Arc::as_ptr(handle) as usize;
+    FD_PATHS.lock().retain(|(k, _)| *k != key);
+    INOTIFY_INSTANCES.lock().retain(|i| i.handle_key != key);
+}
+
+fn lookup_fd_path(handle: &FileHandle) -> Option<String> {
+    let key = alloc::sync::Arc::as_ptr(handle) as usize;
+    if let Some((_, p)) = FD_PATHS.lock().iter().find(|(k, _)| *k == key) {
+        return Some(p.clone());
+    }
+    let g = handle.lock();
+    if let vfs::OpenFileKind::Ext2File { path, .. } = &g.kind {
+        return Some(path.clone());
+    }
+    None
+}
 
 fn inotify_fd_has_event(handle_key: usize) -> bool {
     let watch_ids: Vec<u64> = {
@@ -1592,7 +1622,10 @@ pub fn handle_syscall(regs: &mut SyscallRegs) -> i64 {
             let flags = regs.rsi as u32;
             let cwd = sched::current_cwd();
             match vfs::open_with_mode(&cwd, &path, flags, regs.rdx as u16) {
-                Ok(handle) => sched::alloc_fd(handle).map_or(EMFILE, |fd| fd as i64),
+                Ok(handle) => {
+                    track_fd_path(&handle, &cwd, &path);
+                    sched::alloc_fd(handle).map_or(EMFILE, |fd| fd as i64)
+                }
                 Err(errno) => errno,
             }
         }
@@ -1602,6 +1635,7 @@ pub fn handle_syscall(regs: &mut SyscallRegs) -> i64 {
             let fd = regs.rdi as usize;
             match sched::set_fd(fd, None) {
                 Some(h) => {
+                    untrack_fd_resources(&h);
                     let result = h.lock().flush();
                     drop(h);
                     result.map_or_else(|e| e, |_| 0)
@@ -2145,38 +2179,70 @@ pub fn handle_syscall(regs: &mut SyscallRegs) -> i64 {
             0
         }
 
-        // glibc fork/vfork uses SYS_fork(57), SYS_vfork(58) or SYS_clone with CLONE_CHILD_SETTID | CLONE_CHILD_CLEARTID | SIGCHLD.
-        56 | 57 | 58 if matches!(regs.rax, 57 | 58) || (regs.rsi == 0 && matches!(regs.rdi, 0x1200011 | 17)) => {
-            let ctid = if regs.rax == 56 && regs.rdi == 0x1200011 { regs.r10 } else { 0 };
-            if ctid != 0 && !vmm::user_range_ok(ctid, 4, true) { return EFAULT; }
+        // glibc/musl/posix_spawn fork/vfork/clone: trata flags bit-a-bit em vez de igualdade exata.
+        56 | 57 | 58 if matches!(regs.rax, 57 | 58) || (regs.rsi == 0 && (regs.rdi & 0x10000) == 0) => {
+            const CLONE_PARENT_SETTID: u64 = 0x0010_0000;
+            const CLONE_CHILD_CLEARTID: u64 = 0x0020_0000;
+            const CLONE_CHILD_SETTID: u64 = 0x0100_0000;
+            let flags = if regs.rax == 56 { regs.rdi } else { 0 };
+            let ptid_ptr = if regs.rax == 56 && (flags & CLONE_PARENT_SETTID) != 0 { regs.rdx } else { 0 };
+            let set_ctid = if regs.rax == 56 && (flags & CLONE_CHILD_SETTID) != 0 { regs.r10 } else { 0 };
+            let clear_ctid = if regs.rax == 56 && (flags & CLONE_CHILD_CLEARTID) != 0 { regs.r10 } else { 0 };
+            if (set_ctid != 0 && !vmm::user_range_ok(set_ctid, 4, true))
+                || (clear_ctid != 0 && !vmm::user_range_ok(clear_ctid, 4, true))
+                || (ptid_ptr != 0 && !vmm::user_range_ok(ptid_ptr, 4, true))
+            {
+                return EFAULT;
+            }
             let pid = NEXT_PID.fetch_add(1, Ordering::Relaxed) + 1;
-            sched::fork_current(pid, regs, ctid, ctid).map_or_else(|err| err, |child| child as i64)
+            match sched::fork_current(pid, regs, set_ctid, clear_ctid) {
+                Ok(child) => {
+                    if ptid_ptr != 0 {
+                        let _ = uaccess::write_i32(ptid_ptr, child as i32);
+                    }
+                    child as i64
+                }
+                Err(err) => err,
+            }
         }
-        // SYS_clone(flags, child_stack, ptid, ctid, tls) -> Threads POSIX reais compartilhando CR3!
+        // SYS_clone(flags, child_stack, ptid, ctid, tls) -> Threads POSIX / vfork com flags bit-a-bit!
         56 => {
+            const CLONE_VFORK: u64 = 0x0000_4000;
+            const CLONE_THREAD: u64 = 0x0001_0000;
+            const CLONE_SETTLS: u64 = 0x0008_0000;
+            const CLONE_PARENT_SETTID: u64 = 0x0010_0000;
+            const CLONE_CHILD_CLEARTID: u64 = 0x0020_0000;
+            const CLONE_CHILD_SETTID: u64 = 0x0100_0000;
             let flags = regs.rdi;
             let child_stack = regs.rsi;
             let ptid_ptr = regs.rdx;
             let ctid_ptr = regs.r10;
-            let vfork = flags == 0x4111; // CLONE_VM | CLONE_VFORK | SIGCHLD (posix_spawn)
-            if (vfork || flags & 0x10000 != 0) && child_stack != 0 {
-                // CLONE_THREAD: cria thread compartilhando CR3 no escalonador preemptivo!
+            let vfork = (flags & CLONE_VFORK) != 0;
+            if (vfork || (flags & CLONE_THREAD) != 0) && child_stack != 0 {
                 let tid = NEXT_PID.fetch_add(1, Ordering::Relaxed) + 1;
                 let entry_rip = regs.rcx; // retoma logo apos syscall `clone` com RAX=0!
-                let tls=if flags&0x80000!=0 {regs.r8} else {x86_64::registers::model_specific::FsBase::read().as_u64()};
-                if tls>=USER_ADDR_LIMIT{return EINVAL;}
-                let clear_tid=if flags&0x200000!=0 {ctid_ptr}else{0};
-                match sched::spawn_thread_for_current(tid, entry_rip, child_stack,tls,clear_tid,vfork) {
+                let tls = if (flags & CLONE_SETTLS) != 0 {
+                    regs.r8
+                } else {
+                    x86_64::registers::model_specific::FsBase::read().as_u64()
+                };
+                if tls >= USER_ADDR_LIMIT { return EINVAL; }
+                let clear_tid = if (flags & CLONE_CHILD_CLEARTID) != 0 { ctid_ptr } else { 0 };
+                match sched::spawn_thread_for_current(tid, entry_rip, child_stack, tls, clear_tid, vfork) {
                     Ok(t) => {
-                        if flags&0x100000!=0 && ptid_ptr != 0 { let _ = uaccess::write_i32(ptid_ptr, t as i32); }
-                        if flags&0x1000000!=0 && ctid_ptr != 0 { let _ = uaccess::write_i32(ctid_ptr, t as i32); }
+                        if (flags & CLONE_PARENT_SETTID) != 0 && ptid_ptr != 0 {
+                            let _ = uaccess::write_i32(ptid_ptr, t as i32);
+                        }
+                        if (flags & CLONE_CHILD_SETTID) != 0 && ctid_ptr != 0 {
+                            let _ = uaccess::write_i32(ctid_ptr, t as i32);
+                        }
                         if vfork { sched::wait_for_exec_or_exit(t); }
                         t as i64
                     }
                     Err(_) => -11,
                 }
             } else {
-                -38 // fork() completo ainda nao suportado; clone(CLONE_THREAD) ativo!
+                -38 // -ENOSYS para flags de namespace/clone ainda nao suportadas
             }
         }
 
@@ -3483,7 +3549,10 @@ pub fn handle_syscall(regs: &mut SyscallRegs) -> i64 {
             let flags = regs.rdx as u32;
             let cwd = sched::current_cwd();
             let res = match vfs::open_with_mode(&cwd, &path, flags, regs.r10 as u16) {
-                Ok(handle) => sched::alloc_fd(handle).map_or(EMFILE, |fd| fd as i64),
+                Ok(handle) => {
+                    track_fd_path(&handle, &cwd, &path);
+                    sched::alloc_fd(handle).map_or(EMFILE, |fd| fd as i64)
+                }
                 Err(errno) => errno,
             };
             res
@@ -3859,8 +3928,16 @@ pub fn handle_syscall(regs: &mut SyscallRegs) -> i64 {
                 vfs::chown_path(&cwd, &path, regs.rsi as u32, regs.rdx as u32).map_or_else(|e| e, |_| 0)
             }
         }
-        // SYS_fchmod/fchown need descriptor-to-path tracking, which FAT32 handles do not expose yet.
-        91 | 93 => -95,
+        // SYS_fchmod(fd, mode) | SYS_fchown(fd, owner, group)
+        91 | 93 => {
+            let Some(h) = sched::get_fd(regs.rdi as usize) else { return EBADF; };
+            let Some(path) = lookup_fd_path(&h) else { return -95; };
+            if regs.rax == 91 {
+                vfs::chmod_path("/", &path, regs.rsi as u16).map_or_else(|e| e, |_| 0)
+            } else {
+                vfs::chown_path("/", &path, regs.rsi as u32, regs.rdx as u32).map_or_else(|e| e, |_| 0)
+            }
+        }
         // SYS_fchownat(dirfd, path, owner, group, flags)
         260 => {
             let Some(path) = uaccess::read_cstr(regs.rsi, 4096) else { return EFAULT; };
