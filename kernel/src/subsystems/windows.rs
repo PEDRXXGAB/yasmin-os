@@ -22,7 +22,7 @@ const WIN_CMDLINE_ADDR: u64 = WIN_STUB_BASE + 0x0E00;
 const DYN_STUB_SLOT_START: usize = 900;
 const DYN_STUB_SLOT_MAX: usize = 1024;
 // Tabela isolada por processo (CR3): (cr3, next_slot, cache (op_id -> stub_addr)).
-static DYN_STUB_CURSORS: Mutex<Vec<(u64, usize, Vec<(u32, u64)>)>> = Mutex::new(Vec::new());
+static DYN_STUB_CURSORS: spin::Mutex<Vec<(u64, usize, Vec<(u32, u64)>)>> = spin::Mutex::new(Vec::new());
 
 fn alloc_dyn_stub_for_current(op: u32) -> Option<u64> {
     let cr3 = vmm::current_cr3();

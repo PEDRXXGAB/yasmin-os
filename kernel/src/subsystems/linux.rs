@@ -2700,7 +2700,7 @@ pub fn handle_syscall(regs: &mut SyscallRegs) -> i64 {
             };
             let tgid = sched::with_current_mut(|p| p.tgid).unwrap_or(0);
 
-            let result = loop {
+            let result = 'wait: loop {
                 let mut count = 0usize;
                 let mut oneshot_fired: Vec<i32> = Vec::new();
                 for &(fd, ev_mask, udata) in &watches {
@@ -2758,7 +2758,7 @@ pub fn handle_syscall(regs: &mut SyscallRegs) -> i64 {
                         rec[0..4].copy_from_slice(&reported.to_le_bytes());
                         rec[4..12].copy_from_slice(&udata.to_le_bytes());
                         if !uaccess::write_bytes(out_ptr + (count as u64) * 12, &rec) {
-                            break EFAULT;
+                            break 'wait EFAULT;
                         }
                         if (ev_mask & EPOLLONESHOT) != 0 {
                             oneshot_fired.push(fd);
