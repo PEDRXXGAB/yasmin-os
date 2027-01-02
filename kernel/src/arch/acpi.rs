@@ -354,3 +354,36 @@ pub fn reboot() -> ! {
         x86_64::instructions::hlt();
     }
 }
+
+/// Default standard PC HPET physical base address (used when firmware exposes HPET at 0xFED00000).
+const HPET_DEFAULT_PHYS: u64 = 0xFED0_0000;
+static HPET_VIRT: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
+
+/// Maps the HPET MMIO page on first use and returns its main counter value (or `None`).
+#[allow(dead_code)]
+pub fn hpet_main_counter() -> Option<u64> {
+    let mut virt = HPET_VIRT.load(core::sync::atomic::Ordering::Acquire);
+    if virt == 0 {
+        virt = vmm::map_mmio_page(HPET_DEFAULT_PHYS)?;
+        HPET_VIRT.store(virt, core::sync::atomic::Ordering::Release);
+        // Enable main counter (ENABLE_CNF = bit 0 in General Config Register 0x10).
+        unsafe {
+            let cfg = (virt + 0x10) as *mut u64;
+            let cur = core::ptr::read_volatile(cfg);
+            core::ptr::write_volatile(cfg, cur | 1);
+        }
+    }
+    let val = unsafe { core::ptr::read_volatile((virt + 0xF0) as *const u64) };
+    Some(val)
+}
+
+/// Returns the HPET counter tick period in femtoseconds (register 0x04..0x08).
+#[allow(dead_code)]
+pub fn hpet_period_fs() -> Option<u64> {
+    let virt = HPET_VIRT.load(core::sync::atomic::Ordering::Acquire);
+    if virt == 0 {
+        return None;
+    }
+    let cap_hi = unsafe { core::ptr::read_volatile((virt + 0x04) as *const u32) };
+    (cap_hi != 0).then_some(cap_hi as u64)
+}

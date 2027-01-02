@@ -256,6 +256,54 @@ pub fn per_cpu_runqueue_stats() -> (usize, usize, u64) {
     (total, busiest, steals)
 }
 
+static TLB_SHOOTDOWNS: AtomicU64 = AtomicU64::new(0);
+
+/// Envia IPI de reschedule para um núcleo lógico específico.
+#[allow(dead_code)]
+pub fn send_reschedule_ipi(cpu_id: usize) {
+    let idx = cpu_id.min(MAX_CPUS - 1);
+    if !PER_CPU[idx].online.load(Ordering::Acquire) {
+        return;
+    }
+    let lapic_id = PER_CPU[idx].lapic_id.load(Ordering::Acquire) as u32;
+    crate::arch::apic::send_reschedule_ipi(lapic_id);
+}
+
+/// Executa TLB shootdown global (IPI para outros núcleos quando online > 1).
+#[allow(dead_code)]
+pub fn tlb_shootdown_all() {
+    TLB_SHOOTDOWNS.fetch_add(1, Ordering::Relaxed);
+    if ONLINE_CPUS.load(Ordering::Acquire) > 1 {
+        crate::arch::apic::broadcast_tlb_shootdown_ipi();
+    }
+}
+
+#[allow(dead_code)]
+pub fn tlb_shootdowns() -> u64 {
+    TLB_SHOOTDOWNS.load(Ordering::Relaxed)
+}
+
+/// Inicializa estado base de tabelas de CPU no AP (mantendo estabilidade em Ring 0).
+#[allow(dead_code)]
+pub fn init_ap_cpu_state(slot: usize) {
+    let idx = slot.min(MAX_CPUS - 1);
+    crate::arch::enable_sse();
+    PER_CPU[idx].online.store(true, Ordering::Release);
+}
+
+/// Resumo de telemetria SMP para o HUD `Win+G` / diagnósticos.
+#[allow(dead_code)]
+pub fn smp_telemetry_summary() -> alloc::string::String {
+    let (queued, busiest, steals) = per_cpu_runqueue_stats();
+    let online = ONLINE_CPUS.load(Ordering::Acquire);
+    let total = TOTAL_CPUS.load(Ordering::Acquire);
+    let shootdowns = TLB_SHOOTDOWNS.load(Ordering::Relaxed);
+    alloc::format!(
+        "CPUs={}/{} | RunQ={} (max={}) | Steals={} | TLB_IPI={}",
+        online, total, queued, busiest, steals, shootdowns
+    )
+}
+
 static PER_CPU: [PerCpuData; MAX_CPUS] = [const { PerCpuData::new() }; MAX_CPUS];
 
 fn bind_per_cpu_gs(slot: usize, lapic_id: u32) {

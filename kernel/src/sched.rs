@@ -140,6 +140,7 @@ pub struct TaskSlot {
     pub last_error: u32,
     pub wake_pending: bool,
     pub sigmask: u64,
+    pub cpu_affinity: u64,
     fds: Option<DescriptorTable>,
 }
 
@@ -183,6 +184,7 @@ impl TaskSlot {
             last_error: 0,
             wake_pending: false,
             sigmask: 0,
+            cpu_affinity: u64::MAX,
             fds: None,
         }
     }
@@ -459,6 +461,7 @@ pub fn register_spawned_task(
             last_error: 0,
             wake_pending: false,
             sigmask: 0,
+            cpu_affinity: u64::MAX,
             fds: Some(Arc::new(Mutex::new(fds))),
         };
 
@@ -865,6 +868,38 @@ pub fn current_sigmask() -> u64 {
     let sched = SCHED.lock();
     let cur = sched.current;
     if cur == 0 { 0 } else { sched.tasks[cur].sigmask }
+}
+
+pub fn set_current_name(name: &str) {
+    let mut sched = SCHED.lock();
+    let cur = sched.current;
+    if cur != 0 {
+        sched.tasks[cur].name = String::from(name);
+    }
+}
+
+pub fn set_cpu_affinity(pid: u64, mask: u64) -> bool {
+    if mask == 0 {
+        return false;
+    }
+    let mut sched = SCHED.lock();
+    for i in 1..MAX_TASKS {
+        if (pid == 0 && i == sched.current) || sched.tasks[i].pid == pid {
+            sched.tasks[i].cpu_affinity = mask;
+            return true;
+        }
+    }
+    false
+}
+
+pub fn get_cpu_affinity(pid: u64) -> Option<u64> {
+    let sched = SCHED.lock();
+    for i in 1..MAX_TASKS {
+        if (pid == 0 && i == sched.current) || sched.tasks[i].pid == pid {
+            return Some(sched.tasks[i].cpu_affinity);
+        }
+    }
+    None
 }
 
 pub fn set_current_sigmask(mask: u64) {

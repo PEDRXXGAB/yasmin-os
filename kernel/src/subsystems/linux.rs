@@ -2260,8 +2260,19 @@ pub fn handle_syscall(regs: &mut SyscallRegs) -> i64 {
                     buf[..n].copy_from_slice(&name.as_bytes()[..n]);
                     if uaccess::write_bytes(regs.rsi, &buf) { 0 } else { EFAULT }
                 }
+                15 => {
+                    // PR_SET_NAME: grava ate 15 bytes em TaskSlot.name
+                    if let Some(name) = uaccess::read_cstr(regs.rsi, 16) {
+                        if !name.is_empty() {
+                            sched::set_current_name(&name);
+                        }
+                        0
+                    } else {
+                        EFAULT
+                    }
+                }
                 39 => 1, // PR_GET_NO_NEW_PRIVS
-                _ => 0,  // PR_SET_NAME(15), PR_SET_NO_NEW_PRIVS(38), others
+                _ => 0,  // PR_SET_NO_NEW_PRIVS(38), others
             }
         }
         95 => sched::set_current_umask(regs.rdi as u16) as i64,
@@ -2370,9 +2381,27 @@ pub fn handle_syscall(regs: &mut SyscallRegs) -> i64 {
             secs
         }
 
-        // SYS_sched_getaffinity(204) -> 2 CPUs SMP (mask 0x3)
+        // SYS_sched_setaffinity(203) -> persiste afinidade por PID em TaskSlot
+        203 => {
+            let pid = regs.rdi;
+            let sz = (regs.rsi as usize).min(8);
+            if sz == 0 || regs.rdx == 0 {
+                return EINVAL;
+            }
+            let Some(bytes) = uaccess::read_bytes(regs.rdx, sz) else { return EFAULT; };
+            let mut raw = [0u8; 8];
+            raw[..sz].copy_from_slice(&bytes);
+            let mask = u64::from_le_bytes(raw);
+            if sched::set_cpu_affinity(pid, mask) { 0 } else { -3 } // -ESRCH
+        }
+
+        // SYS_sched_getaffinity(204) -> retorna afinidade real recortada pelas CPUs online
         204 => {
-            let mask: u64 = 0x3;
+            let pid = regs.rdi;
+            let online = crate::arch::smp::online_cpus().clamp(1, 64);
+            let online_mask = if online >= 64 { u64::MAX } else { (1u64 << online) - 1 };
+            let aff = sched::get_cpu_affinity(pid).unwrap_or(online_mask) & online_mask;
+            let mask = if aff == 0 { 1 } else { aff };
             let sz = (regs.rsi as usize).min(8);
             if sz > 0 && uaccess::write_bytes(regs.rdx, &mask.to_le_bytes()[..sz]) { sz as i64 } else { EFAULT }
         }

@@ -177,3 +177,69 @@ pub fn exit_tickless_idle() {
 pub fn is_tickless_idle() -> bool {
     TICKLESS_ACTIVE.load(Ordering::Relaxed)
 }
+
+pub const VECTOR_RESCHEDULE_IPI: u8 = 0xF1;
+pub const VECTOR_TLB_SHOOTDOWN_IPI: u8 = 0xF2;
+static WATCHDOG_LAST_KICK: AtomicU64 = AtomicU64::new(0);
+static WATCHDOG_TRIPPED: AtomicBool = AtomicBool::new(false);
+
+/// Sends a fixed-delivery Inter-Processor Interrupt (IPI) via LAPIC ICR (`0x300`/`0x310`).
+#[allow(dead_code)]
+pub fn send_ipi(dest_lapic_id: u32, vector: u8) {
+    if LAPIC_VIRT.load(Ordering::Relaxed) == 0 {
+        return;
+    }
+    // Wait for any previous delivery to complete (bit 12 = Delivery Status).
+    for _ in 0..10_000u32 {
+        if (lapic_read(0x300) & (1 << 12)) == 0 {
+            break;
+        }
+        core::hint::spin_loop();
+    }
+    lapic_write(0x310, dest_lapic_id << 24);
+    lapic_write(0x300, vector as u32);
+}
+
+#[allow(dead_code)]
+pub fn send_reschedule_ipi(dest_lapic_id: u32) {
+    send_ipi(dest_lapic_id, VECTOR_RESCHEDULE_IPI);
+}
+
+/// Broadcasts a TLB shootdown IPI to all other CPUs (shorthand `all excluding self`).
+#[allow(dead_code)]
+pub fn broadcast_tlb_shootdown_ipi() {
+    if LAPIC_VIRT.load(Ordering::Relaxed) == 0 {
+        return;
+    }
+    for _ in 0..10_000u32 {
+        if (lapic_read(0x300) & (1 << 12)) == 0 {
+            break;
+        }
+        core::hint::spin_loop();
+    }
+    // Shorthand 0b11 (all excluding self) at bits 18..19, fixed delivery.
+    lapic_write(0x300, (0b11u32 << 18) | (VECTOR_TLB_SHOOTDOWN_IPI as u32));
+}
+
+#[allow(dead_code)]
+pub fn watchdog_kick(now_ticks: u64) {
+    WATCHDOG_LAST_KICK.store(now_ticks, Ordering::Release);
+    WATCHDOG_TRIPPED.store(false, Ordering::Release);
+}
+
+#[allow(dead_code)]
+pub fn watchdog_check(now_ticks: u64, timeout_ticks: u64) -> bool {
+    let last = WATCHDOG_LAST_KICK.load(Ordering::Acquire);
+    if last == 0 {
+        return false;
+    }
+    if now_ticks.saturating_sub(last) > timeout_ticks && !WATCHDOG_TRIPPED.swap(true, Ordering::AcqRel) {
+        serial_println!(
+            "[WATCHDOG] Possivel travamento detectado: sem kick ha {} ticks (limite={})",
+            now_ticks.saturating_sub(last),
+            timeout_ticks
+        );
+        return true;
+    }
+    false
+}

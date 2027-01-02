@@ -100,6 +100,18 @@ pub fn init_cpu_tables() {
     );
 }
 
+/// Returns `true` when CPUID advertises `PCID` (Process-Context Identifiers, ECX bit 17).
+#[allow(dead_code)]
+pub fn has_pcid() -> bool {
+    (core::arch::x86_64::__cpuid(1).ecx & (1 << 17)) != 0
+}
+
+/// Returns `true` when `CR4.PCIDE` is actively enabled.
+#[allow(dead_code)]
+pub fn pcid_active() -> bool {
+    Cr4::read().contains(Cr4Flags::PCID)
+}
+
 /// Bytes aleatórios criptograficamente seguros (CSPRNG do kernel semeado por RDSEED/RDRAND).
 pub fn random_bytes(dst: &mut [u8]) -> bool {
     crate::rng::fill(dst);
