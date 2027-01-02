@@ -108,19 +108,64 @@ pub fn mix_pcm_i16(dst: &mut [i16], src: &[i16], gain_pct: u8) {
     }
 }
 
-/// Minimal ALSA/Pulse-compatible PCM submission stub tracking per-PID stream volume.
+/// ALSA/Pulse-compatible real PCM submission mixing per-PID streams into the AC'97 DMA buffer.
 #[allow(dead_code)]
 pub fn alsa_pcm_write(pid: u64, pcm_i16_le: &[u8]) -> usize {
-    let vol = APP_AUDIO_STREAMS
+    let valid_bytes = pcm_i16_le.len() & !1;
+    if valid_bytes == 0 {
+        return 0;
+    }
+    let stream_vol = APP_AUDIO_STREAMS
         .lock()
         .iter()
         .find(|s| s.pid == pid)
         .map(|s| if s.muted { 0 } else { s.volume })
         .unwrap_or(100);
-    if vol == 0 {
-        return pcm_i16_le.len();
+    if stream_vol == 0 {
+        return valid_bytes;
     }
-    pcm_i16_le.len() & !1
+
+    let mut guard = AUDIO.lock();
+    let Some(ref mut st) = *guard else {
+        return valid_bytes;
+    };
+    if st.muted || st.volume == 0 {
+        return valid_bytes;
+    }
+    let gain_pct = ((st.volume as u32 * stream_vol as u32) / 100).min(100) as u8;
+    if gain_pct == 0 {
+        return valid_bytes;
+    }
+
+    if let AudioBackend::Ac97 { nabm_io, bdl_phys, bdl_virt, pcm_phys, pcm_virt, .. } = st.backend {
+        let max_samples = (16 * PAGE_SIZE as usize) / 2;
+        let sample_count = (valid_bytes / 2).min(max_samples);
+        let dma_active = unsafe {
+            (Port::<u8>::new(nabm_io + 0x1B).read() & 1) != 0
+                && (Port::<u16>::new(nabm_io + 0x16).read() & 1) == 0
+        };
+        let dst = unsafe { core::slice::from_raw_parts_mut(pcm_virt as *mut i16, sample_count) };
+        if !dma_active {
+            dst.fill(0);
+        }
+        // Mixa em blocos fixos na pilha para evitar alocacao no caminho de audio.
+        let mut chunk = [0i16; 256];
+        let mut offset = 0usize;
+        while offset < sample_count {
+            let n = (sample_count - offset).min(chunk.len());
+            for i in 0..n {
+                let bi = (offset + i) * 2;
+                chunk[i] = i16::from_le_bytes([pcm_i16_le[bi], pcm_i16_le[bi + 1]]);
+            }
+            mix_pcm_i16(&mut dst[offset..offset + n], &chunk[..n], gain_pct);
+            offset += n;
+        }
+        st.system_playing = false;
+        if !dma_active {
+            ac97_play_dma(nabm_io, bdl_phys, bdl_virt, pcm_phys, sample_count);
+        }
+    }
+    valid_bytes
 }
 
 /// Minimal PulseAudio/PipeWire protocol greeting descriptor for Linux audio clients.
