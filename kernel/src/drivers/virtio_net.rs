@@ -25,19 +25,86 @@ const REG_LINK_STATUS: u16 = 0x1A;
 const STATUS_ACKNOWLEDGE: u8 = 0x01;
 const STATUS_DRIVER: u8 = 0x02;
 const STATUS_DRIVER_OK: u8 = 0x04;
+const STATUS_FEATURES_OK: u8 = 0x08;
 const STATUS_FAILED: u8 = 0x80;
 
 const VIRTIO_NET_F_MAC: u32 = 1 << 5;
 const VIRTIO_NET_F_STATUS: u32 = 1 << 16;
+const VIRTIO_F_VERSION_1_HI: u32 = 1 << 0; // bit 32 overall (word 1 bit 0)
 const VIRTIO_NET_S_LINK_UP: u16 = 1;
 
 const VIRTQ_DESC_F_WRITE: u16 = 2;
 
-const VIRTIO_NET_HDR_SIZE: usize = 10;
+const VIRTIO_NET_HDR_SIZE_LEGACY: usize = 10;
+const VIRTIO_NET_HDR_SIZE_MODERN: usize = 12;
 const BUF_SIZE: usize = 2048;
-const MAX_FRAME_SIZE: usize = BUF_SIZE - VIRTIO_NET_HDR_SIZE;
 const MAX_RX_BUFS: usize = 32;
 const MAX_TX_BUFS: usize = 16;
+
+// Offsets de virtio_pci_common_cfg (VirtIO 1.0 §4.1.4.3)
+const COMMON_DEV_FEAT_SEL: usize = 0x00;
+const COMMON_DEV_FEAT: usize = 0x04;
+const COMMON_DRV_FEAT_SEL: usize = 0x08;
+const COMMON_DRV_FEAT: usize = 0x0C;
+const COMMON_DEVICE_STATUS: usize = 0x14;
+const COMMON_QUEUE_SELECT: usize = 0x16;
+const COMMON_QUEUE_SIZE: usize = 0x18;
+const COMMON_QUEUE_ENABLE: usize = 0x1C;
+const COMMON_QUEUE_NOTIFY_OFF: usize = 0x1E;
+const COMMON_QUEUE_DESC: usize = 0x20;
+const COMMON_QUEUE_AVAIL: usize = 0x28;
+const COMMON_QUEUE_USED: usize = 0x30;
+
+// Offsets de virtio_net_config (VirtIO 1.0 §5.1.4)
+const MODERN_MAC_OFFSET: usize = 0x00;
+const MODERN_STATUS_OFFSET: usize = 0x06;
+
+enum VirtioTransport {
+    LegacyIo {
+        io_base: u16,
+    },
+    ModernMmio {
+        common_cfg: u64,
+        notify_base: u64,
+        notify_mult: u32,
+        isr_cfg: u64,
+        device_cfg: u64,
+    },
+}
+
+impl VirtioTransport {
+    #[inline]
+    fn kick(&self, queue_index: u16, notify_off: u16) {
+        fence(Ordering::SeqCst);
+        match *self {
+            VirtioTransport::LegacyIo { io_base } => unsafe {
+                let mut notify: Port<u16> = Port::new(io_base + REG_QUEUE_NOTIFY);
+                notify.write(queue_index);
+            },
+            VirtioTransport::ModernMmio { notify_base, notify_mult, .. } => unsafe {
+                let addr = (notify_base + (notify_off as u64) * (notify_mult as u64)) as *mut u16;
+                core::ptr::write_volatile(addr, queue_index);
+            },
+        }
+    }
+
+    #[inline]
+    fn read_isr(&self) -> u8 {
+        match *self {
+            VirtioTransport::LegacyIo { io_base } => unsafe {
+                let mut isr: Port<u8> = Port::new(io_base + REG_ISR_STATUS);
+                isr.read()
+            },
+            VirtioTransport::ModernMmio { isr_cfg, .. } => {
+                if isr_cfg == 0 {
+                    0
+                } else {
+                    unsafe { core::ptr::read_volatile(isr_cfg as *const u8) }
+                }
+            }
+        }
+    }
+}
 
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -57,6 +124,7 @@ struct VirtqUsedElem {
 
 struct VirtQueue {
     index: u16,
+    notify_off: u16,
     size: u16,
     desc: *mut VirtqDesc,
     avail_idx: *mut u16,
@@ -71,7 +139,8 @@ struct VirtQueue {
 }
 
 struct VirtioNetDev {
-    io_base: u16,
+    transport: VirtioTransport,
+    hdr_size: usize,
     mac: [u8; 6],
     has_status_feature: bool,
     rx: VirtQueue,
@@ -134,6 +203,63 @@ impl VirtQueue {
 
         Some(Self {
             index,
+            notify_off: index,
+            size: qsize,
+            desc,
+            avail_idx: unsafe { avail_base.add(1) },
+            avail_ring: unsafe { avail_base.add(2) },
+            used_idx: unsafe { (used_base.add(2)) as *const u16 },
+            used_ring: unsafe { (used_base.add(4)) as *const VirtqUsedElem },
+            next_avail_idx: 0,
+            last_used_idx: 0,
+            buf_phys,
+            buf_virt,
+            buf_count,
+        })
+    }
+
+    fn setup_modern(common_cfg: u64, index: u16, max_bufs: usize) -> Option<Self> {
+        let qsize = unsafe {
+            core::ptr::write_volatile((common_cfg + COMMON_QUEUE_SELECT as u64) as *mut u16, index);
+            core::ptr::read_volatile((common_cfg + COMMON_QUEUE_SIZE as u64) as *const u16)
+        };
+        if qsize == 0 || qsize > 1024 || !qsize.is_power_of_two() {
+            return None;
+        }
+        let n = qsize as usize;
+        let desc_bytes = n * core::mem::size_of::<VirtqDesc>();
+        let avail_off = desc_bytes;
+        let avail_bytes = 6 + 2 * n;
+        let used_off = align_up(avail_off + avail_bytes, PAGE_SIZE as usize);
+        let used_bytes = 6 + n * core::mem::size_of::<VirtqUsedElem>();
+        let ring_total = align_up(used_off + used_bytes, PAGE_SIZE as usize);
+        let ring_pages = ring_total / (PAGE_SIZE as usize);
+
+        let (ring_phys, ring_virt) = alloc_dma_pages(ring_pages)?;
+        let buf_count = n.min(max_bufs);
+        let buf_bytes = align_up(buf_count * BUF_SIZE, PAGE_SIZE as usize);
+        let buf_pages = buf_bytes / (PAGE_SIZE as usize);
+        let (buf_phys, buf_virt) = alloc_dma_pages(buf_pages)?;
+
+        let avail_phys = ring_phys + avail_off as u64;
+        let used_phys = ring_phys + used_off as u64;
+
+        let notify_off = unsafe {
+            core::ptr::write_volatile((common_cfg + COMMON_QUEUE_DESC as u64) as *mut u64, ring_phys);
+            core::ptr::write_volatile((common_cfg + COMMON_QUEUE_AVAIL as u64) as *mut u64, avail_phys);
+            core::ptr::write_volatile((common_cfg + COMMON_QUEUE_USED as u64) as *mut u64, used_phys);
+            let off = core::ptr::read_volatile((common_cfg + COMMON_QUEUE_NOTIFY_OFF as u64) as *const u16);
+            core::ptr::write_volatile((common_cfg + COMMON_QUEUE_ENABLE as u64) as *mut u16, 1);
+            off
+        };
+
+        let desc = ring_virt as *mut VirtqDesc;
+        let avail_base = (ring_virt + avail_off as u64) as *mut u16;
+        let used_base = (ring_virt + used_off as u64) as *const u8;
+
+        Some(Self {
+            index,
+            notify_off,
             size: qsize,
             desc,
             avail_idx: unsafe { avail_base.add(1) },
@@ -149,12 +275,8 @@ impl VirtQueue {
     }
 
     #[inline]
-    fn kick(&self, io_base: u16) {
-        fence(Ordering::SeqCst);
-        unsafe {
-            let mut notify: Port<u16> = Port::new(io_base + REG_QUEUE_NOTIFY);
-            notify.write(self.index);
-        }
+    fn kick(&self, transport: &VirtioTransport) {
+        transport.kick(self.index, self.notify_off);
     }
 
     fn post_rx_desc(&mut self, desc_id: usize) {
@@ -194,18 +316,172 @@ impl VirtioNetDev {
     }
 
     fn link_is_up(&self) -> bool {
-        if self.io_base == 0 {
-            return false;
-        }
         if !self.has_status_feature {
             return true;
         }
-        let st = unsafe {
-            let mut p: Port<u16> = Port::new(self.io_base + REG_LINK_STATUS);
-            p.read()
+        let st = match self.transport {
+            VirtioTransport::LegacyIo { io_base } => {
+                if io_base == 0 {
+                    return false;
+                }
+                unsafe {
+                    let mut p: Port<u16> = Port::new(io_base + REG_LINK_STATUS);
+                    p.read()
+                }
+            }
+            VirtioTransport::ModernMmio { device_cfg, .. } => {
+                if device_cfg == 0 {
+                    return true;
+                }
+                unsafe {
+                    core::ptr::read_volatile((device_cfg + MODERN_STATUS_OFFSET as u64) as *const u16)
+                }
+            }
         };
         (st & VIRTIO_NET_S_LINK_UP) != 0
     }
+}
+
+fn pci_bar_mmio_phys(dev: &pci::PciDevice, bar_idx: u8) -> Option<u64> {
+    if bar_idx >= 6 {
+        return None;
+    }
+    let reg = 0x10 + bar_idx * 4;
+    let lo = pci::read_u32(dev.bus, dev.dev, dev.func, reg);
+    if (lo & 1) != 0 {
+        return None; // I/O BAR
+    }
+    let bar_type = (lo >> 1) & 0x3;
+    let base_lo = (lo & !0xFu32) as u64;
+    if bar_type == 0x2 && bar_idx + 1 < 6 {
+        let hi = pci::read_u32(dev.bus, dev.dev, dev.func, reg + 4) as u64;
+        let phys = (hi << 32) | base_lo;
+        (phys != 0).then_some(phys)
+    } else {
+        (base_lo != 0).then_some(base_lo)
+    }
+}
+
+fn map_virtio_cap(dev: &pci::PciDevice, bar: u8, offset: u32, length: u32) -> Option<u64> {
+    let bar_phys = pci_bar_mmio_phys(dev, bar)?;
+    let cap_phys = bar_phys.checked_add(offset as u64)?;
+    let page_off = cap_phys & (PAGE_SIZE - 1);
+    let aligned_phys = cap_phys & !(PAGE_SIZE - 1);
+    let map_len = align_up((length as usize).max(16) + page_off as usize, PAGE_SIZE as usize);
+    let virt = crate::memory::vmm::map_mmio_region(aligned_phys, map_len)?;
+    Some(virt + page_off)
+}
+
+fn init_modern(dev: &pci::PciDevice) -> bool {
+    let caps = scan_modern_caps(dev);
+    let (Some((cb, co, cl)), Some((nb, no, nl, nmult))) = (caps.common_cfg, caps.notify_cfg) else {
+        serial_println!("[REDE] VirtIO-Net Modern (1AF4:{:04x}) sem caps common/notify", dev.device_id);
+        return false;
+    };
+    let Some(common_cfg) = map_virtio_cap(dev, cb, co, cl) else {
+        return false;
+    };
+    let Some(notify_base) = map_virtio_cap(dev, nb, no, nl) else {
+        return false;
+    };
+    let isr_cfg = caps.isr_cfg.and_then(|(b, o, l)| map_virtio_cap(dev, b, o, l)).unwrap_or(0);
+    let device_cfg = caps.device_cfg.and_then(|(b, o, l)| map_virtio_cap(dev, b, o, l)).unwrap_or(0);
+
+    pci::enable_bus_master(dev);
+
+    let has_status_feature = unsafe {
+        let st_ptr = (common_cfg + COMMON_DEVICE_STATUS as u64) as *mut u8;
+        core::ptr::write_volatile(st_ptr, 0x00); // Reset
+        core::ptr::write_volatile(st_ptr, STATUS_ACKNOWLEDGE | STATUS_DRIVER);
+
+        // Negocia feature word 0 (MAC/STATUS) e word 1 (VIRTIO_F_VERSION_1).
+        core::ptr::write_volatile((common_cfg + COMMON_DEV_FEAT_SEL as u64) as *mut u32, 0);
+        let host_lo = core::ptr::read_volatile((common_cfg + COMMON_DEV_FEAT as u64) as *const u32);
+        let guest_lo = host_lo & (VIRTIO_NET_F_MAC | VIRTIO_NET_F_STATUS);
+        core::ptr::write_volatile((common_cfg + COMMON_DRV_FEAT_SEL as u64) as *mut u32, 0);
+        core::ptr::write_volatile((common_cfg + COMMON_DRV_FEAT as u64) as *mut u32, guest_lo);
+
+        core::ptr::write_volatile((common_cfg + COMMON_DEV_FEAT_SEL as u64) as *mut u32, 1);
+        let host_hi = core::ptr::read_volatile((common_cfg + COMMON_DEV_FEAT as u64) as *const u32);
+        if (host_hi & VIRTIO_F_VERSION_1_HI) == 0 {
+            core::ptr::write_volatile(st_ptr, STATUS_FAILED);
+            serial_println!("[REDE] VirtIO-Net Modern nao anunciou VIRTIO_F_VERSION_1");
+            return false;
+        }
+        core::ptr::write_volatile((common_cfg + COMMON_DRV_FEAT_SEL as u64) as *mut u32, 1);
+        core::ptr::write_volatile((common_cfg + COMMON_DRV_FEAT as u64) as *mut u32, VIRTIO_F_VERSION_1_HI);
+
+        core::ptr::write_volatile(st_ptr, STATUS_ACKNOWLEDGE | STATUS_DRIVER | STATUS_FEATURES_OK);
+        if (core::ptr::read_volatile(st_ptr) & STATUS_FEATURES_OK) == 0 {
+            core::ptr::write_volatile(st_ptr, STATUS_FAILED);
+            serial_println!("[REDE] VirtIO-Net Modern rejeitou FEATURES_OK");
+            return false;
+        }
+        (guest_lo & VIRTIO_NET_F_STATUS) != 0
+    };
+
+    let mut mac = [0x52u8, 0x54, 0x00, 0x12, 0x34, 0x99];
+    if device_cfg != 0 {
+        for i in 0..6usize {
+            mac[i] = unsafe {
+                core::ptr::read_volatile((device_cfg + (MODERN_MAC_OFFSET + i) as u64) as *const u8)
+            };
+        }
+    }
+
+    let (Some(mut rx), Some(tx)) = (
+        VirtQueue::setup_modern(common_cfg, 0, MAX_RX_BUFS),
+        VirtQueue::setup_modern(common_cfg, 1, MAX_TX_BUFS),
+    ) else {
+        unsafe {
+            core::ptr::write_volatile((common_cfg + COMMON_DEVICE_STATUS as u64) as *mut u8, STATUS_FAILED);
+        }
+        serial_println!("[REDE] VirtIO-Net Modern falha ao configurar virtqueues RX/TX");
+        return false;
+    };
+
+    for i in 0..rx.buf_count {
+        rx.post_rx_desc(i);
+    }
+
+    let transport = VirtioTransport::ModernMmio {
+        common_cfg,
+        notify_base,
+        notify_mult: nmult,
+        isr_cfg,
+        device_cfg,
+    };
+
+    unsafe {
+        let st_ptr = (common_cfg + COMMON_DEVICE_STATUS as u64) as *mut u8;
+        core::ptr::write_volatile(st_ptr, STATUS_ACKNOWLEDGE | STATUS_DRIVER | STATUS_FEATURES_OK | STATUS_DRIVER_OK);
+    }
+    rx.kick(&transport);
+
+    serial_println!(
+        "[REDE] VirtIO-Net Modern 1.0 (1AF4:{:04x}) ativo MMIO RX={}/TX={} | MAC={:02x}:{:02x}:{:02x}:{:02x}:{:02x}:{:02x}",
+        dev.device_id,
+        rx.buf_count,
+        tx.buf_count,
+        mac[0],
+        mac[1],
+        mac[2],
+        mac[3],
+        mac[4],
+        mac[5]
+    );
+
+    *VIRTIO_NET.lock() = Some(VirtioNetDev {
+        transport,
+        hdr_size: VIRTIO_NET_HDR_SIZE_MODERN,
+        mac,
+        has_status_feature,
+        rx,
+        tx,
+        tx_cursor: 0,
+        tx_in_flight: 0,
+    });
+    true
 }
 
 pub fn init() -> bool {
@@ -220,11 +496,7 @@ pub fn init() -> bool {
 
     let bar0 = pci::read_u32(dev.bus, dev.dev, dev.func, 0x10);
     if (bar0 & 1) == 0 {
-        serial_println!(
-            "[REDE] VirtIO-Net (1AF4:{:04x}) sem BAR0 I/O legacy — ignorado",
-            dev.device_id
-        );
-        return false;
+        return init_modern(&dev);
     }
 
     pci::enable_bus_master(&dev);
@@ -268,11 +540,12 @@ pub fn init() -> bool {
         rx.post_rx_desc(i);
     }
 
+    let transport = VirtioTransport::LegacyIo { io_base };
     unsafe {
         let mut status: Port<u8> = Port::new(io_base + REG_DEVICE_STATUS);
         status.write(STATUS_ACKNOWLEDGE | STATUS_DRIVER | STATUS_DRIVER_OK);
     }
-    rx.kick(io_base);
+    rx.kick(&transport);
 
     serial_println!(
         "[REDE] VirtIO-Net (1AF4:{:04x}) ativo com virtqueues RX={}/TX={} | IO={:#x} | MAC={:02x}:{:02x}:{:02x}:{:02x}:{:02x}:{:02x}",
@@ -289,7 +562,8 @@ pub fn init() -> bool {
     );
 
     *VIRTIO_NET.lock() = Some(VirtioNetDev {
-        io_base,
+        transport,
+        hdr_size: VIRTIO_NET_HDR_SIZE_LEGACY,
         mac,
         has_status_feature,
         rx,
@@ -317,12 +591,12 @@ pub fn is_link_up() -> bool {
 }
 
 pub fn send_frame(frame: &[u8]) -> Result<(), &'static str> {
-    if frame.is_empty() || frame.len() > MAX_FRAME_SIZE {
-        return Err("Tamanho de quadro Ethernet invalido");
-    }
-
     let mut guard = VIRTIO_NET.lock();
     let dev = guard.as_mut().ok_or("VirtIO-Net inativo")?;
+    let hdr_size = dev.hdr_size;
+    if frame.is_empty() || frame.len() > BUF_SIZE - hdr_size {
+        return Err("Tamanho de quadro Ethernet invalido");
+    }
 
     dev.reclaim_tx();
     if dev.tx_in_flight >= dev.tx.buf_count {
@@ -343,12 +617,12 @@ pub fn send_frame(frame: &[u8]) -> Result<(), &'static str> {
 
     let buf_virt = (dev.tx.buf_virt + (desc_id * BUF_SIZE) as u64) as *mut u8;
     let buf_phys = dev.tx.buf_phys + (desc_id * BUF_SIZE) as u64;
-    let total_len = VIRTIO_NET_HDR_SIZE + frame.len();
+    let total_len = hdr_size + frame.len();
 
     unsafe {
-        // Zera o cabeçalho VirtioNetHdr (10 bytes: sem GSO/checksum offload).
-        core::ptr::write_bytes(buf_virt, 0, VIRTIO_NET_HDR_SIZE);
-        core::ptr::copy_nonoverlapping(frame.as_ptr(), buf_virt.add(VIRTIO_NET_HDR_SIZE), frame.len());
+        // Zera o cabeçalho VirtioNetHdr (10 bytes legacy / 12 bytes modern).
+        core::ptr::write_bytes(buf_virt, 0, hdr_size);
+        core::ptr::copy_nonoverlapping(frame.as_ptr(), buf_virt.add(hdr_size), frame.len());
 
         core::ptr::write_volatile(
             dev.tx.desc.add(desc_id),
@@ -368,7 +642,7 @@ pub fn send_frame(frame: &[u8]) -> Result<(), &'static str> {
     }
 
     dev.tx_in_flight += 1;
-    dev.tx.kick(dev.io_base);
+    dev.tx.kick(&dev.transport);
     Ok(())
 }
 
@@ -444,12 +718,10 @@ pub fn probe_modern_device() -> Option<VirtioModernCaps> {
 pub fn recv_frame() -> Option<Vec<u8>> {
     let mut guard = VIRTIO_NET.lock();
     let dev = guard.as_mut()?;
+    let hdr_size = dev.hdr_size;
 
     // Reconhece/limpa qualquer ISR pendente no modo polling.
-    unsafe {
-        let mut isr: Port<u8> = Port::new(dev.io_base + REG_ISR_STATUS);
-        let _ = isr.read();
-    }
+    let _ = dev.transport.read_isr();
 
     for _ in 0..dev.rx.size.max(64) {
         let used_idx = unsafe { core::ptr::read_volatile(dev.rx.used_idx) };
@@ -467,10 +739,10 @@ pub fn recv_frame() -> Option<Vec<u8>> {
         let mut frame = None;
 
         if desc_id < dev.rx.buf_count {
-            if total_len > VIRTIO_NET_HDR_SIZE {
-                let payload_len = total_len.min(BUF_SIZE) - VIRTIO_NET_HDR_SIZE;
+            if total_len > hdr_size {
+                let payload_len = total_len.min(BUF_SIZE) - hdr_size;
                 let mut out = vec![0u8; payload_len];
-                let src = (dev.rx.buf_virt + (desc_id * BUF_SIZE + VIRTIO_NET_HDR_SIZE) as u64)
+                let src = (dev.rx.buf_virt + (desc_id * BUF_SIZE + hdr_size) as u64)
                     as *const u8;
                 unsafe {
                     core::ptr::copy_nonoverlapping(src, out.as_mut_ptr(), payload_len);
@@ -478,7 +750,7 @@ pub fn recv_frame() -> Option<Vec<u8>> {
                 frame = Some(out);
             }
             dev.rx.post_rx_desc(desc_id);
-            dev.rx.kick(dev.io_base);
+            dev.rx.kick(&dev.transport);
         }
 
         if frame.is_some() {
