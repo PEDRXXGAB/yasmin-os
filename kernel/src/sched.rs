@@ -864,21 +864,27 @@ pub fn set_last_error(code: u32) {
 /// Encerra o processo Ring 3 em execucao, fecha todos os seus FDs/pipes e troca de tarefa!
 pub fn exit_current(exit_code: i64) -> ! {
     interrupts::disable();
-    let (pid, win_slot, closed_fds) = {
+    let (pid, cr3_phys, clear_tid, win_slot, closed_fds) = {
         let mut sched = SCHED.lock();
         let cur = sched.current;
         assert!(cur != 0, "Tentativa de encerrar Task 0!");
-        let tid_ptr=sched.tasks[cur].clear_tid;
-        if tid_ptr!=0 {let _=crate::memory::uaccess::write_i32(tid_ptr,0);}
+        let tid_ptr = sched.tasks[cur].clear_tid;
+        let cr3_phys = sched.tasks[cur].cr3_phys;
+        if tid_ptr != 0 {
+            let _ = crate::memory::uaccess::write_i32(tid_ptr, 0);
+        }
         sched.tasks[cur].exit_code = exit_code;
         sched.tasks[cur].state = ProcState::Zombie;
         ZOMBIE_COUNT.fetch_add(1, Ordering::Release);
         let fds = sched.tasks[cur].fds.take();
-        (sched.tasks[cur].pid, sched.tasks[cur].win_slot, fds)
+        (sched.tasks[cur].pid, cr3_phys, tid_ptr, sched.tasks[cur].win_slot, fds)
     };
 
     // Fecha FDs fora do lock do escalonador: da flush em arquivos FAT32 e sinaliza EOF nos pipes!
     drop(closed_fds);
+    if clear_tid != 0 {
+        crate::subsystems::linux::futex_wake_addr(cr3_phys, clear_tid, 1);
+    }
     crate::subsystems::windows::notify_thread_exit(pid, exit_code);
 
     if win_slot.is_some() {

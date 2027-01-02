@@ -21,8 +21,225 @@ const USER_STACK_BASE: u64 = 0x0000_0000_7000_0000;
 const USER_STACK_SIZE: usize = 64 * 1024;
 
 static NEXT_PID: AtomicU64 = AtomicU64::new(1000);
-// Fila de espera real para SYS_futex(202): (cr3_phys, uaddr, pid)
-static FUTEX_WAITERS: Mutex<Vec<(u64, u64, u64)>> = Mutex::new(Vec::new());
+#[derive(Clone, Copy)]
+struct FutexWaiter {
+    cr3: u64,
+    uaddr: u64,
+    pid: u64,
+    bitset: u32,
+}
+
+// Fila de espera bloqueante real para SYS_futex(202), sem polling nem clamp de 500 ms.
+static FUTEX_WAITERS: Mutex<Vec<FutexWaiter>> = Mutex::new(Vec::new());
+
+/// Acorda ate `max_wake` threads bloqueadas em `(cr3, uaddr)` que correspondam a `bitset`.
+fn futex_wake_bitset(cr3: u64, uaddr: u64, max_wake: usize, bitset: u32) -> i64 {
+    if max_wake == 0 {
+        return 0;
+    }
+    let mut to_wake: Vec<u64> = Vec::new();
+    {
+        let mut q = FUTEX_WAITERS.lock();
+        let mut idx = 0usize;
+        while idx < q.len() && to_wake.len() < max_wake {
+            if q[idx].cr3 == cr3 && q[idx].uaddr == uaddr && (q[idx].bitset & bitset) != 0 {
+                let w = q.remove(idx);
+                to_wake.push(w.pid);
+            } else {
+                idx += 1;
+            }
+        }
+    }
+    let woken = to_wake.len() as i64;
+    for pid in to_wake {
+        sched::wake_object_waiter(pid);
+    }
+    woken
+}
+
+/// Usado por `sched::exit_current` ao zerar `clear_tid` (CLONE_CHILD_CLEARTID / pthread_join).
+pub fn futex_wake_addr(cr3: u64, uaddr: u64, max_wake: usize) -> i64 {
+    futex_wake_bitset(cr3, uaddr, max_wake, u32::MAX)
+}
+
+/// Converte `timespec` do userspace em deadline em ticks (sem clamp arbitrario).
+/// Retorna `Ok(None)` para `ts_ptr == 0` (espera infinita) ou `Ok(Some(deadline_ticks))`.
+fn futex_parse_deadline(ts_ptr: u64, absolute: bool, clock_realtime: bool) -> Result<Option<u64>, i64> {
+    if ts_ptr == 0 {
+        return Ok(None);
+    }
+    let Some(ts) = uaccess::read_bytes(ts_ptr, 16) else {
+        return Err(EFAULT);
+    };
+    let secs = i64::from_le_bytes([ts[0], ts[1], ts[2], ts[3], ts[4], ts[5], ts[6], ts[7]]);
+    let nsecs = i64::from_le_bytes([ts[8], ts[9], ts[10], ts[11], ts[12], ts[13], ts[14], ts[15]]);
+    if secs < 0 || !(0..1_000_000_000).contains(&nsecs) {
+        return Err(EINVAL);
+    }
+    let ts_ms = (secs as u64)
+        .saturating_mul(1000)
+        .saturating_add((nsecs as u64).div_ceil(1_000_000));
+    if absolute {
+        let now_ms = clock_ms(clock_realtime);
+        if ts_ms <= now_ms {
+            return Ok(Some(idt::ticks()));
+        }
+        let delta_ticks = ts_ms.saturating_sub(now_ms).div_ceil(10);
+        Ok(Some(idt::ticks().saturating_add(delta_ticks)))
+    } else {
+        let wait_ticks = ts_ms.div_ceil(10);
+        Ok(Some(idt::ticks().saturating_add(wait_ticks)))
+    }
+}
+
+/// Bloqueia a thread atual no escalonador (sem polling) ate `FUTEX_WAKE` ou `deadline`.
+fn futex_wait_bitset(cr3: u64, uaddr: u64, expected: u32, ts_ptr: u64, absolute: bool, clock_realtime: bool, bitset: u32) -> i64 {
+    if bitset == 0 {
+        return EINVAL;
+    }
+    let deadline = match futex_parse_deadline(ts_ptr, absolute, clock_realtime) {
+        Ok(d) => d,
+        Err(e) => return e,
+    };
+
+    let Some(bytes) = uaccess::read_bytes(uaddr, 4) else { return EFAULT; };
+    let cur = u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]);
+    if cur != expected {
+        return -11; // -EAGAIN
+    }
+    if let Some(d) = deadline {
+        if idt::ticks() >= d {
+            return -110; // -ETIMEDOUT
+        }
+    }
+
+    let pid = sched::current_pid();
+    sched::clear_wake_pending();
+    {
+        let mut q = FUTEX_WAITERS.lock();
+        if q.len() >= sched::MAX_TASKS.saturating_mul(2) {
+            return -12; // -ENOMEM
+        }
+        q.push(FutexWaiter { cr3, uaddr, pid, bitset });
+    }
+
+    // Re-verifica apos enfileirar para evitar lost-wakeup entre leitura e park.
+    let recheck = uaccess::read_bytes(uaddr, 4);
+    match recheck {
+        None => {
+            FUTEX_WAITERS.lock().retain(|w| !(w.cr3 == cr3 && w.uaddr == uaddr && w.pid == pid));
+            return EFAULT;
+        }
+        Some(b) => {
+            let cur2 = u32::from_le_bytes([b[0], b[1], b[2], b[3]]);
+            if cur2 != expected {
+                FUTEX_WAITERS.lock().retain(|w| !(w.cr3 == cr3 && w.uaddr == uaddr && w.pid == pid));
+                return -11; // -EAGAIN
+            }
+        }
+    }
+
+    loop {
+        let still_queued = FUTEX_WAITERS
+            .lock()
+            .iter()
+            .any(|w| w.cr3 == cr3 && w.uaddr == uaddr && w.pid == pid);
+        if !still_queued {
+            return 0;
+        }
+        if let Some(d) = deadline {
+            if idt::ticks() >= d {
+                FUTEX_WAITERS
+                    .lock()
+                    .retain(|w| !(w.cr3 == cr3 && w.uaddr == uaddr && w.pid == pid));
+                return -110; // -ETIMEDOUT
+            }
+        }
+        sched::park_for_object(deadline);
+    }
+}
+
+/// Remove ate `max_wake` waiters de `uaddr` (acordando-os) e move ate `max_requeue` para `uaddr2`.
+fn futex_requeue(cr3: u64, uaddr: u64, uaddr2: u64, max_wake: usize, max_requeue: usize, expected: Option<u32>) -> i64 {
+    if let Some(exp) = expected {
+        let Some(bytes) = uaccess::read_bytes(uaddr, 4) else { return EFAULT; };
+        let cur = u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]);
+        if cur != exp {
+            return -11; // -EAGAIN
+        }
+    }
+    let mut to_wake: Vec<u64> = Vec::new();
+    let mut requeued = 0i64;
+    {
+        let mut q = FUTEX_WAITERS.lock();
+        let mut idx = 0usize;
+        while idx < q.len() {
+            if q[idx].cr3 == cr3 && q[idx].uaddr == uaddr {
+                if to_wake.len() < max_wake {
+                    let w = q.remove(idx);
+                    to_wake.push(w.pid);
+                    continue;
+                } else if requeued < max_requeue as i64 {
+                    q[idx].uaddr = uaddr2;
+                    requeued += 1;
+                } else {
+                    break;
+                }
+            }
+            idx += 1;
+        }
+    }
+    let woken = to_wake.len() as i64;
+    for pid in to_wake {
+        sched::wake_object_waiter(pid);
+    }
+    if expected.is_some() {
+        woken + requeued
+    } else {
+        woken
+    }
+}
+
+/// Implementa `FUTEX_WAKE_OP(5)` segundo `futex(2)`.
+fn futex_wake_op(cr3: u64, uaddr: u64, uaddr2: u64, max_wake: usize, max_wake2: usize, val3: u32) -> i64 {
+    let op_type = (val3 >> 28) & 0xF;
+    let cmp_type = (val3 >> 24) & 0xF;
+    let mut oparg = (val3 >> 12) & 0xFFF;
+    let cmparg = (val3 & 0xFFF) as i32;
+    if (op_type & 0x8) != 0 {
+        oparg = 1u32.wrapping_shl(oparg & 31);
+    }
+
+    let Some(old_bytes) = uaccess::read_bytes(uaddr2, 4) else { return EFAULT; };
+    let old_val = u32::from_le_bytes([old_bytes[0], old_bytes[1], old_bytes[2], old_bytes[3]]);
+    let new_val = match op_type & 0x7 {
+        0 => oparg,                      // FUTEX_OP_SET
+        1 => old_val.wrapping_add(oparg),// FUTEX_OP_ADD
+        2 => old_val | oparg,            // FUTEX_OP_OR
+        3 => old_val & !oparg,           // FUTEX_OP_ANDN
+        4 => old_val ^ oparg,            // FUTEX_OP_XOR
+        _ => return EINVAL,
+    };
+    if !uaccess::write_u32(uaddr2, new_val) {
+        return EFAULT;
+    }
+
+    let mut woken = futex_wake_bitset(cr3, uaddr, max_wake, u32::MAX);
+    let old_i = old_val as i32;
+    let matched = match cmp_type {
+        0 => old_i == cmparg, // FUTEX_OP_CMP_EQ
+        1 => old_i != cmparg, // FUTEX_OP_CMP_NE
+        2 => old_i < cmparg,  // FUTEX_OP_CMP_LT
+        3 => old_i <= cmparg, // FUTEX_OP_CMP_LE
+        4 => old_i > cmparg,  // FUTEX_OP_CMP_GT
+        5 => old_i >= cmparg, // FUTEX_OP_CMP_GE
+        _ => return EINVAL,
+    };
+    if matched {
+        woken += futex_wake_bitset(cr3, uaddr2, max_wake2, u32::MAX);
+    }
+    woken
+}
 static RAM_SYMLINKS: Mutex<Vec<(String, String)>> = Mutex::new(Vec::new());
 
 pub fn register_ram_symlink(linkpath: &str, target: &str) {
@@ -3033,72 +3250,38 @@ pub fn handle_syscall(regs: &mut SyscallRegs) -> i64 {
         // SYS_rseq -> ENOSYS (fallback padrao da glibc)
         334 => -38,
 
-        // SYS_futex(uaddr, op, val, timeout, ...) — Fila real FUTEX_WAIT / FUTEX_WAKE para pthreads/GTK/Gecko!
+        // SYS_futex(uaddr, op, val, timeout/val2, uaddr2, val3)
+        // Bloqueio real no escalonador (sem clamp de 500 ms e sem polling de 5 ms).
         202 => {
             let uaddr = regs.rdi;
-            let op = (regs.rsi as u32) & 0x7F;
+            let raw_op = regs.rsi as u32;
+            let op = raw_op & 0x7F;
+            let clock_realtime = (raw_op & 0x100) != 0;
             let val = regs.rdx as u32;
             let cr3 = sched::with_current_mut(|p| p.cr3_phys).unwrap_or(0);
-            let pid = sched::current_pid();
             match op {
-                // FUTEX_WAIT(0) | FUTEX_WAIT_BITSET(9)
-                0 | 9 => {
-                    let Some(bytes) = uaccess::read_bytes(uaddr, 4) else { return EFAULT; };
-                    let cur = u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]);
-                    if cur != val {
-                        return -11; // -EAGAIN
+                // FUTEX_WAIT(0): timeout relativo; NULL = espera infinita.
+                0 => futex_wait_bitset(cr3, uaddr, val, regs.r10, false, false, u32::MAX),
+                // FUTEX_WAKE(1)
+                1 => futex_wake_bitset(cr3, uaddr, val as usize, u32::MAX),
+                // FUTEX_REQUEUE(3)
+                3 => futex_requeue(cr3, uaddr, regs.r8, val as usize, regs.r10 as usize, None),
+                // FUTEX_CMP_REQUEUE(4)
+                4 => futex_requeue(cr3, uaddr, regs.r8, val as usize, regs.r10 as usize, Some(regs.r9 as u32)),
+                // FUTEX_WAKE_OP(5)
+                5 => futex_wake_op(cr3, uaddr, regs.r8, val as usize, regs.r10 as usize, regs.r9 as u32),
+                // FUTEX_WAIT_BITSET(9): timeout absoluto (CLOCK_REALTIME se flag 0x100).
+                9 => futex_wait_bitset(cr3, uaddr, val, regs.r10, true, clock_realtime, regs.r9 as u32),
+                // FUTEX_WAKE_BITSET(10)
+                10 => {
+                    let mask = regs.r9 as u32;
+                    if mask == 0 {
+                        EINVAL
+                    } else {
+                        futex_wake_bitset(cr3, uaddr, val as usize, mask)
                     }
-                    let mut max_ms: u64 = 150;
-                    if regs.r10 != 0 {
-                        if let Some(ts) = uaccess::read_bytes(regs.r10, 16) {
-                            let s = rd_u64(&ts, 0);
-                            let ns = rd_u64(&ts, 8);
-                            max_ms = s.saturating_mul(1000).saturating_add(ns / 1_000_000).clamp(5, 500);
-                        }
-                    }
-                    {
-                        let mut q = FUTEX_WAITERS.lock();
-                        if q.len() < sched::MAX_TASKS - 1 {
-                            q.push((cr3, uaddr, pid));
-                        }
-                    }
-                    let start = idt::ticks();
-                    let wait_ticks = (max_ms / 10).max(1);
-                    let mut woken = false;
-                    while idt::ticks().saturating_sub(start) < wait_ticks {
-                        {
-                            let q = FUTEX_WAITERS.lock();
-                            if !q.iter().any(|&(c, a, p)| c == cr3 && a == uaddr && p == pid) {
-                                woken = true;
-                                break;
-                            }
-                        }
-                        sched::sleep_current_ms(5);
-                    }
-                    if !woken {
-                        let mut q = FUTEX_WAITERS.lock();
-                        q.retain(|&(c, a, p)| !(c == cr3 && a == uaddr && p == pid));
-                        if regs.r10 != 0 { return -110; } // -ETIMEDOUT
-                    }
-                    0
                 }
-                // FUTEX_WAKE(1) | FUTEX_WAKE_BITSET(10)
-                1 | 10 => {
-                    let mut woken = 0i64;
-                    let max_wake = val.max(1) as i64;
-                    let mut q = FUTEX_WAITERS.lock();
-                    q.retain(|&(c, a, waiter)| {
-                        if woken < max_wake && c == cr3 && a == uaddr {
-                            sched::wake_pid(waiter);
-                            woken += 1;
-                            false
-                        } else {
-                            true
-                        }
-                    });
-                    woken
-                }
-                _ => 0,
+                _ => -38, // -ENOSYS para operacoes nao implementadas (ex.: FUTEX_LOCK_PI)
             }
         }
 
